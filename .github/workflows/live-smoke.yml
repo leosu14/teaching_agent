@@ -2,7 +2,7 @@
 # answer on the real providers (OpenAI and Tavily), through a temporary production-profile stack started on this
 # runner from `main`, under one run-wide dollar ceiling, then the learner's data deleted and everything torn down.
 # The teacher first assigns one course topic to the class and the learner sees it; the lesson is requested on that
-# topic (matched by topic only, not linked to the assignment record).
+# topic (planned against the goal the assignment made, but not linked to the assignment record).
 # The lesson is generated in a class that requires lesson approval: it is held, previewed and approved through the
 # teacher routes before the learner reads it (no extra paid call), and the previewed lesson is sealed to the
 # reviewer's public key and kept as the `live-smoke-review` artifact for 14 days for a human review.

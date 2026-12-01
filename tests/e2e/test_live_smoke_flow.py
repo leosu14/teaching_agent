@@ -166,7 +166,7 @@ def test_the_flow_holds_previews_approves_and_seals_the_same_lesson_without_a_pa
 
     # the teacher assigned a course topic before the lesson; the learner saw it; the lesson is matched by topic only
     assert r["assignment"]["topic"] == live.MOCK_TOPIC and r["assignment"]["learner_status"] == "NOT_STARTED"
-    assert r["assignment"]["linked_to_lesson"] is False
+    assert r["assignment"]["linked_to_lesson"] is False and r["assignment"]["goal_id"]
 
     # stage times: each stage has a start, an end and a duration, in order
     stages = r["stages"]

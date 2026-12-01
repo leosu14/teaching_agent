@@ -608,7 +608,7 @@ def test_a_lesson_longer_than_a_token_completes_with_every_request_authenticated
                              "reading"] and gateway.release == "APPROVED"
     assert gateway.assigned["topics"] == ["greetings and introductions"] and gateway.assigned["domain"] == "spanish"
     assert run.report["assignment"] == {"assignment_id": "asg_1", "topic": "greetings and introductions",
-                                        "learner_status": "NOT_STARTED", "linked_to_lesson": False}
+                                        "learner_status": "NOT_STARTED", "goal_id": "goal_1", "linked_to_lesson": False}
     # another teacher was refused the class's assignments and the lesson's preview
     assert gateway.subjects["teacher-1"] >= 5 and gateway.subjects["teacher-2"] == 2
     stages = run.report["stages"]
@@ -866,7 +866,7 @@ def assign(client, *, mock: bool):
 def test_the_teacher_assigns_the_lesson_topic_and_the_learner_sees_it_before_the_lesson() -> None:
     client, calls = assignment_gateway(topics=["greetings and introductions"])
     assert assign(client, mock=False) == {"assignment_id": "asg_1", "topic": "greetings and introductions",
-                                          "learner_status": "NOT_STARTED", "linked_to_lesson": False}
+                                          "learner_status": "NOT_STARTED", "goal_id": "goal_1", "linked_to_lesson": False}
     assert calls == ["GET /courses", "POST /classes/cls_1/assignments", "GET /classes/cls_1/assignments",
                      "GET /learners/lrn_1/assignments"]
     assert live.LIVE_TOPIC in live.LIVE_REQUEST  # the lesson is requested on the assigned topic (matched, not linked)
