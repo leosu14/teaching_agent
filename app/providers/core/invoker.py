@@ -278,7 +278,13 @@ class ProviderInvoker:
 
     def _settle(self, ledger: UsageLedger, scope, reservation: Reservation | None,
                 record: ProviderRequestRecord | None, state: SpendState, reason: str | None, base: dict) -> None:
-        result = ledger.settle(reservation, record, state)
+        try:
+            result = ledger.settle(reservation, record, state)
+        except BudgetExceededError:
+            # Recorded, and the reported usage took the work over a limit: nothing more is sent.
+            if reservation is not None and record is not None:
+                self._settled_events(scope, reservation, record, base)
+            raise
         if reservation is None:
             return
         entry_id = reservation.entry_id
@@ -288,11 +294,31 @@ class ProviderInvoker:
         if state == SpendState.UNKNOWN and result.outcome == "applied":
             self._spend_event(scope, EventType.SPEND_UNKNOWN, entry_id=entry_id, reason=reason,
                               estimate=reservation.amounts, **base)
+        if state == SpendState.SETTLED and record is not None and result.outcome == "applied":
+            self._settled_events(scope, reservation, record, base)
         if result.outcome == "conflict":
             self._spend_event(scope, EventType.SPEND_SETTLE_CONFLICT, entry_id=entry_id, state=state.value, **base)
         if result.stale_lease:
             self._spend_event(scope, EventType.SPEND_AFTER_LEASE_LOSS, entry_id=entry_id, state=state.value,
                               stale_fence=scope.fence.fence if scope.fence else None, **base)
+
+    def _settled_events(self, scope, reservation: Reservation, record: ProviderRequestRecord, base: dict) -> None:
+        """A settled attempt charged more than it reserved (`spend.overrun`), or charged its reservation because the
+        provider's usage could not be priced (`spend.usage_missing`). Both are recorded in the ledger as well: the
+        entry's final cost above its estimated cost, or its cost source `estimate`."""
+        reserved = reservation.amounts.get("cost_microusd")
+        if reserved is None:
+            return
+        cost = record.actual_cost_usd if record.actual_cost_usd is not None else record.estimated_cost_usd
+        if cost is None:
+            if reserved > 0:
+                self._spend_event(scope, EventType.SPEND_USAGE_MISSING, entry_id=reservation.entry_id,
+                                  reserved_usd=reserved / 1_000_000, **base)
+            return
+        charged = int(round(cost * 1_000_000))
+        if charged > reserved:
+            self._spend_event(scope, EventType.SPEND_OVERRUN, entry_id=reservation.entry_id,
+                              reserved_usd=reserved / 1_000_000, charged_usd=charged / 1_000_000, **base)
 
     def _spend_event(self, scope, type: str, **data: object) -> None:
         """Spend events are facts about money, stored even when the emitting worker has lost its lease (unfenced,

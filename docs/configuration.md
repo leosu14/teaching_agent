@@ -138,8 +138,9 @@ are no longer read (they only ever accepted the mocks).
 | `IMAGE_PROVIDER` / `IMAGE_FALLBACK_PROVIDER` | `mock` / none | `mock` or `openai` (`/images/generations`). Only generated visuals use it: the VisualAgent policy keeps photos and maps searched |
 | `IMAGE_API_KEY` / `IMAGE_MODEL` / `IMAGE_BASE_URL` | `OPENAI_API_KEY` / `gpt-image-1` / OpenAI | Image generation credentials, model and endpoint |
 | `IMAGE_QUALITY` / `IMAGE_SIZE` | none | The quality (`low`/`medium`/`high` for GPT image models, `standard`/`hd` for DALL·E 3) and size (`WxH`, one the model generates) every OpenAI image is generated at, then cropped and resized; unset: the vendor's default quality and the size closest to each image's aspect ratio. Both required under the run-wide cap |
-| `IMAGE_PRICE_PER_IMAGE` | none | USD per generated image at `IMAGE_QUALITY` and `IMAGE_SIZE` (any provider of the chain); reserved before each generation. Without it the cost is unknown |
+| `IMAGE_PRICE_PER_IMAGE` | none | USD per generated image at `IMAGE_QUALITY` and `IMAGE_SIZE` (any provider of the chain); reserved before each generation. Without it the cost is unknown. With `IMAGE_OUTPUT_PRICE_PER_MTOK` (GPT image models) it is only the pre-call reservation of one image's output, an estimate |
 | `IMAGE_INPUT_PRICE_PER_MTOK` | none | USD per million prompt text input tokens (GPT image models bill the prompt too; required for them under the run-wide cap), reserved at the prompt's UTF-8 bytes |
+| `IMAGE_OUTPUT_PRICE_PER_MTOK` | none | USD per million image output tokens (GPT image models; required for them under the run-wide cap). Each image is charged the greater of its reservation and its reported output and input tokens at these prices; usage without a valid `output_tokens` is charged the whole reservation (`spend.usage_missing`), a cost above the reservation in full (`spend.overrun`) |
 | `IMAGE_SEARCH_PROVIDER` | `mock` | Image search (only the mock catalogue in this release) |
 | `SEARCH_PROVIDER` / `SEARCH_FALLBACK_PROVIDER` | `mock` / none | `mock` or `tavily` |
 | `SEARCH_API_KEY` / `SEARCH_BASE_URL` | `TAVILY_API_KEY` / `https://api.tavily.com` | Web search credentials and endpoint |
@@ -185,6 +186,7 @@ exhausted one answers HTTP 429.
 | `TA_BUDGET_LEARNER_DAILY_MAX_LLM_REQUESTS` / `_MAX_LLM_TOKENS` / `_MAX_COST_USD` | none | All of one learner's work per UTC day (off unless set) |
 | `TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS` / `_MAX_LLM_TOKENS` / `_MAX_COST_USD` | none | All work per UTC day (off unless set) |
 | `TA_BUDGET_TOTAL_MAX_COST_USD` | none | The run-wide cap: all paid work together (tasks, sessions, grading, every learner), never reset. When set, every paid capability in use must be priced, and a paid call outside it is refused ([production](production.md#the-run-wide-cap)) |
+| `TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES` | none | The run-wide count of image-generation attempts (all work together, failed attempts included), reserved before each like the USD cap |
 | `TA_SPEND_RESERVATION_GRACE_SECONDS` | `60` | How long after its timeout an unsettled reservation is presumed abandoned and charged its estimate |
 
 ## Model routing (`config/routing.toml`)

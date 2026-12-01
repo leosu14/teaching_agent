@@ -65,7 +65,9 @@ def summarize(settings: Settings) -> dict[str, str]:
         "daily caps per learner": _caps(settings, "learner_daily"),
         "daily caps overall": _caps(settings, "global_daily"),
         "run-wide cap": (f"max_cost_usd={settings.budget_total_max_cost_usd:g}"
-                         if settings.budget_total_max_cost_usd is not None else "off"),
+                         if settings.budget_total_max_cost_usd is not None else "off")
+        + (f", max_generated_images={settings.budget_total_max_generated_images}"
+           if settings.budget_total_max_generated_images is not None else ""),
         "vendor caps": declared,
     }
 

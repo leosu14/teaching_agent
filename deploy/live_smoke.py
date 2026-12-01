@@ -95,6 +95,9 @@ LIVE_BILLING_VARS = ("TTS_MODEL", "IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
 # so every paid capability is charged to the run-wide cap exactly as in a live run. Arbitrary test values, not any
 # vendor's rates: the live run's prices come from the `staging` environment (docs/deployment.md).
 MOCK_PRICES = {"TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.04", "SEARCH_PRICE_PER_REQUEST": "0.008"}
+# The run's image-generation attempts, all tasks and sessions together (TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES): each
+# is reserved against this count before it is sent, failed attempts included.
+MAX_RUN_IMAGES = 6
 # Field names that hold an answer key in the application's internal schemas: never in a learner's response.
 ANSWER_KEY_FIELDS = {"expected_answer", "accepted_answers", "answer_key", "correct_answer"}
 STAGES = ("stack", "lesson", "review", "grade")
@@ -142,7 +145,7 @@ def positive_price(environ: dict[str, str], name: str) -> str | None:
 def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -> dict[str, str]:
     """The non-secret configuration of the stack. Fails closed (ConfigProblem) on a missing or invalid price, model
     or vendor cap: the application refuses an unpriced capability as well, this only fails before anything starts."""
-    env = {"TA_BUDGET_TOTAL_MAX_COST_USD": f"{max_cost:g}",
+    env = {"TA_BUDGET_TOTAL_MAX_COST_USD": f"{max_cost:g}", "TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES": str(MAX_RUN_IMAGES),
            # daily unit caps stay on (the production profile requires them); the USD caps are the ceiling
            "TA_BUDGET_LEARNER_DAILY_MAX_LLM_REQUESTS": "300", "TA_BUDGET_LEARNER_DAILY_MAX_LLM_TOKENS": "1500000",
            "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS": "5000", "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_TOKENS": "20000000"}
@@ -151,6 +154,7 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -
                 "LLM_PROVIDER": "", "LLM_MODEL": "", "LLM_INPUT_PRICE_PER_MTOK": "", "LLM_OUTPUT_PRICE_PER_MTOK": "",
                 "TTS_PROVIDER": "mock", "IMAGE_PROVIDER": "mock", "SEARCH_PROVIDER": "mock", "TTS_MODEL": "",
                 "IMAGE_MODEL": "", "IMAGE_QUALITY": "", "IMAGE_SIZE": "", "IMAGE_INPUT_PRICE_PER_MTOK": "",
+                "IMAGE_OUTPUT_PRICE_PER_MTOK": "",
                 **MOCK_PRICES}
     problems = [p for p in (positive_price(environ, v) for v in LIVE_PRICE_VARS) if p]
     if not environ.get("LLM_MODEL", "").strip():
@@ -158,11 +162,14 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -
     for var in LIVE_BILLING_VARS:
         if not environ.get(var, "").strip():
             problems.append(f"{var} is not set (it fixes what a request is billed; the prices are for it)")
-    image_input = None
     if environ.get("IMAGE_MODEL", "").strip().startswith("gpt-image"):
         image_input = positive_price(environ, "IMAGE_INPUT_PRICE_PER_MTOK")
         if image_input:
             problems.append(image_input + " (a GPT image model bills the prompt's input tokens too)")
+        image_output = positive_price(environ, "IMAGE_OUTPUT_PRICE_PER_MTOK")
+        if image_output:
+            problems.append(image_output + " (a GPT image model is settled from its reported output tokens; "
+                                           "IMAGE_PRICE_PER_IMAGE is only the reservation)")
     caps = environ.get("TA_VENDOR_CAPS", "")
     declared = {e.partition("=")[0].strip().lower() for e in caps.split(",") if "=" in e}
     for vendor in ("openai", "tavily"):
@@ -174,6 +181,7 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -
             "LLM_PROVIDER": "openai", "LLM_MODEL": environ["LLM_MODEL"].strip(),
             "TTS_PROVIDER": "openai", "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
             "IMAGE_INPUT_PRICE_PER_MTOK": environ.get("IMAGE_INPUT_PRICE_PER_MTOK", "").strip(),
+            "IMAGE_OUTPUT_PRICE_PER_MTOK": environ.get("IMAGE_OUTPUT_PRICE_PER_MTOK", "").strip(),
             **{v: environ[v].strip() for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS)}}
 
 
@@ -417,7 +425,31 @@ def ledger(max_cost: float) -> dict:
     return {"ceiling_usd": max_cost, "total_usd": round(settled / 1_000_000, 6),
             "reserved_usd": round(reserved / 1_000_000, 6), "entries_still_reserved": left,
             "attempts_outside_the_cap": outside, "by_capability": by_capability,
-            "unpriced_attempts": sum(e["sources"].get("unpriced", 0) for e in by_capability.values())}
+            "unpriced_attempts": sum(e["sources"].get("unpriced", 0) for e in by_capability.values()),
+            "images": image_accounting(counters)}
+
+
+def image_accounting(counters: dict[str, tuple[int, int]]) -> dict:
+    """The run's image generations against their reservations: how many attempts the run-wide count holds, the output
+    tokens each settled image reported, and the two outcomes that fail the run: an image that cost more than it
+    reserved (`overruns`: IMAGE_PRICE_PER_IMAGE is too low) and one settled without usable usage (`usage_missing`:
+    charged its reservation, so its real cost is not known)."""
+    rows = [line.split("|") for line in smoke.sql(
+        "SELECT entry_id, coalesce(estimated_cost_microusd, 0), coalesce(final_cost_microusd, 0), cost_source, "
+        "coalesce(reported, '') FROM spend_entries WHERE capability = 'image' AND state = 'settled' "
+        "ORDER BY created_at, entry_id;")]
+    settled = []
+    for _entry, reserved, charged, source, reported in rows:
+        try:
+            output = json.loads(reported).get("output_tokens") if reported else None
+        except ValueError:
+            output = None
+        settled.append({"reserved_usd": int(reserved) / 1_000_000, "charged_usd": int(charged) / 1_000_000,
+                        "cost_source": source, "output_tokens": output})
+    attempts = counters.get("generated_images", (0, 0))[0]
+    return {"attempts": attempts, "run_cap": MAX_RUN_IMAGES, "settled": settled,
+            "overruns": sum(1 for s in settled if s["charged_usd"] > s["reserved_usd"] + 1e-9),
+            "usage_missing": sum(1 for s in settled if s["cost_source"] == "estimate")}
 
 
 def assert_ledger(spend: dict, *, mock: bool) -> None:
@@ -430,6 +462,12 @@ def assert_ledger(spend: dict, *, mock: bool) -> None:
     assert expected <= set(spend["by_capability"]), spend
     # LLM usage is reconciled from the reported tokens (priced as the configured model, also when the reply names a
     # dated snapshot of it): an attempt left at its upper-bound reservation is only one whose usage never came back.
+    # An image that cost more than its reservation, or whose usage could not be priced, fails the run: the charge is
+    # recorded (the higher cost, or the reservation), but IMAGE_PRICE_PER_IMAGE is not yet a safe reservation.
+    images = spend["images"]
+    assert images["overruns"] == 0, f"an image cost more than its reservation (raise IMAGE_PRICE_PER_IMAGE): {images}"
+    assert images["usage_missing"] == 0, f"an image was settled without usable usage: {images}"
+    assert images["attempts"] <= images["run_cap"], images
     llm = spend["by_capability"]["llm"]["sources"]
     assert llm.get("priced", 0) > 0 and llm.get("priced", 0) >= llm.get("estimate", 0), spend
     if mock:  # the rehearsal's TTS, image and search are priced like a live run's

@@ -25,6 +25,7 @@ x-live-env: &live-env
   IMAGE_SIZE: ${IMAGE_SIZE:-}
   IMAGE_PRICE_PER_IMAGE: ${IMAGE_PRICE_PER_IMAGE:-}
   IMAGE_INPUT_PRICE_PER_MTOK: ${IMAGE_INPUT_PRICE_PER_MTOK:-}
+  IMAGE_OUTPUT_PRICE_PER_MTOK: ${IMAGE_OUTPUT_PRICE_PER_MTOK:-}
   SEARCH_PROVIDER: ${SEARCH_PROVIDER:-mock}
   SEARCH_DEPTH: basic  # one Tavily credit per request: SEARCH_PRICE_PER_REQUEST is the price of one credit
   SEARCH_PRICE_PER_REQUEST: ${SEARCH_PRICE_PER_REQUEST:-}
@@ -35,6 +36,8 @@ x-live-env: &live-env
   TA_BUDGET_SESSION_MAX_COST_USD: ${TA_BUDGET_TOTAL_MAX_COST_USD}
   TA_BUDGET_ATTEMPT_MAX_COST_USD: ${TA_BUDGET_TOTAL_MAX_COST_USD}
   MAX_COST_USD: ${TA_BUDGET_TOTAL_MAX_COST_USD}
+  # The run-wide count of image-generation attempts (all tasks and sessions together), reserved before each.
+  TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES: ${TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES:?set the run-wide image count}
   # One small lesson: tests/live's unit limits; no image search, no generated video.
   MAX_LLM_REQUESTS: "40"
   MAX_LLM_TOKENS: "300000"

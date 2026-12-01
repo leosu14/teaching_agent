@@ -245,17 +245,40 @@ class ManagedTTSProvider(_Delegating, TTSProvider):
         return speech.model_copy(update={"provider": provider.name})
 
 
+def reported_tokens(usage: object, field: str) -> int | None:
+    """A token count from a vendor's usage object: a non-negative integer, or None when the object or the field is
+    missing or malformed (a bool, a float, a string, a negative number). Never guessed."""
+    if not isinstance(usage, dict):
+        return None
+    value = usage.get(field)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 class ManagedImageGenerationProvider(_Delegating, ImageGenerationProvider):
     """Priced per image at its pinned quality and size (`price_per_image`), plus, for a model that bills the prompt
     (GPT image models), its text input tokens (`input_price_per_mtok`): reserved at the prompt's UTF-8 bytes plus
-    framing, an upper bound of its tokens, and settled at the input tokens the vendor reports when it does
-    (app/config/billing.py)."""
+    framing, an upper bound of its tokens (app/config/billing.py).
+
+    With `output_price_per_mtok` (GPT image models under a cap), `price_per_image` is only the pre-call reservation
+    for one image's output tokens, and each image is settled from the usage the vendor reports:
+
+        reserved = price_per_image + prompt bound × input price
+        measured = output_tokens × output price + input_tokens × input price
+        charged  = max(reserved, measured)
+
+    so the ledger never records less than the reported usage costs at the configured prices, nor less than was
+    reserved. Usage without a valid `output_tokens` (missing, malformed, or 0: a generated image is never free) is
+    charged the whole reservation with no measured cost (cost source `estimate`, event `spend.usage_missing`); a
+    measured cost above the reservation is charged in full (event `spend.overrun`, and the budget stops further work
+    once a limit is passed)."""
 
     def __init__(self, chain: Sequence[ImageGenerationProvider], invoker: ProviderInvoker, *,
-                 price_per_image: float | None = None, input_price_per_mtok: float | None = None) -> None:
+                 price_per_image: float | None = None, input_price_per_mtok: float | None = None,
+                 output_price_per_mtok: float | None = None) -> None:
         self._chain = _Chain(chain, invoker, Capability.IMAGE)
         self.price_per_image = price_per_image
         self.input_price_per_mtok = input_price_per_mtok
+        self.output_price_per_mtok = output_price_per_mtok
         primary = self._primary = chain[0]
         self.name = primary.name
         self.requires_network = primary.requires_network
@@ -268,29 +291,53 @@ class ManagedImageGenerationProvider(_Delegating, ImageGenerationProvider):
         return list(self._chain.providers)
 
     def image_cost(self, images: int, prompt_tokens: int) -> float | None:
+        """The configured price of `images` images and their prompt (the pre-call reservation of one image)."""
         cost = priced(max(images, 1), self.price_per_image)
         if cost is None or self.input_price_per_mtok is None:
             return cost
         return round(cost + prompt_tokens * self.input_price_per_mtok / 1_000_000, 6)
 
+    def measured_cost(self, input_tokens: int, output_tokens: int) -> float | None:
+        """What the reported tokens cost at the configured prices; None without an output price."""
+        if self.output_price_per_mtok is None:
+            return None
+        return round(output_tokens * self.output_price_per_mtok / 1_000_000
+                     + input_tokens * (self.input_price_per_mtok or 0.0) / 1_000_000, 6)
+
+    def charge(self, *, bound: int, vendor_usage: object) -> tuple[float | None, int | None, int | None]:
+        """(charged USD, reported input tokens, reported output tokens) of one generated image. Charged None: the
+        usage was not usable, and the reservation is charged as the estimate."""
+        reported_input = reported_tokens(vendor_usage, "input_tokens")
+        tokens = reported_input if reported_input is not None else bound  # the prompt bound when not reported
+        if self.output_price_per_mtok is None:  # priced per image only (DALL-E, the mock providers)
+            return self.image_cost(1, tokens), reported_input, None
+        reported_output = reported_tokens(vendor_usage, "output_tokens")
+        if not reported_output:  # missing, malformed or 0: not a usable count, not recorded as one
+            return None, reported_input, None
+        reserved = self.image_cost(1, bound)
+        measured = self.measured_cost(tokens, reported_output)
+        charged = max(reserved or 0.0, measured or 0.0)
+        return round(charged, 6), reported_input, reported_output
+
     async def generate(self, request: ProviderImageRequest) -> GeneratedImage:
         bound = len(request.prompt.encode("utf-8")) + TOKENS_PER_REQUEST
+        reserved = self.image_cost(1, bound)
 
         def usage(p: ImageGenerationProvider, image: GeneratedImage, request_id: str) -> ProviderUsage:
-            vendor = image.metadata.get("vendor_usage") or {}
-            reported = vendor.get("input_tokens")
-            tokens = reported if isinstance(reported, int) and reported >= 0 else bound
-            price = self.image_cost(image.usage.images, tokens)
+            price, input_tokens, output_tokens = self.charge(bound=bound,
+                                                             vendor_usage=image.metadata.get("vendor_usage"))
+            if price is not None and image.usage.images > 1:  # never fewer images than were made
+                price = max(price, self.image_cost(image.usage.images, input_tokens or bound) or 0.0)
             return ProviderUsage(
                 provider=p.name, capability=Capability.IMAGE, operation="generate", model=image.model,
                 request_id=request_id, vendor_request_id=image.metadata.get("vendor_request_id"),
-                image_count=image.usage.images, input_tokens=reported if tokens == reported else None,
-                actual_cost=at_least_priced(image.usage.cost_usd, price), estimated_cost=price,
-                currency=_currency(image.usage.cost_usd, self.price_per_image),
+                image_count=image.usage.images, input_tokens=input_tokens, output_tokens=output_tokens,
+                actual_cost=at_least_priced(image.usage.cost_usd, price if price is not None else reserved),
+                estimated_cost=price, currency=_currency(image.usage.cost_usd, self.price_per_image),
             )
 
         provider, image = await self._chain.run("generate", lambda p: p.generate(request), usage,
-                                                estimate=Estimate(cost_usd=self.image_cost(1, bound)))
+                                                estimate=Estimate(cost_usd=reserved))
         return image.model_copy(update={"provider": provider.name})
 
 

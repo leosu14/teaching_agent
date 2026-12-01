@@ -344,7 +344,7 @@ def production(**env: object) -> Settings:
                 llm_input_price_per_mtok=2.5, llm_output_price_per_mtok=10.0, tts_price_per_mchar=15.0,
                 image_price_per_image=0.04, search_price_per_request=0.008, tts_model="tts-1",
                 image_model="gpt-image-1", image_quality="low", image_size="1024x1024",
-                image_input_price_per_mtok=5.0)  # arbitrary test prices, not vendor rates
+                image_input_price_per_mtok=5.0, image_output_price_per_mtok=40.0)  # test prices, not vendor rates
     base.update(env)
     return Settings(providers=ProviderSettings(**base), budget_total_max_cost_usd=1.0)
 

@@ -159,7 +159,12 @@ stack's database is fresh, so the scope covers exactly that run.
   refused at startup. An image is generated at a pinned `IMAGE_QUALITY` and `IMAGE_SIZE` (both required under the
   cap; never the vendor's `auto`) and reserved at `IMAGE_PRICE_PER_IMAGE`, the price of one image at that quality and
   size, plus, for GPT image models, the prompt's text input tokens at `IMAGE_INPUT_PRICE_PER_MTOK` (reserved at its
-  UTF-8 bytes, settled at the input tokens the vendor reports). Search is priced per request
+  UTF-8 bytes, settled at the input tokens the vendor reports). For GPT image models `IMAGE_OUTPUT_PRICE_PER_MTOK`
+  is required too: OpenAI does not publish every model's output tokens per image, so `IMAGE_PRICE_PER_IMAGE` is only
+  the reservation, and the image is settled at the greater of it and its reported output and input tokens at these
+  prices (usage without a valid `output_tokens` is charged the whole reservation, event `spend.usage_missing`; a
+  higher cost is charged in full, event `spend.overrun`). `TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES` caps the image
+  attempts of the whole run the same way, before each is sent. Search is priced per request
   (`SEARCH_PRICE_PER_REQUEST`). An LLM request is reserved at a strict upper bound: the UTF-8 bytes of its system prompt,
   messages and response schema (a byte-level tokenizer never makes more tokens than bytes) plus framing tokens, and
   its own output limit, at the configured price (cached input at the input price). A configured price is an upper

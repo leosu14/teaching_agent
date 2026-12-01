@@ -204,6 +204,9 @@ class Settings(BaseSettings):
     # before each paid call and never reset (a temporary stack's whole run; docs/production.md, "Run-wide cap").
     # When set, every paid capability in use must have a price, and a paid call outside it is refused.
     budget_total_max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # The run-wide count of image-generation attempts (every attempt sent, failed ones included), reserved before each
+    # like the USD cap. Unset: no run-wide count (each task keeps MAX_GENERATED_IMAGES).
+    budget_total_max_generated_images: int | None = Field(default=None, ge=0)
     # A reservation nobody settled this long after its attempt's timeout is presumed abandoned (crashed process): it
     # is then recorded as `unknown` and its estimate charged.
     spend_reservation_grace_seconds: float = Field(default=60.0, ge=0, le=3600)
@@ -277,8 +280,10 @@ class Settings(BaseSettings):
         return BudgetDefaults(task=task, session=budget("session") or TaskBudget(),
                               attempt=budget("attempt") or TaskBudget(), learner_daily=budget("learner_daily"),
                               global_daily=budget("global_daily"),
-                              total=(TaskBudget(max_cost_usd=self.budget_total_max_cost_usd)
-                                     if self.budget_total_max_cost_usd is not None else None),
+                              total=(TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
+                                                max_generated_images=self.budget_total_max_generated_images)
+                                     if self.budget_total_max_cost_usd is not None
+                                     or self.budget_total_max_generated_images is not None else None),
                               reservation_grace_seconds=self.spend_reservation_grace_seconds)
 
     @property
@@ -371,7 +376,8 @@ class Settings(BaseSettings):
         unbounded = [] if p.offline else billing_problems(
             tts_chain=p.chain(Capability.TTS), tts_model=p.tts_model, image_chain=p.chain(Capability.IMAGE),
             image_model=p.image_model, image_quality=p.image_quality, image_size=p.image_size,
-            image_input_price_per_mtok=p.image_input_price_per_mtok)
+            image_input_price_per_mtok=p.image_input_price_per_mtok,
+            image_output_price_per_mtok=p.image_output_price_per_mtok)
         return ([f"TA_BUDGET_TOTAL_MAX_COST_USD needs a price for every paid capability in use; set {gap}"
                  for gap in gaps]
                 + [f"TA_BUDGET_TOTAL_MAX_COST_USD cannot bound this request before it is sent: {problem}"

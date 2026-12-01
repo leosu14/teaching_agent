@@ -105,12 +105,16 @@ class ProviderSettings(BaseSettings):
     # price, so the run-wide cap requires both (app/config/billing.py).
     image_quality: str | None = None
     image_size: str | None = None
-    # USD per generated image at IMAGE_QUALITY and IMAGE_SIZE, by any provider of the chain (for GPT image models:
-    # the image output tokens); unset: cost is "unknown".
+    # USD per generated image at IMAGE_QUALITY and IMAGE_SIZE, by any provider of the chain; unset: cost is
+    # "unknown". For GPT image models with IMAGE_OUTPUT_PRICE_PER_MTOK it is only the pre-call reservation for one
+    # image's output tokens, and the image is settled from the output tokens the vendor reports.
     image_price_per_image: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     # USD per million prompt text input tokens (GPT image models bill the prompt too), reserved at the prompt's UTF-8
     # bytes, an upper bound of its tokens.
     image_input_price_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # USD per million image output tokens (GPT image models): each image is charged the greater of its reservation
+    # and its reported output (and input) tokens at these prices. Required for them under the run-wide cap.
+    image_output_price_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     # --- Web search ---------------------------------------------------------------------------------------
     search_provider: str = MOCK
