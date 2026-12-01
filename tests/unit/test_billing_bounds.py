@@ -116,6 +116,7 @@ def test_a_pinned_quality_and_size_the_model_supports_is_bounded(model: str, qua
      "IMAGE_QUALITY='hd' is not a quality of dall-e-2"),
     ({"image_input_price_per_mtok": None}, "IMAGE_INPUT_PRICE_PER_MTOK is not set"),
     ({"image_model": None, "image_input_price_per_mtok": None}, "gpt-image-1 also bills the prompt"),
+    ({"image_output_price_per_mtok": None}, "IMAGE_OUTPUT_PRICE_PER_MTOK is not set"),
     ({"image_model": "imagen-9"}, "IMAGE_MODEL='imagen-9' is not a known OpenAI image model"),
 ])
 def test_an_unpinned_invalid_or_unpriced_image_combination_stops_startup(change: dict, problem: str) -> None:

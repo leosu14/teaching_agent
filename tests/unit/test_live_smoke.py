@@ -133,7 +133,8 @@ def test_the_ceiling_must_be_positive_finite_and_bounded(value: str) -> None:
 LIVE_ENV = {"LLM_MODEL": "gpt-x", "LLM_INPUT_PRICE_PER_MTOK": "2.5", "LLM_OUTPUT_PRICE_PER_MTOK": "10",
             "TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.04", "SEARCH_PRICE_PER_REQUEST": "0.008",
             "TA_VENDOR_CAPS": "openai=50,tavily=10", "TTS_MODEL": "tts-1", "IMAGE_MODEL": "gpt-image-1",
-            "IMAGE_QUALITY": "low", "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "5"}
+            "IMAGE_QUALITY": "low", "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "5",
+            "IMAGE_OUTPUT_PRICE_PER_MTOK": "40"}
 
 
 def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
@@ -142,6 +143,9 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
     assert (env["LLM_PROVIDER"], env["TTS_PROVIDER"], env["IMAGE_PROVIDER"], env["SEARCH_PROVIDER"]) == (
         "openai", "openai", "openai", "tavily")
     assert env["TA_COURSES"] == "spanish-a1-b1" and env["TTS_PRICE_PER_MCHAR"] == "15"
+    assert env["IMAGE_OUTPUT_PRICE_PER_MTOK"] == "40" and env["TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES"] == "6"
+    mock = live.stack_environment(mock=True, max_cost=1.0, environ={})
+    assert mock["TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES"] == "6" and mock["IMAGE_OUTPUT_PRICE_PER_MTOK"] == ""
     assert not any("KEY" in name and "FILE" not in name for name in env)  # no key ever goes in the environment
 
 
@@ -157,6 +161,8 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
     ({"IMAGE_QUALITY": ""}, "IMAGE_QUALITY is not set"),
     ({"IMAGE_SIZE": " "}, "IMAGE_SIZE is not set"),
     ({"IMAGE_INPUT_PRICE_PER_MTOK": ""}, "bills the prompt's input tokens"),
+    ({"IMAGE_OUTPUT_PRICE_PER_MTOK": ""}, "settled from its reported output tokens"),
+    ({"IMAGE_OUTPUT_PRICE_PER_MTOK": "0"}, "must be a positive price"),
 ])
 def test_a_missing_or_invalid_price_model_or_vendor_cap_fails_closed(change: dict, problem: str) -> None:
     with pytest.raises(live.ConfigProblem, match=problem):
@@ -347,12 +353,21 @@ def test_teardown_removes_the_projects_containers_volumes_networks_and_key_files
 def test_the_ledger_assertions_hold_the_ceiling() -> None:
     good = {"entries_still_reserved": 0, "attempts_outside_the_cap": 0, "unpriced_attempts": 0, "total_usd": 0.4,
             "ceiling_usd": 1.0, "by_capability": {c: {"cost_usd": 0.1, "sources": {"priced": 3}}
-                                                  for c in ("llm", "tts", "image", "search")}}
+                                                  for c in ("llm", "tts", "image", "search")},
+            "images": {"attempts": 2, "run_cap": 6, "settled": [], "unknown": 0, "with_output_tokens": 1,
+                       "overruns": 0, "usage_missing": 0}}
     live.assert_ledger(good, mock=True)
+    live.assert_ledger(good, mock=False)
+    with pytest.raises(AssertionError, match="no image reported its output tokens"):
+        live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=False)
+    live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=True)
     unreconciled = {**good["by_capability"], "llm": {"cost_usd": 0.1, "sources": {"estimate": 3, "priced": 1}}}
+    images = good["images"]
     for change in ({"total_usd": 1.01}, {"entries_still_reserved": 1}, {"attempts_outside_the_cap": 2},
                    {"unpriced_attempts": 1}, {"total_usd": 0.0}, {"by_capability": {"llm": {"cost_usd": 1}}},
-                   {"by_capability": unreconciled}):
+                   {"by_capability": unreconciled}, {"images": {**images, "overruns": 1}},
+                   {"images": {**images, "usage_missing": 1}}, {"images": {**images, "attempts": 7}},
+                   {"images": {**images, "unknown": 1}}):
         with pytest.raises(AssertionError):
             live.assert_ledger({**good, **change}, mock=True)
 
@@ -641,7 +656,8 @@ def test_a_live_run_without_the_review_key_starts_nothing(isolated, monkeypatch)
     prices = {"LLM_MODEL": "gpt-x", "LLM_INPUT_PRICE_PER_MTOK": "0.4", "LLM_OUTPUT_PRICE_PER_MTOK": "1.6",
               "TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.005", "SEARCH_PRICE_PER_REQUEST": "0.008",
               "TTS_MODEL": "tts-1", "IMAGE_MODEL": "gpt-image-1-mini", "IMAGE_QUALITY": "low",
-              "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "2", "TA_VENDOR_CAPS": "openai=5,tavily=5"}
+              "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "2", "IMAGE_OUTPUT_PRICE_PER_MTOK": "30",
+              "TA_VENDOR_CAPS": "openai=5,tavily=5"}
     for name, value in prices.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("REVIEW_PUBLIC_KEY", raising=False)
@@ -704,6 +720,20 @@ def test_teardown_and_verify_clean_keep_the_sealed_bundle_for_the_upload(isolate
     isolated.bundle.write_text("{}", encoding="utf-8")
     assert live.teardown() == 0 and isolated.bundle.exists()
     assert live.verify_clean() == 0 and "left behind" not in capsys.readouterr().err
+
+
+def test_the_image_accounting_reports_each_image_and_counts_overruns_and_missing_usage(monkeypatch) -> None:
+    rows = ["preq_1|60200|60200|priced|{\"input_tokens\": 40.0, \"output_tokens\": 1000.0, \"image_count\": 1.0}",
+            "preq_2|60200|150200|priced|{\"input_tokens\": 40.0, \"output_tokens\": 5000.0, \"image_count\": 1.0}",
+            "preq_3|60200|60200|estimate|{\"image_count\": 1.0}", "preq_4|60200|60200|estimate|"]
+    monkeypatch.setattr(smoke, "sql", lambda q: ["1"] if "state = 'unknown'" in q else
+                        rows if "capability = 'image'" in q else [])
+    images = live.image_accounting({"generated_images": (5, 0)})  # (settled, reserved)
+    assert images["attempts"] == 5 and images["run_cap"] == live.MAX_RUN_IMAGES == 6
+    assert (images["overruns"], images["usage_missing"], images["unknown"], images["with_output_tokens"]) == (1, 2, 1, 2)
+    assert [s["output_tokens"] for s in images["settled"]] == [1000.0, 5000.0, None, None]
+    assert images["settled"][1] == {"reserved_usd": 0.0602, "charged_usd": 0.1502, "cost_source": "priced",
+                                    "output_tokens": 5000.0}
 
 
 def test_the_lessons_cost_is_split_into_measured_and_estimate_from_the_ledger(monkeypatch) -> None:

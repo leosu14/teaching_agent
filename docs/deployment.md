@@ -256,12 +256,21 @@ https://docs.tavily.com/documentation/api-credits), at or above it; the reposito
 | `LLM_INPUT_PRICE_PER_MTOK` / `LLM_OUTPUT_PRICE_PER_MTOK` | USD per 1M tokens | `LLM_MODEL`'s input (cached input is charged at this price too) and output tokens |
 | `TTS_MODEL` | | `tts-1` or `tts-1-hd` (billed per character; a token-billed `gpt-4o*-tts` model is refused) |
 | `TTS_PRICE_PER_MCHAR` | USD per 1M characters | `TTS_MODEL`'s speech price; speed and voice do not change it |
-| `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE` | | e.g. `gpt-image-1` at `low`/`medium`/`high` and `1024x1024`/`1536x1024`/`1024x1536`, or `dall-e-3` at `standard`/`hd` and its sizes; every image is generated at that quality and size |
-| `IMAGE_PRICE_PER_IMAGE` | USD per image | The listed price of one image of `IMAGE_MODEL` at `IMAGE_QUALITY` and `IMAGE_SIZE` (for GPT image models, the image output tokens) |
-| `IMAGE_INPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the prompt's text input tokens |
+| `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE` | | A `gpt-image*` model at `low`/`medium`/`high` and `1024x1024`/`1536x1024`/`1024x1536`, or `dall-e-3` at `standard`/`hd` and its sizes; every image is generated at that quality and size |
+| `IMAGE_PRICE_PER_IMAGE` | USD per image | DALL·E: the listed price of one image at `IMAGE_QUALITY` and `IMAGE_SIZE`. GPT image models: the **pre-call reservation** for one image's output tokens, an estimate (OpenAI does not publish the output tokens per image of every model); the image is then charged from its reported tokens, and the run fails if any image cost more than this |
+| `IMAGE_INPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the prompt's text input tokens (Standard rate) |
+| `IMAGE_OUTPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the image output tokens (Standard rate, not Batch: the run calls the synchronous API) |
 | `SEARCH_PRICE_PER_REQUEST` | USD per request | The price of one Tavily credit (the run pins `SEARCH_DEPTH=basic`, one credit per search) |
 
 Set `TTS_MODEL`, `IMAGE_MODEL`, `IMAGE_QUALITY` and `IMAGE_SIZE` before the prices, and price those exact values.
+
+The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
+reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
+charge, reported output tokens and cost source; the run fails when an image cost more than its reservation
+(`overruns`) or came back without usable usage (`usage_missing`). The ceiling bounds the application's own
+accounting: the calls in flight when an overrun is settled were already sent, so the total can end above the
+ceiling by their overruns, and the spending limit set in the OpenAI project's console (which `TA_VENDOR_CAPS` only
+records) remains the backstop for the vendor's actual charges.
 
 ## Progress streams
 

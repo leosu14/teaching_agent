@@ -183,6 +183,9 @@ def test_the_flow_holds_previews_approves_and_seals_the_same_lesson_without_a_pa
                   and e.state.value in ("settled", "unknown")) / 1_000_000
     assert cost["generation"]["charged_usd"] == pytest.approx(by_task, abs=1e-6)
     assert r["spend"]["total_usd"] <= 2.0 and r["spend"]["entries_still_reserved"] == 0
+    images = r["spend"]["images"]  # each settled image against its reservation: none overran, none lacked usage
+    assert images["settled"] and images["overruns"] == images["usage_missing"] == 0
+    assert all(i["charged_usd"] == i["reserved_usd"] > 0 for i in images["settled"])
 
     # the sealed bundle opens only with the reviewer's key, to the preview, reading, release and images
     assert r["review_bundle"] == "live-smoke-review.enc.json"
