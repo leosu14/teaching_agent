@@ -167,7 +167,12 @@ def render(preview: dict, release: dict, report: dict, images: list[str]) -> str
               f"- Lesson task: `{preview.get('task_id')}` · lesson artifact: `{preview.get('lesson_id')}`",
               (f"- Release: {release.get('status')} at {release.get('decided_at')} by the run's teacher identity "
                "(automated, through the teacher approval route). Your decision below is the human gate."),
-              f"- Answer-bearing pieces withheld from this preview: {preview.get('withheld', 0)}", ""]
+              f"- Answer-bearing pieces withheld from this preview: {preview.get('withheld', 0)}"]
+    assignment = report.get("assignment") or {}
+    if assignment.get("topic"):
+        lines += [f"- Assigned course topic: {assignment['topic']} (the lesson was requested on this topic; it is not "
+                  "linked to the assignment record)"]
+    lines += [""]
     if preview.get("objectives"):
         lines += ["## Objectives", "", *[f"- {o}" for o in preview["objectives"]], ""]
     if preview.get("introduction"):

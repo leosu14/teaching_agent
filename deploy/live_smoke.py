@@ -10,8 +10,10 @@ It starts a temporary stack (deploy/compose.yaml plus deploy/compose.live.yaml, 
 the checked-out commit, with TA_DEPLOYMENT=production: PostgreSQL, an S3-compatible store, the migration, the API,
 the worker and the gateway. Everything goes through the published gateway, with tokens this script signs as the
 identity provider (deploy/smoke.py's). A teacher creates a class that requires lesson approval and the learner joins
-it; the learner's one lesson is queued, run by the worker and completed, and is then held: the learner cannot read
-it, open a session on it or fetch its images (409). The class's teacher lists it, previews it, fetches its images
+it; the teacher assigns one course topic to the class and the learner sees the assignment (the lesson is then
+requested on that topic, matched by topic only: it is not linked to the assignment record); the learner's one
+lesson is queued, run by the worker and completed, and is then held: the learner cannot read it, open a session on
+it or fetch its images (409). The class's teacher lists it, previews it, fetches its images
 and approves it through the teacher routes (another teacher and the learner cannot); only then does the learner read
 it. The same lesson is used throughout, and the review stage makes no paid call (checked in the ledger). Its MP4 is
 read from the bucket and probed (the API refuses a VIDEO's bytes to a learner, which is checked); one
@@ -54,7 +56,7 @@ import traceback
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
@@ -85,6 +87,13 @@ LIVE_PROFILE = {
     "preferences": {"language_of_instruction": "en", "session_minutes": 15, "explanation_style": "examples-first"},
 }
 LIVE_REQUEST = "Create a short A1 Spanish lesson about greetings and introductions."
+# The course topic the teacher assigns to the class before the learner asks for the lesson: the course's first unit,
+# the topic LIVE_REQUEST asks about. The lesson request (POST /tasks) takes no goal, so the lesson is only matched to
+# the assignment by topic; it is not linked to the assignment record (the linked path, a learning cycle, lets the
+# curriculum choose the next action and would add paid calls). The rehearsal loads no course (TA_COURSES=""), so
+# it assigns a topic of the demo knowledge base instead.
+LIVE_TOPIC = "greetings and introductions"
+MOCK_TOPIC = "football"
 # The prices and caps a live run needs, from the `staging` environment's variables (not secrets).
 LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "TTS_PRICE_PER_MCHAR",
                    "IMAGE_PRICE_PER_IMAGE", "SEARCH_PRICE_PER_REQUEST")
@@ -610,6 +619,34 @@ def lesson_cost(task_id: str, session_id: str | None) -> dict:
                      "estimate = the pre-send reservation charged when no usage came back; not the vendor invoice"}
 
 
+def assign_topic(run: Run, c, class_id: str, lid: str, *, teacher: Mapping, learner: Mapping,
+                 other_teacher: Mapping) -> dict:
+    """The teacher assigns one course topic to the class, and the learner sees it among their assignments before
+    asking for a lesson. No paid call: the topic is resolved from the loaded course and becomes each member's goal
+    (app/services/assignments.py), which the caller checks in the ledger. The lesson that follows is requested on
+    the same topic but is not linked to this assignment (LIVE_TOPIC)."""
+    topic = MOCK_TOPIC if run.mock else LIVE_TOPIC
+    if not run.mock:  # the pilot course is loaded and has the topic, as a teacher choosing it would see
+        courses = record(run, c.get("/courses", headers=teacher))
+        course = next((x for x in courses if x["course_id"] == LIVE_COURSE), None)
+        assert course is not None and topic in course["topics"], [x.get("course_id") for x in courses]
+    due = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    body = {"title": f"Course topic: {topic}", "domain": "spanish", "topics": [topic], "due_at": due,
+            "idempotency_key": f"live-smoke-{class_id}"}
+    made = c.post(f"/classes/{class_id}/assignments", json=body, headers=teacher)
+    assert made.status_code == 201, run.keys.redact(made.text)
+    assignment = record(run, made)
+    assert assignment["topics"] == [topic] and assignment["status"] == "ACTIVE", assignment
+    assert c.get(f"/classes/{class_id}/assignments", headers=other_teacher).status_code == 404  # not their class
+    mine = record(run, c.get(f"/learners/{lid}/assignments", headers=learner))
+    [seen] = [a for a in mine if a["assignment_id"] == assignment["assignment_id"]] or [None]
+    assert seen is not None, f"the learner does not see the class's assignment: {mine}"
+    assert seen["class_id"] == class_id and seen["topics"] == [topic], seen
+    assert seen["progress"]["status"] == "NOT_STARTED" and seen["progress"]["goal_id"], seen
+    return {"assignment_id": assignment["assignment_id"], "topic": topic, "learner_status": "NOT_STARTED",
+            "linked_to_lesson": False}
+
+
 def write_review_bundle(run: Run, files: dict[str, bytes]) -> None:
     """Seal the lesson for the reviewer and write it. The plaintext is scanned for the provider keys first (a hit is a
     leak and nothing is written) and never written to disk. The rehearsal opens what it sealed and compares."""
@@ -691,6 +728,8 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             joined = c.post(f"/learners/{lid}/classes", json={"join_code": classroom["join_code"]}, headers=me)
             assert joined.status_code == 201, run.keys.redact(joined.text)
             record(run, joined)
+            run.report["assignment"] = assign_topic(run, c, class_id, lid, teacher=teacher, learner=me,
+                                                    other_teacher=other_teacher)
             assert paid_attempts() == paid, "setting up the class made a paid provider call"
 
         # One lesson, queued through the gateway and run by the worker on the configured providers.

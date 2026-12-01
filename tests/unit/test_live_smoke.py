@@ -464,6 +464,24 @@ class Gateway:
         if method == "POST" and path == f"/learners/{self.lid}/classes" and me:
             self.joined = True
             return answer(201, {"class_id": "cls_1", "learner_id": self.lid})
+        if method == "GET" and path == "/courses" and teacher:
+            return answer(200, [{"course_id": "spanish-a1-b1", "subject": "spanish",
+                                 "topics": ["greetings and introductions", "nouns and articles"]}])
+        if method == "POST" and path == "/classes/cls_1/assignments" and teacher and self.joined:
+            body = json.loads(request.content)
+            self.assigned = body
+            self.order.append("assign")
+            return answer(201, {"assignment_id": "asg_1", "class_id": "cls_1", "topics": body["topics"],
+                                "status": "ACTIVE"})
+        if path == "/classes/cls_1/assignments" and sub == "teacher-2":
+            return answer(404)
+        if method == "GET" and path == f"/learners/{self.lid}/assignments" and me:
+            assigned = getattr(self, "assigned", None)
+            if assigned is None:
+                return answer(200, [])
+            self.order.append("learner_sees_assignment")
+            return answer(200, [{"assignment_id": "asg_1", "class_id": "cls_1", "topics": assigned["topics"],
+                                 "progress": {"status": "NOT_STARTED", "goal_id": "goal_1"}}])
         if path == "/classes/cls_1/lessons" and teacher:
             return answer(200, [{"task_id": "task_1", "status": self.release}] if held else [])
         if path == "/classes/cls_1/lessons/task_1/preview":
@@ -500,6 +518,7 @@ class Gateway:
         if method == "POST" and path == "/tasks":
             self.phase, self.until = "RUNNING_1", self.clock.now + 20 * 60
             self.release = "PENDING" if self.approval and self.joined else None
+            self.order.append("lesson_requested")
             return answer(202, {"task_id": "task_1", "status": "QUEUED", "job": {"status": "QUEUED"}})
         if method == "POST" and path == "/tasks/task_1/answers":
             self.phase, self.until = "RUNNING_2", self.clock.now + 15 * 60
@@ -584,8 +603,14 @@ def test_a_lesson_longer_than_a_token_completes_with_every_request_authenticated
     assert run.report["status"] == "PASSED" and run.report["graded_outcome"] == "correct"
     assert gateway.subjects[gateway.lid] > 100  # every poll signed its own token
     # the lesson was held, previewed and approved by its teacher before the learner read it
-    assert gateway.order == ["preview", "approve", "reading"] and gateway.release == "APPROVED"
-    assert gateway.subjects["teacher-1"] >= 5 and gateway.subjects["teacher-2"] == 1  # refused another teacher
+    # (the teacher assigned the course topic and the learner saw it before asking for the lesson)
+    assert gateway.order == ["assign", "learner_sees_assignment", "lesson_requested", "preview", "approve",
+                             "reading"] and gateway.release == "APPROVED"
+    assert gateway.assigned["topics"] == ["greetings and introductions"] and gateway.assigned["domain"] == "spanish"
+    assert run.report["assignment"] == {"assignment_id": "asg_1", "topic": "greetings and introductions",
+                                        "learner_status": "NOT_STARTED", "linked_to_lesson": False}
+    # another teacher was refused the class's assignments and the lesson's preview
+    assert gateway.subjects["teacher-1"] >= 5 and gateway.subjects["teacher-2"] == 2
     stages = run.report["stages"]
     assert stages["generation"]["seconds"] >= 35 * 60  # the fake lesson's 35 minutes, on the run's clock
     assert stages["grade"]["seconds"] >= 8 * 60 and stages["review"]["seconds"] >= 0
@@ -804,3 +829,56 @@ def test_a_paid_call_during_the_class_setup_or_the_review_fails_the_run(long_les
     with pytest.raises(AssertionError, match="made a paid provider call"):
         live.flow(run, {})
     assert stage in run.stages and "finished_at" not in run.stages[stage]
+
+
+# --- the course-topic assignment in the class setup ------------------------------------------------------------------
+
+
+def assignment_gateway(*, topics: list[str], seen: bool = True):
+    """The assignment routes only: what the live run's class setup calls, and the order it called them in."""
+    import httpx
+
+    calls: list[str] = []
+
+    def handle(request):
+        calls.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/courses":
+            return httpx.Response(200, json=[{"course_id": "spanish-a1-b1", "topics": topics}])
+        if request.method == "POST":
+            body = json.loads(request.content)
+            return httpx.Response(201, json={"assignment_id": "asg_1", "class_id": "cls_1", "topics": body["topics"],
+                                             "status": "ACTIVE"})
+        if request.headers.get("authorization") == "other":
+            return httpx.Response(404, json={})
+        mine = [{"assignment_id": "asg_1", "class_id": "cls_1", "topics": [topics[0] if topics else "?"],
+                 "progress": {"status": "NOT_STARTED", "goal_id": "goal_1"}}] if seen else []
+        return httpx.Response(200, json=mine)
+
+    return httpx.Client(transport=httpx.MockTransport(handle), base_url="http://gateway"), calls
+
+
+def assign(client, *, mock: bool):
+    run = live.Run(mock=mock, max_cost=1.0, keys=live.Keys({"OPENAI_API_KEY": KEY}))
+    return live.assign_topic(run, client, "cls_1", "lrn_1", teacher={"authorization": "teacher"},
+                             learner={"authorization": "learner"}, other_teacher={"authorization": "other"})
+
+
+def test_the_teacher_assigns_the_lesson_topic_and_the_learner_sees_it_before_the_lesson() -> None:
+    client, calls = assignment_gateway(topics=["greetings and introductions"])
+    assert assign(client, mock=False) == {"assignment_id": "asg_1", "topic": "greetings and introductions",
+                                          "learner_status": "NOT_STARTED", "linked_to_lesson": False}
+    assert calls == ["GET /courses", "POST /classes/cls_1/assignments", "GET /classes/cls_1/assignments",
+                     "GET /learners/lrn_1/assignments"]
+    assert live.LIVE_TOPIC in live.LIVE_REQUEST  # the lesson is requested on the assigned topic (matched, not linked)
+
+
+def test_the_rehearsal_assigns_a_demo_topic_without_asking_for_courses() -> None:
+    client, calls = assignment_gateway(topics=[live.MOCK_TOPIC])
+    assert assign(client, mock=True)["topic"] == live.MOCK_TOPIC and "GET /courses" not in calls
+
+
+@pytest.mark.parametrize(("topics", "seen"), [(["nouns and articles"], True), (["greetings and introductions"], False)])
+def test_a_missing_course_topic_or_an_unseen_assignment_fails_the_class_setup(topics: list[str], seen: bool) -> None:
+    client, _calls = assignment_gateway(topics=topics, seen=seen)
+    with pytest.raises(AssertionError):
+        assign(client, mock=False)

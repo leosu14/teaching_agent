@@ -164,6 +164,10 @@ def test_the_flow_holds_previews_approves_and_seals_the_same_lesson_without_a_pa
     lesson_tasks = {e.task_id for e in container.spend.entries() if e.task_id and e.session_id is None}
     assert lesson_tasks == {lesson["task_id"]}  # no second generation was paid for
 
+    # the teacher assigned a course topic before the lesson; the learner saw it; the lesson is matched by topic only
+    assert r["assignment"]["topic"] == live.MOCK_TOPIC and r["assignment"]["learner_status"] == "NOT_STARTED"
+    assert r["assignment"]["linked_to_lesson"] is False
+
     # stage times: each stage has a start, an end and a duration, in order
     stages = r["stages"]
     for name in ("stack", "class_setup", "generation", "review", "grade"):
@@ -203,6 +207,7 @@ def test_the_flow_holds_previews_approves_and_seals_the_same_lesson_without_a_pa
     assert live.answer_key_fields(preview) == set() == live.answer_key_fields(reading)
     sheet = files["REVIEW.md"].decode()
     assert "Human review" in sheet and "lesson_cost" in sheet and preview["sections"][0]["paragraphs"][0] in sheet
+    assert f"Assigned course topic: {live.MOCK_TOPIC}" in sheet and "not linked to the assignment record" in sheet
     from cryptography.hazmat.primitives.asymmetric import rsa
     stranger = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     with pytest.raises(bundle.BundleError):
