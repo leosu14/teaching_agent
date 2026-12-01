@@ -262,6 +262,12 @@ def test_a_gpt_image_model_under_the_cap_needs_an_output_price() -> None:
     assert any("IMAGE_OUTPUT_PRICE_PER_MTOK is not set" in p for p in problems("gpt-image-2.6-sunburst", None))
     assert problems("gpt-image-2.6-sunburst", 30.0) == []
     assert problems("dall-e-3", None) == []  # billed per image: no output tokens to price
+    zero = billing_problems(tts_chain=["mock"], tts_model=None, image_chain=["openai"],
+                            image_model="gpt-image-2.6-sunburst", image_quality="low", image_size="1024x1024",
+                            image_input_price_per_mtok=5.0, image_output_price_per_mtok=30.0, image_price_per_image=0.0)
+    assert any("IMAGE_PRICE_PER_IMAGE must be above 0" in p for p in zero)  # a $0 reservation: free on missing usage
+    with pytest.raises(Exception, match="IMAGE_PRICE_PER_IMAGE must be above 0"):
+        production(image_price_per_image=0.0).validate_runtime()
     with pytest.raises(Exception, match="IMAGE_OUTPUT_PRICE_PER_MTOK is not set"):
         production(image_output_price_per_mtok=None).validate_runtime()
     unc = production(image_output_price_per_mtok=None).model_copy(update={"budget_total_max_cost_usd": None})

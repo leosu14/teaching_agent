@@ -172,9 +172,12 @@ stack's database is fresh, so the scope covers exactly that run.
 - **After each call** the reservation is replaced by what the provider reported, priced (`cost_source` `priced`).
   An LLM reply is priced as the requested model, also when it names a dated snapshot of it (OpenAI answers
   `gpt-4o-mini` with `gpt-4o-mini-2024-07-18`); a reply naming another model, or no usage at all, keeps the
-  upper-bound reservation (`estimate`). Within the request's limits
-  this never exceeds the reservation; if a provider ever reports more, the spend is recorded as it is and all further
-  work against the cap stops at that response.
+  upper-bound reservation (`estimate`). For an LLM, TTS or search request, within the request's limits, this never
+  exceeds the reservation. A GPT image's reservation is only an estimate and can be exceeded: the higher cost is
+  charged (`spend.overrun`). Whenever a provider reports more than was reserved, the spend is recorded as it is and
+  all further work against the cap stops at that response once it is past the cap. The calls already in flight were
+  sent, so the total can end above the cap by their overruns: the cap bounds the application's accounting, and the
+  spending limit set in each vendor's console stays the backstop for the vendor's invoice.
 - **Fail closed.** With the cap set, the API and the worker do not start while any paid capability in use (every
   capability's provider and fallback, every routed LLM model) has no price, or uses a model or parameter its price
   cannot bound before the request (above), naming each one; a non-finite or

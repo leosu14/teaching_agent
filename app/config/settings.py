@@ -377,7 +377,7 @@ class Settings(BaseSettings):
             tts_chain=p.chain(Capability.TTS), tts_model=p.tts_model, image_chain=p.chain(Capability.IMAGE),
             image_model=p.image_model, image_quality=p.image_quality, image_size=p.image_size,
             image_input_price_per_mtok=p.image_input_price_per_mtok,
-            image_output_price_per_mtok=p.image_output_price_per_mtok)
+            image_output_price_per_mtok=p.image_output_price_per_mtok, image_price_per_image=p.image_price_per_image)
         return ([f"TA_BUDGET_TOTAL_MAX_COST_USD needs a price for every paid capability in use; set {gap}"
                  for gap in gaps]
                 + [f"TA_BUDGET_TOTAL_MAX_COST_USD cannot bound this request before it is sent: {problem}"

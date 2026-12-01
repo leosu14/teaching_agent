@@ -18,8 +18,8 @@ generation"; the rates themselves are configured by the operator, never written 
   per-token rates), so IMAGE_PRICE_PER_IMAGE is the pre-call reservation of one image's output, an estimate, and the
   image is settled at the greater of that reservation and the tokens the vendor reports
   (app/providers/managed.py). A reservation set too low is therefore charged in full afterwards and stops further
-  work once a limit is passed, but the one call that overran was already sent: the cap bounds the app's accounting,
-  not the vendor's invoice, and a vendor-side spending limit stays the backstop.
+  work once a limit is passed, but the calls in flight were already sent: the cap bounds the app's accounting, not
+  the vendor's invoice, and the spending limit set in the vendor's console stays the backstop.
 
 Mock providers are free, and billed per character and per image in the rehearsal's priced runs."""
 
@@ -68,7 +68,8 @@ def image_option_problems(model: str | None, quality: str | None, size: str | No
 def billing_problems(*, tts_chain: list[str], tts_model: str | None, image_chain: list[str],
                      image_model: str | None, image_quality: str | None, image_size: str | None,
                      image_input_price_per_mtok: float | None,
-                     image_output_price_per_mtok: float | None = None) -> list[str]:
+                     image_output_price_per_mtok: float | None = None,
+                     image_price_per_image: float | None = None) -> list[str]:
     """Why a paid TTS or image request could cost more than its reservation under the cap: a model whose billing the
     configured price cannot bound, or a billing parameter left to the vendor's default. Empty: every request is
     bounded before it is sent."""
@@ -108,4 +109,11 @@ def billing_problems(*, tts_chain: list[str], tts_model: str | None, image_chain
             problems.append(f"IMAGE_OUTPUT_PRICE_PER_MTOK is not set: {model} bills its image output tokens, whose "
                             "number per image is not published, so each image is settled from the output tokens it "
                             "reports at this price (IMAGE_PRICE_PER_IMAGE is only the reservation)")
+        if token_billed_image(provider, model) and image_output_price_per_mtok is not None:
+            # an image without usable usage is charged its reservation: a zero one would record it as free
+            for name, value in (("IMAGE_PRICE_PER_IMAGE", image_price_per_image),
+                                ("IMAGE_OUTPUT_PRICE_PER_MTOK", image_output_price_per_mtok)):
+                if value is not None and value <= 0:
+                    problems.append(f"{name} must be above 0 for {model}: an image whose usage does not come back "
+                                    "is charged its reservation, which would otherwise be $0")
     return problems

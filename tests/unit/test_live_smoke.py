@@ -354,14 +354,20 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
     good = {"entries_still_reserved": 0, "attempts_outside_the_cap": 0, "unpriced_attempts": 0, "total_usd": 0.4,
             "ceiling_usd": 1.0, "by_capability": {c: {"cost_usd": 0.1, "sources": {"priced": 3}}
                                                   for c in ("llm", "tts", "image", "search")},
-            "images": {"attempts": 2, "run_cap": 6, "settled": [], "overruns": 0, "usage_missing": 0}}
+            "images": {"attempts": 2, "run_cap": 6, "settled": [], "unknown": 0, "with_output_tokens": 1,
+                       "overruns": 0, "usage_missing": 0}}
     live.assert_ledger(good, mock=True)
+    live.assert_ledger(good, mock=False)
+    with pytest.raises(AssertionError, match="no image reported its output tokens"):
+        live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=False)
+    live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=True)
     unreconciled = {**good["by_capability"], "llm": {"cost_usd": 0.1, "sources": {"estimate": 3, "priced": 1}}}
     images = good["images"]
     for change in ({"total_usd": 1.01}, {"entries_still_reserved": 1}, {"attempts_outside_the_cap": 2},
                    {"unpriced_attempts": 1}, {"total_usd": 0.0}, {"by_capability": {"llm": {"cost_usd": 1}}},
                    {"by_capability": unreconciled}, {"images": {**images, "overruns": 1}},
-                   {"images": {**images, "usage_missing": 1}}, {"images": {**images, "attempts": 7}}):
+                   {"images": {**images, "usage_missing": 1}}, {"images": {**images, "attempts": 7}},
+                   {"images": {**images, "unknown": 1}}):
         with pytest.raises(AssertionError):
             live.assert_ledger({**good, **change}, mock=True)
 
@@ -720,10 +726,11 @@ def test_the_image_accounting_reports_each_image_and_counts_overruns_and_missing
     rows = ["preq_1|60200|60200|priced|{\"input_tokens\": 40.0, \"output_tokens\": 1000.0, \"image_count\": 1.0}",
             "preq_2|60200|150200|priced|{\"input_tokens\": 40.0, \"output_tokens\": 5000.0, \"image_count\": 1.0}",
             "preq_3|60200|60200|estimate|{\"image_count\": 1.0}", "preq_4|60200|60200|estimate|"]
-    monkeypatch.setattr(smoke, "sql", lambda q: rows if "capability = 'image'" in q else [])
-    images = live.image_accounting({"generated_images": (4, 0)})
-    assert images["attempts"] == 4 and images["run_cap"] == live.MAX_RUN_IMAGES == 6
-    assert (images["overruns"], images["usage_missing"]) == (1, 2)
+    monkeypatch.setattr(smoke, "sql", lambda q: ["1"] if "state = 'unknown'" in q else
+                        rows if "capability = 'image'" in q else [])
+    images = live.image_accounting({"generated_images": (5, 0)})  # (settled, reserved)
+    assert images["attempts"] == 5 and images["run_cap"] == live.MAX_RUN_IMAGES == 6
+    assert (images["overruns"], images["usage_missing"], images["unknown"], images["with_output_tokens"]) == (1, 2, 1, 2)
     assert [s["output_tokens"] for s in images["settled"]] == [1000.0, 5000.0, None, None]
     assert images["settled"][1] == {"reserved_usd": 0.0602, "charged_usd": 0.1502, "cost_source": "priced",
                                     "output_tokens": 5000.0}

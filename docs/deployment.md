@@ -268,8 +268,9 @@ The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENER
 reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
 charge, reported output tokens and cost source; the run fails when an image cost more than its reservation
 (`overruns`) or came back without usable usage (`usage_missing`). The ceiling bounds the application's own
-accounting: the one call that overran was already sent, so a vendor-side spending limit (`TA_VENDOR_CAPS`) remains
-the backstop for the vendor's actual charges.
+accounting: the calls in flight when an overrun is settled were already sent, so the total can end above the
+ceiling by their overruns, and the spending limit set in the OpenAI project's console (which `TA_VENDOR_CAPS` only
+records) remains the backstop for the vendor's actual charges.
 
 ## Progress streams
 

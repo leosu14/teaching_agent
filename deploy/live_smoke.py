@@ -446,8 +446,15 @@ def image_accounting(counters: dict[str, tuple[int, int]]) -> dict:
             output = None
         settled.append({"reserved_usd": int(reserved) / 1_000_000, "charged_usd": int(charged) / 1_000_000,
                         "cost_source": source, "output_tokens": output})
+    # sent and possibly billed, but never answered (a timeout, a cut-off response): charged the reservation with no
+    # usage, so they cannot show whether the reservation was enough either
+    unknown = int(smoke.sql("SELECT count(*) FROM spend_entries WHERE capability = 'image' "
+                            "AND state = 'unknown';")[0])
+    # `attempts`: the run-wide count settled against TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES (every image attempt that
+    # was sent: settled, unknown and failed ones alike)
     attempts = counters.get("generated_images", (0, 0))[0]
-    return {"attempts": attempts, "run_cap": MAX_RUN_IMAGES, "settled": settled,
+    return {"attempts": attempts, "run_cap": MAX_RUN_IMAGES, "settled": settled, "unknown": unknown,
+            "with_output_tokens": sum(1 for s in settled if s["output_tokens"]),
             "overruns": sum(1 for s in settled if s["charged_usd"] > s["reserved_usd"] + 1e-9),
             "usage_missing": sum(1 for s in settled if s["cost_source"] == "estimate")}
 
@@ -467,7 +474,10 @@ def assert_ledger(spend: dict, *, mock: bool) -> None:
     images = spend["images"]
     assert images["overruns"] == 0, f"an image cost more than its reservation (raise IMAGE_PRICE_PER_IMAGE): {images}"
     assert images["usage_missing"] == 0, f"an image was settled without usable usage: {images}"
+    assert images["unknown"] == 0, f"an image was sent but never answered, its real cost unknown: {images}"
     assert images["attempts"] <= images["run_cap"], images
+    if not mock:  # the reservation is checked against at least one image's reported output tokens
+        assert images["with_output_tokens"] >= 1, f"no image reported its output tokens: {images}"
     llm = spend["by_capability"]["llm"]["sources"]
     assert llm.get("priced", 0) > 0 and llm.get("priced", 0) >= llm.get("estimate", 0), spend
     if mock:  # the rehearsal's TTS, image and search are priced like a live run's

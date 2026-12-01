@@ -48,7 +48,7 @@ class EventType:
     SPEND_SETTLE_FAILED = "spend.settle_failed"  # the outcome could not be stored; the sweep will charge the estimate
     SPEND_SETTLE_CONFLICT = "spend.settle_conflict"  # a second, different settlement of one attempt (ignored)
     SPEND_OVERRUN = "spend.overrun"  # reported usage cost more than the attempt reserved: the higher cost is charged
-    SPEND_USAGE_MISSING = "spend.usage_missing"  # a settled attempt whose usage was missing or malformed: its reservation is charged
+    SPEND_USAGE_MISSING = "spend.usage_missing"  # a settled attempt whose usage could not be priced (a GPT image without valid output tokens): its reservation is charged
     REVIEW_STARTED = "review.started"
     REVIEW_COMPLETED = "review.completed"
     ARTIFACT_CREATED = "artifact.created"
