@@ -249,15 +249,19 @@ throwaway key; then once more with `--fail-after review`, which must fail and le
 
 **Setting up `staging` (once, by the repository owner):** Settings, Environments, New environment `staging`;
 deployment branches: `main` only (a required reviewer is optional). Secrets: `OPENAI_API_KEY`, `TAVILY_API_KEY`.
-Variables: the models and billing parameters, their prices (below), `TA_VENDOR_CAPS` (for example
-`openai=20,tavily=10`, the hard caps set in each vendor's console) and `REVIEW_PUBLIC_KEY` (the reviewer's RSA
-public key, PEM, at least 3072 bits; see "The human review"). A missing or invalid price, model, parameter, vendor
+Variables: the models and billing parameters, their prices (below; for a GPT image model that includes
+`IMAGE_OUTPUT_PRICE_PER_MTOK`), `TA_VENDOR_CAPS` (for example `openai=20,tavily=10`, the hard caps set in each
+vendor's console) and `REVIEW_PUBLIC_KEY` (the reviewer's RSA public key, PEM, at least 3072 bits; see "The human
+review"). A missing or invalid price, model, parameter, vendor
 cap or review key stops the run before anything starts (exit code 2), and a combination the prices cannot bound
 stops the API and the worker at startup (`check` names it).
 
 **Prices.** Every price is USD, copied from the vendor's own price list for exactly the model and parameters below
-(OpenAI: https://openai.com/api/pricing, "Text tokens", "Audio" and "Image generation"; Tavily:
-https://docs.tavily.com/documentation/api-credits), at or above it; the repository holds no rates.
+(OpenAI: https://developers.openai.com/api/docs/pricing and each model's page under
+https://developers.openai.com/api/docs/models, the **Standard** rates, not Batch or Flex: the run calls the
+synchronous APIs; Tavily: https://docs.tavily.com/documentation/api-credits), at or above it; the repository holds
+no rates. Check https://developers.openai.com/api/docs/deprecations first: a model past its shutdown date fails on
+its first request.
 
 | Variable | Unit | What it prices |
 |---|---|---|
@@ -276,10 +280,58 @@ Set `TTS_MODEL`, `IMAGE_MODEL`, `IMAGE_QUALITY` and `IMAGE_SIZE` before the pric
 The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
 reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
 charge, reported output tokens and cost source; the run fails when an image cost more than its reservation
-(`overruns`) or came back without usable usage (`usage_missing`). The ceiling bounds the application's own
+(`overruns`), came back without usable usage (`usage_missing`), or was sent and never answered (`unknown`: charged
+its reservation, its real cost not known), and a live run fails when no image reported its output tokens at all
+(`with_output_tokens`), since then the reservation was never checked against real usage. The ceiling bounds the
+application's own
 accounting: the calls in flight when an overrun is settled were already sent, so the total can end above the
 ceiling by their overruns, and the spending limit set in the OpenAI project's console (which `TA_VENDOR_CAPS` only
 records) remains the backstop for the vendor's actual charges.
+
+**How a GPT image is charged, with an example.** The application charges each generated image
+(`app/providers/managed.py`, `ManagedImageGenerationProvider`):
+
+    reserved = IMAGE_PRICE_PER_IMAGE + (prompt UTF-8 bytes + 16) × IMAGE_INPUT_PRICE_PER_MTOK / 1,000,000   # before sending
+    measured = output_tokens × IMAGE_OUTPUT_PRICE_PER_MTOK / 1,000,000
+             + input_tokens  × IMAGE_INPUT_PRICE_PER_MTOK  / 1,000,000                                       # from the reported usage
+    charged  = max(reserved, measured)
+
+`IMAGE_INPUT_PRICE_PER_MTOK` is the model's **text** input rate (generation sends no input image, so the image input
+rate does not apply), and `IMAGE_OUTPUT_PRICE_PER_MTOK` its **image output** rate. `IMAGE_PRICE_PER_IMAGE` is not a
+price OpenAI lists for token-billed models: it is how much output one image may cost before the run counts it as an
+overrun, so set it from an expected number of output tokens with a margin:
+`IMAGE_PRICE_PER_IMAGE = output tokens per image × IMAGE_OUTPUT_PRICE_PER_MTOK / 1,000,000`.
+
+For example, `gpt-image-2.6-sunburst` lists (Standard, per 1M tokens, as read on 2026-12-01) text input $5.00 and
+image output $30.00; OpenAI publishes no output-token count per image for it. With `IMAGE_QUALITY=low`,
+`IMAGE_SIZE=1024x1024`, the variables would be `IMAGE_INPUT_PRICE_PER_MTOK=5.00`, `IMAGE_OUTPUT_PRICE_PER_MTOK=30.00`
+and, as an estimate, `IMAGE_PRICE_PER_IMAGE=0.06` (room for 2,000 output tokens). A 1,500-byte prompt then reserves
+0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures $0.0302 and is
+charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that, and fails the
+run as an overrun. These numbers are an example, not rates the repository keeps: re-read the model page before
+setting them.
+
+**After the first run, verify the reservation.** In the report, `spend.images.settled[].output_tokens` is what each
+image actually reported. Compare it with the OpenAI usage dashboard for that hour, then set `IMAGE_PRICE_PER_IMAGE`
+to the observed output tokens with a margin (e.g. ×1.5) at `IMAGE_OUTPUT_PRICE_PER_MTOK`. Until a run has reported
+real output tokens for the configured model, quality and size, the per-image value is an estimate.
+
+**Before the first paid run (checklist).** Everything below is set in the GitHub UI (Settings, Environments,
+`staging`) and the vendors' consoles; nothing is pasted into chat, issues or logs, and no secret value is printed.
+
+- Secrets present: `OPENAI_API_KEY`, `TAVILY_API_KEY` (and no repository-level secrets of the same names with other
+  values). The OpenAI key's project can use `LLM_MODEL`, `TTS_MODEL` and `IMAGE_MODEL`.
+- Variables present (14): `LLM_MODEL`, `LLM_INPUT_PRICE_PER_MTOK`, `LLM_OUTPUT_PRICE_PER_MTOK`, `TTS_MODEL`,
+  `TTS_PRICE_PER_MCHAR`, `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE`, `IMAGE_PRICE_PER_IMAGE`,
+  `IMAGE_INPUT_PRICE_PER_MTOK`, `IMAGE_OUTPUT_PRICE_PER_MTOK`, `SEARCH_PRICE_PER_REQUEST`, `TA_VENDOR_CAPS`,
+  `REVIEW_PUBLIC_KEY`; no model is past its shutdown date, and every price is the Standard rate or higher.
+- `REVIEW_PUBLIC_KEY` made on the reviewer's own machine (see "The human review"); the private key kept there and
+  backed up: without it the 14-day review artifact cannot be opened.
+- A monthly spending limit set in the OpenAI project's console and a usage limit in Tavily's, low (e.g. a few times
+  the run's ceiling) and recorded in `TA_VENDOR_CAPS`: the application's ceiling is not a guarantee about the
+  vendor's invoice.
+- The `staging` environment deploys from `main` only; `main`'s CI is green at the commit to run.
+- One run, `max_cost_usd=1.00`, started by hand; exit code 2 means a configuration problem and nothing was spent.
 
 ## Progress streams
 
