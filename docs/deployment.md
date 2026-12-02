@@ -258,10 +258,12 @@ stops the API and the worker at startup (`check` names it).
 
 **Prices.** Every price is USD, copied from the vendor's own price list for exactly the model and parameters below
 (OpenAI: https://developers.openai.com/api/docs/pricing and each model's page under
-https://developers.openai.com/api/docs/models, the **Standard** rates, not Batch or Flex: the run calls the
+https://developers.openai.com/api/docs/models, at least the Standard rates, not Batch or Flex: the run calls the
 synchronous APIs; Tavily: https://docs.tavily.com/documentation/api-credits), at or above it; the repository holds
-no rates. Check https://developers.openai.com/api/docs/deprecations first: a model past its shutdown date fails on
-its first request.
+no rates. Which OpenAI tier a request is actually billed at is not confirmed (see "Which pricing tier is billed"
+below), so where a higher synchronous rate is listed for a model, prefer it. Check
+https://developers.openai.com/api/docs/deprecations first: a model past its shutdown date fails on its first
+request.
 
 | Variable | Unit | What it prices |
 |---|---|---|
@@ -271,11 +273,26 @@ its first request.
 | `TTS_PRICE_PER_MCHAR` | USD per 1M characters | `TTS_MODEL`'s speech price; speed and voice do not change it |
 | `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE` | | A `gpt-image*` model at `low`/`medium`/`high` and `1024x1024`/`1536x1024`/`1024x1536`, or `dall-e-3` at `standard`/`hd` and its sizes; every image is generated at that quality and size |
 | `IMAGE_PRICE_PER_IMAGE` | USD per image | DALL·E: the listed price of one image at `IMAGE_QUALITY` and `IMAGE_SIZE`. GPT image models: the **pre-call reservation** for one image's output tokens, an estimate (OpenAI does not publish the output tokens per image of every model); the image is then charged from its reported tokens, and the run fails if any image cost more than this |
-| `IMAGE_INPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the prompt's text input tokens (Standard rate) |
-| `IMAGE_OUTPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the image output tokens (Standard rate, not Batch: the run calls the synchronous API) |
+| `IMAGE_INPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the prompt's text input tokens (at least the Standard rate; the billed tier is unconfirmed) |
+| `IMAGE_OUTPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the image output tokens (at least the Standard rate, not Batch: the run calls the synchronous API; the billed tier is unconfirmed) |
 | `SEARCH_PRICE_PER_REQUEST` | USD per request | The price of one Tavily credit (the run pins `SEARCH_DEPTH=basic`, one credit per search) |
 
 Set `TTS_MODEL`, `IMAGE_MODEL`, `IMAGE_QUALITY` and `IMAGE_SIZE` before the prices, and price those exact values.
+
+**Which pricing tier is billed is unconfirmed.** The application sends no `service_tier` (or any other tier)
+parameter on its chat or image requests; the image generation response does not expose the billed tier, and the
+application reads no tier field from chat responses. The configured prices are therefore an accounting assumption, not a verified billed rate:
+
+- Image model: OpenAI's pricing page shows two rate pairs for `gpt-image-2.6-sunburst` (as read on 2026-12-01,
+  per 1M tokens, text input / image output): $5.00 / $30.00 under "Speed" and $2.50 / $15.00 under "Standard", and
+  does not say which applies to a request that names no tier. The configuration uses the higher pair, $5.00 /
+  $30.00, as the conservative choice; it is not known to be the Standard rate or the rate actually billed.
+- Chat model: the configured `LLM_MODEL` prices (for example $0.40 / $1.60 per 1M input / output tokens for
+  `gpt-4.1-mini`) are the accounting assumption for that model. Omitting `service_tier` is not taken here as proof
+  of Standard billing; no source checked for this repository states which tier an untiered request is billed at.
+
+Compare the run's report with the OpenAI usage dashboard after a run; if the dashboard shows a higher rate than
+the one configured, raise the configured price to it.
 
 The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
 reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
@@ -302,11 +319,12 @@ price OpenAI lists for token-billed models: it is how much output one image may 
 overrun, so set it from an expected number of output tokens with a margin:
 `IMAGE_PRICE_PER_IMAGE = output tokens per image × IMAGE_OUTPUT_PRICE_PER_MTOK / 1,000,000`.
 
-For example, `gpt-image-2.6-sunburst` lists (Standard, per 1M tokens, as read on 2026-12-01) text input $5.00 and
-image output $30.00; OpenAI publishes no output-token count per image for it. With `IMAGE_QUALITY=low`,
-`IMAGE_SIZE=1024x1024`, the variables would be `IMAGE_INPUT_PRICE_PER_MTOK=5.00`, `IMAGE_OUTPUT_PRICE_PER_MTOK=30.00`
-and, as an estimate, `IMAGE_PRICE_PER_IMAGE=0.06` (room for 2,000 output tokens). A 1,500-byte prompt then reserves
-0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures $0.0302 and is
+For example, the conservative higher pair configured for `gpt-image-2.6-sunburst` (per 1M tokens, as read on
+2026-12-01; the billed tier is unconfirmed, see above) is text input $5.00 and image output $30.00; OpenAI publishes
+no output-token count per image for it. With `IMAGE_QUALITY=low`, `IMAGE_SIZE=1024x1024`, the variables would be
+`IMAGE_INPUT_PRICE_PER_MTOK=5.00`, `IMAGE_OUTPUT_PRICE_PER_MTOK=30.00` and, as a pre-call reservation estimate (not
+a verified image price), `IMAGE_PRICE_PER_IMAGE=0.06` (room for 2,000 output tokens at $30.00). A 1,500-byte prompt
+then reserves 0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures $0.0302 and is
 charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that, and fails the
 run as an overrun. These numbers are an example, not rates the repository keeps: re-read the model page before
 setting them.
@@ -324,7 +342,8 @@ real output tokens for the configured model, quality and size, the per-image val
 - Variables present (14): `LLM_MODEL`, `LLM_INPUT_PRICE_PER_MTOK`, `LLM_OUTPUT_PRICE_PER_MTOK`, `TTS_MODEL`,
   `TTS_PRICE_PER_MCHAR`, `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE`, `IMAGE_PRICE_PER_IMAGE`,
   `IMAGE_INPUT_PRICE_PER_MTOK`, `IMAGE_OUTPUT_PRICE_PER_MTOK`, `SEARCH_PRICE_PER_REQUEST`, `TA_VENDOR_CAPS`,
-  `REVIEW_PUBLIC_KEY`; no model is past its shutdown date, and every price is the Standard rate or higher.
+  `REVIEW_PUBLIC_KEY`; no model is past its shutdown date, and every price is the Standard rate or higher
+  (the billed tier itself is unconfirmed; see "Which pricing tier is billed").
 - `REVIEW_PUBLIC_KEY` made on the reviewer's own machine (see "The human review"); the private key kept there and
   backed up: without it the 14-day review artifact cannot be opened.
 - A monthly spending limit set in the OpenAI project's console and a usage limit in Tavily's, low (e.g. a few times
