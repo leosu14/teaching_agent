@@ -262,10 +262,9 @@ https://developers.openai.com/api/docs/models, at least the Standard rates, not 
 synchronous APIs; Tavily: https://docs.tavily.com/documentation/api-credits), at or above it; the repository holds
 no rates. Which OpenAI tier a request is actually billed at is not confirmed (see "Which pricing tier is billed"
 below), so where a model lists more than one synchronous rate that could apply to a request naming no tier (as
-the image model below does), configure the higher one; the run does not request a tier that must be named explicitly,
-such as Priority. Check
-https://developers.openai.com/api/docs/deprecations first: a model past its shutdown date fails on its first
-request.
+the image model below does), configure the higher one; the run does not request a tier that must be named
+explicitly, such as Priority. Check https://developers.openai.com/api/docs/deprecations first: a model past its
+shutdown date fails on its first request.
 
 | Variable | Unit | What it prices |
 |---|---|---|
