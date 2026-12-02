@@ -261,7 +261,9 @@ stops the API and the worker at startup (`check` names it).
 https://developers.openai.com/api/docs/models, at least the Standard rates, not Batch or Flex: the run calls the
 synchronous APIs; Tavily: https://docs.tavily.com/documentation/api-credits), at or above it; the repository holds
 no rates. Which OpenAI tier a request is actually billed at is not confirmed (see "Which pricing tier is billed"
-below), so where a higher synchronous rate is listed for a model, prefer it. Check
+below), so where a model lists more than one synchronous rate that could apply to a request naming no tier (as
+the image model below does), configure the higher one; tiers that must be requested explicitly, such as Priority,
+are not used by the run. Check
 https://developers.openai.com/api/docs/deprecations first: a model past its shutdown date fails on its first
 request.
 
@@ -281,7 +283,8 @@ Set `TTS_MODEL`, `IMAGE_MODEL`, `IMAGE_QUALITY` and `IMAGE_SIZE` before the pric
 
 **Which pricing tier is billed is unconfirmed.** The application sends no `service_tier` (or any other tier)
 parameter on its chat or image requests; the image generation response does not expose the billed tier, and the
-application reads no tier field from chat responses. The configured prices are therefore an accounting assumption, not a verified billed rate:
+application reads no tier field from chat responses. The configured prices are therefore an accounting
+assumption, not a verified billed rate:
 
 - Image model: OpenAI's pricing page shows two rate pairs for `gpt-image-2.6-sunburst` (as read on 2026-12-01,
   per 1M tokens, text input / image output): $5.00 / $30.00 under "Speed" and $2.50 / $15.00 under "Standard", and
@@ -325,8 +328,8 @@ no output-token count per image for it. With `IMAGE_QUALITY=low`, `IMAGE_SIZE=10
 `IMAGE_INPUT_PRICE_PER_MTOK=5.00`, `IMAGE_OUTPUT_PRICE_PER_MTOK=30.00` and, as a pre-call reservation estimate (not
 a verified image price), `IMAGE_PRICE_PER_IMAGE=0.06` (room for 2,000 output tokens at $30.00). A 1,500-byte prompt
 then reserves 0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures
-$0.0302 and is charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that, and fails the
-run as an overrun. These numbers are an example, not rates the repository keeps: re-read the model page before
+$0.0302 and is charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that,
+and fails the run as an overrun. These numbers are an example, not rates the repository keeps: re-read the model page before
 setting them.
 
 **After the first run, verify the reservation.** In the report, `spend.images.settled[].output_tokens` is what each
