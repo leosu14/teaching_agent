@@ -324,8 +324,8 @@ For example, the conservative higher pair configured for `gpt-image-2.6-sunburst
 no output-token count per image for it. With `IMAGE_QUALITY=low`, `IMAGE_SIZE=1024x1024`, the variables would be
 `IMAGE_INPUT_PRICE_PER_MTOK=5.00`, `IMAGE_OUTPUT_PRICE_PER_MTOK=30.00` and, as a pre-call reservation estimate (not
 a verified image price), `IMAGE_PRICE_PER_IMAGE=0.06` (room for 2,000 output tokens at $30.00). A 1,500-byte prompt
-then reserves 0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures $0.0302 and is
-charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that, and fails the
+then reserves 0.06 + 1,516 × 5 / 1,000,000 ≈ $0.0676; an image reporting 40 input and 1,000 output tokens measures
+$0.0302 and is charged the $0.0676 reserved; one reporting 5,000 output tokens measures $0.1502, is charged that, and fails the
 run as an overrun. These numbers are an example, not rates the repository keeps: re-read the model page before
 setting them.
 
