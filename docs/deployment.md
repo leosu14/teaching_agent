@@ -161,7 +161,16 @@ refusal and that a servable image is served), one teaching-session answer graded
 deleted. It runs `deploy/live_smoke.py`, which reuses `deploy/smoke.py`'s identity provider and checks.
 
 **The teacher's approval.** Before the lesson is requested, a teacher creates a class, turns on lesson approval, and
-the learner joins it with its code. The one lesson is then held: the learner's reading, its images and a teaching
+the learner joins it with its code. The teacher then assigns one course topic to the class
+(`POST /classes/{id}/assignments`: `greetings and introductions`, the first unit of `spanish-a1-b1`, after checking
+`GET /courses` lists it; the mock rehearsal, which loads no course, assigns a demo topic), another teacher gets 404 on
+the class's assignments, and the learner must see the assignment (`GET /learners/{id}/assignments`, `NOT_STARTED`)
+before asking for the lesson. The lesson is requested on that same topic. `POST /tasks` names no goal or assignment;
+the lesson's plan resolves, per topic, to the learner's active goal covering it, which is the goal the assignment
+made, but the lesson is **not linked to the assignment record**: nothing records it against the assignment or
+updates the assignment's progress (the report's `assignment.linked_to_lesson` is `false`; the fully linked path, a
+learning cycle, would let the curriculum choose the next action and add paid calls).
+The one lesson is then held: the learner's reading, its images and a teaching
 session answer 409. The class's teacher lists it (`GET /classes/{id}/lessons?status=PENDING`), previews it, fetches
 its images (one the content policy withholds answers 404 to everyone and is counted, not fetched) and approves it
 (`POST .../approve`), all through the gateway with the teacher's token; another teacher
