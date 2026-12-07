@@ -1,142 +1,574 @@
+/* Teaching Agent: one stylesheet for the student app (/app/), the teacher dashboard (/app/teacher.html) and the
+   privacy notice. Plain CSS, no build step. The pages' CSP allows no inline style, no data: image and no third-party
+   origin, so there are no web fonts, no icon fonts and no background images: only system fonts, colours and CSS
+   gradients. Keep it that way.
+
+   Layout of this file:
+     1. Design tokens (colour, type, spacing, radius, elevation, layout), light and dark
+     2. Base (reset, body, focus, headings, links, text helpers)
+     3. App shell (header, nav, main, footer)
+     4. Components (card, row, badge, buttons, forms, notices, meter, steps, tables, chat, lesson, review)
+     5. Responsive and user preferences (phone, reduced motion, forced colours)
+
+   Class names are a contract with app.js and teacher.js: rename none of them. */
+
+/* 1. Design tokens -------------------------------------------------------------------------------------------- */
 :root {
-  --bg: #f6f7fb;
-  --card: #ffffff;
-  --text: #1d2433;
-  --muted: #5d6679;
-  --line: #dfe3ec;
-  --accent: #2f5bd3;
-  --accent-soft: #e7edfc;
-  --good: #1f8a4c;
-  --good-soft: #e3f4ea;
-  --warn: #a86400;
-  --warn-soft: #fbf0dc;
-  --bad: #b3261e;
-  --bad-soft: #fbe5e3;
-  --radius: 12px;
+  /* Neutrals: a cool slate scale for surfaces, lines and text. */
+  --bg: #f4f6fb;            /* the page behind the cards */
+  --bg-subtle: #eef1f8;     /* wells inside a card: answers, table headers, inputs' hover */
+  --card: #ffffff;          /* raised surfaces: cards, header, inputs */
+  --text: #172033;          /* body text: 15.8:1 on --card */
+  --text-strong: #0b1222;   /* headings */
+  --muted: #556074;         /* secondary text: 6.4:1 on --card, 5.8:1 on --bg */
+  --line: #dde2ec;          /* borders and dividers */
+  --line-strong: #848ea3;   /* input and secondary-button borders: 3.3:1 on --card (WCAG 1.4.11) */
+
+  /* Brand: one indigo accent, used for actions, focus and the current place. */
+  --accent: #4338ca;        /* white text on it: 8.0:1 */
+  --accent-hover: #3730a3;
+  --accent-soft: #eceafd;   /* tinted backgrounds; --accent text on it: 7.0:1 */
+  --accent-line: #c7c2f5;
+  --on-accent: #ffffff;
+  --brand-2: #0d9488;       /* the second colour of the brand mark's gradient only */
+
+  /* Semantic colours: text colour on its own soft background is at least 5.5:1 in both themes. */
+  --good: #166534;
+  --good-soft: #e3f6e9;
+  --warn: #92400e;
+  --warn-soft: #fdf1d8;
+  --bad: #b42318;
+  --bad-soft: #fde8e6;
+  --on-bad: #ffffff;
+
+  --focus: #6366f1;         /* the focus ring: 3:1 against --bg and --card */
+
+  /* Type: system fonts only (no web fonts under the CSP). Scale 12 / 14 / 16 / 18 / 20 / 24 / 30. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.875rem;
+
+  /* Spacing: a 4 px base, mostly 8 px steps. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* Shape and elevation. */
+  --radius-sm: 6px;
+  --radius: 10px;           /* buttons, inputs, notices */
+  --radius-lg: 14px;        /* cards */
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 1px 3px rgba(16, 24, 40, 0.08), 0 4px 12px rgba(16, 24, 40, 0.06);
+  --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.12);
+
+  /* Layout. */
+  --w-narrow: 760px;        /* the student app and the privacy notice */
+  --w-wide: 1080px;         /* the teacher dashboard (main.wide) */
+  --gutter: var(--space-6);
+  --header-h: 64px;
+  --tap: 44px;              /* the minimum touch target */
+  --ease: 160ms ease;
+
   color-scheme: light;
 }
+
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12151c;
-    --card: #1b1f29;
-    --text: #e6e9f0;
-    --muted: #9aa3b5;
-    --line: #2c3240;
-    --accent: #7b9cf5;
-    --accent-soft: #232c45;
-    --good: #5cc98a;
-    --good-soft: #1d3326;
-    --warn: #e0a64a;
-    --warn-soft: #3a2d17;
-    --bad: #f08a82;
-    --bad-soft: #3d1f1d;
+    --bg: #0e121b;
+    --bg-subtle: #151a26;
+    --card: #1a2030;
+    --text: #e5e9f2;
+    --text-strong: #f6f8fc;
+    --muted: #a3adc2;
+    --line: #2a3245;
+    --line-strong: #66718a;
+
+    --accent: #a5b4fc;
+    --accent-hover: #c7d2fe;
+    --accent-soft: #252a4d;
+    --accent-line: #3f4687;
+    --on-accent: #111633;
+    --brand-2: #2dd4bf;
+
+    --good: #6ee7a0;
+    --good-soft: #14321f;
+    --warn: #fbbf5a;
+    --warn-soft: #3a2a10;
+    --bad: #fca5a0;
+    --bad-soft: #3f1a18;
+    --on-bad: #2a0705;
+
+    --focus: #a5b4fc;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.5);
+
     color-scheme: dark;
   }
 }
+
+/* 2. Base ----------------------------------------------------------------------------------------------------- */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* the attribute wins over a display rule (nav, buttons) */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 400 var(--text-md)/1.6 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
-.top {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
-  padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--line);
-}
-.brand { font-weight: 700; color: var(--text); text-decoration: none; }
-nav { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
-nav a { color: var(--muted); text-decoration: none; }
-nav a.active { color: var(--accent); font-weight: 600; }
-main { max-width: 760px; margin: 0 auto; padding: 20px 16px 64px; }
-h1 { font-size: 1.5rem; margin: 0 0 12px; }
-h2 { font-size: 1.15rem; margin: 24px 0 8px; }
-h3 { font-size: 1rem; margin: 16px 0 6px; }
-p { margin: 0 0 10px; }
-a { color: var(--accent); }
-.card > :first-child, .card > .row:first-child > h3 { margin-top: 0; }
-.card {
-  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 16px; margin: 0 0 14px;
-}
-.card.highlight { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+main { flex: 1 0 auto; }
+
+/* One focus ring for everything that takes focus by keyboard; mouse clicks do not show it. */
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+:focus:not(:focus-visible) { outline: none; }
+/* In-page targets (#review) land below the sticky header. */
+[id] { scroll-margin-top: calc(var(--header-h) + var(--space-4)); }
+
+h1, h2, h3 { color: var(--text-strong); line-height: 1.25; letter-spacing: -0.01em; }
+h1 { font-size: var(--text-3xl); font-weight: 700; margin: 0 0 var(--space-4); letter-spacing: -0.02em; }
+h2 { font-size: var(--text-xl); font-weight: 700; margin: var(--space-8) 0 var(--space-3); }
+h3 { font-size: var(--text-lg); font-weight: 650; margin: var(--space-5) 0 var(--space-2); }
+p { margin: 0 0 var(--space-3); }
+strong { font-weight: 650; }
+a { color: var(--accent); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
+a:hover { color: var(--accent-hover); text-decoration-thickness: 2px; }
+img { max-width: 100%; height: auto; }
+::selection { background: var(--accent-soft); color: var(--text-strong); }
+
 .muted { color: var(--muted); }
-.small { font-size: 0.875rem; }
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.spread { justify-content: space-between; }
-.badge {
-  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+.small { font-size: var(--text-sm); line-height: 1.5; }
+
+/* 3. App shell ------------------------------------------------------------------------------------------------ */
+/* The header is a full-width bar whose content lines up with the page column below it. */
+.top {
+  --col: var(--w-narrow);
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  min-height: var(--header-h);
+  padding: var(--space-2) max(var(--gutter), calc((100% - var(--col)) / 2 + var(--gutter)));
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+}
+body:has(> main.wide) .top { --col: var(--w-wide); }
+.brand {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  min-height: var(--tap);
+  font-size: var(--text-lg); font-weight: 750; letter-spacing: -0.01em;
+  color: var(--text-strong); text-decoration: none;
+}
+.brand:hover { color: var(--text-strong); }
+/* The brand mark: a gradient tile drawn in CSS (no image under the CSP). Decorative: generated boxes are not read. */
+.brand::before {
+  content: ""; flex: none;
+  width: 28px; height: 28px; border-radius: 8px;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--brand-2) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+/* "for teachers" next to the brand on the dashboard: a role tag. */
+.brand .small {
+  font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.02em;
+  padding: 2px var(--space-2); border-radius: var(--radius-pill);
   background: var(--accent-soft); color: var(--accent);
+}
+
+nav { display: flex; gap: var(--space-1); align-items: center; flex-wrap: wrap; }
+nav a {
+  display: inline-flex; align-items: center;
+  min-height: var(--tap); padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  color: var(--muted); font-weight: 550; text-decoration: none;
+  transition: background-color var(--ease), color var(--ease);
+}
+nav a:hover { background: var(--bg-subtle); color: var(--text-strong); text-decoration: none; }
+nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+nav a.active:hover { color: var(--accent); }
+nav button.link { min-height: var(--tap); padding: 0 var(--space-3); border-radius: var(--radius); font-weight: 550; }
+nav button.link:hover { background: var(--bg-subtle); color: var(--text-strong); }
+
+main {
+  width: 100%; max-width: var(--w-narrow); margin: 0 auto;
+  padding: var(--space-8) var(--gutter) var(--space-12);
+}
+main.wide { max-width: var(--w-wide); }
+
+.foot {
+  width: 100%; max-width: var(--w-narrow); margin: 0 auto;
+  padding: var(--space-4) var(--gutter) var(--space-8);
+  font-size: var(--text-sm);
+}
+main.wide ~ .foot { max-width: var(--w-wide); }
+.foot a { color: var(--muted); }
+.foot a:hover { color: var(--text-strong); }
+
+/* 4. Components ----------------------------------------------------------------------------------------------- */
+
+/* Cards: the one surface every section sits on. */
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--space-5) var(--space-6);
+  margin: 0 0 var(--space-4);
+}
+.card > :first-child, .card > .row:first-child > h3 { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }
+.card h3 { font-size: var(--text-lg); }
+/* The one thing to do next (hero), the join code, the outcome: tinted, with an accent edge. */
+.card.highlight {
+  position: relative; overflow: hidden;
+  border-color: var(--accent-line);
+  background: linear-gradient(160deg, var(--accent-soft) 0%, var(--card) 62%);
+  box-shadow: var(--shadow-md);
+  padding-left: calc(var(--space-6) + 4px);
+}
+.card.highlight::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 4px;
+  background: linear-gradient(180deg, var(--accent), var(--brand-2));
+}
+.card.danger { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad-soft); }
+
+.row { display: flex; gap: var(--space-2) var(--space-3); align-items: center; flex-wrap: wrap; }
+/* A heading with an action beside it (a page title and its button, a section title and its link). */
+.row > h1, .row > h2 { margin: 0; }
+.row:has(> h1) { margin: 0 0 var(--space-5); }
+.row:has(> h2) { margin: var(--space-8) 0 var(--space-3); }
+.row > h3 { margin-bottom: var(--space-2); }
+.spread { justify-content: space-between; }
+.row.spread > a:not(.button):not(.badge) { font-weight: 600; }
+
+/* Badges: short statuses and counts. */
+.badge {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  min-height: 22px; padding: 1px 10px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs); font-weight: 650; line-height: 1.4; letter-spacing: 0.01em; white-space: nowrap;
+  background: var(--accent-soft); color: var(--accent);
+  border: 1px solid transparent;
 }
 .badge.good { background: var(--good-soft); color: var(--good); }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.bad { background: var(--bad-soft); color: var(--bad); }
+a.badge { text-decoration: none; }
+td .badge { white-space: normal; }
+.badge + .badge { margin-left: var(--space-1); }
+a.badge:hover { border-color: currentColor; }
+
+/* Buttons: primary (default), secondary, danger and link. All reach 44 px for touch. */
 button, .button {
-  font: inherit; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff;
-  padding: 8px 16px; cursor: pointer; text-decoration: none; display: inline-block;
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-5);
+  font: inherit; font-weight: 600; line-height: 1.2; text-align: center; text-decoration: none;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background-color var(--ease), border-color var(--ease), color var(--ease), box-shadow var(--ease);
 }
-button.secondary, .button.secondary { background: transparent; color: var(--accent); }
-button.link { background: none; border: none; color: var(--muted); padding: 0; }
-button:disabled { opacity: 0.55; cursor: progress; }
-label { display: block; font-weight: 600; margin: 12px 0 4px; }
-input[type=text], input[type=password], input[type=date], select, textarea {
-  font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
-  background: var(--bg); color: var(--text);
+button:hover, .button:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); text-decoration: none; }
+button:active, .button:active { transform: translateY(1px); }
+button.secondary, .button.secondary {
+  background: var(--card); color: var(--accent); border-color: var(--line-strong);
 }
-textarea { min-height: 72px; }
-.choice { display: flex; gap: 8px; align-items: center; font-weight: 400; margin: 6px 0; }
-.question { margin: 0 0 18px; }
-.question p { font-weight: 600; }
-.notice { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 10px 12px; }
-.error { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
-.meter { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 6px 0; }
-.meter > span { display: block; height: 100%; background: var(--accent); }
-.meter.good > span { background: var(--good); }
-.steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; padding: 0; list-style: none; }
-.steps li { font-size: 0.85rem; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-.steps li.done { border-color: var(--good); color: var(--good); }
-.steps li.current { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.chat { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
-.bubble { max-width: 88%; padding: 10px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.bubble.teacher { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
-.bubble.learner { align-self: flex-end; background: var(--accent); color: #fff; }
-.bubble .who { display: block; font-size: 0.75rem; opacity: 0.75; margin-bottom: 2px; }
-.lesson img { max-width: 100%; border-radius: 8px; margin: 8px 0; }
-.lesson .analogy { border-left: 3px solid var(--accent); padding-left: 10px; color: var(--muted); }
-ul.plain { padding-left: 20px; margin: 0 0 10px; }
-table { width: 100%; border-collapse: collapse; }
-td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
-details summary { cursor: pointer; color: var(--muted); }
-.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent);
-  border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px; margin-right: 6px; }
-@keyframes spin { to { transform: rotate(360deg); } }
-/* the teacher dashboard (teacher.html) */
-main.wide { max-width: 1040px; }
-.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.table-wrap table { min-width: 560px; }
-.card .table-wrap table { margin: 0; }
-th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-.goal-cell { min-width: 170px; }
-.code { font: 600 1.35rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.04em;
-  overflow-wrap: anywhere; user-select: all; }
-.question-text { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
-.answer { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px;
-  white-space: pre-wrap; overflow-wrap: anywhere; }
-.answer .who { display: block; font-size: 0.75rem; color: var(--muted); }
-/* the privacy notice (privacy.html) and the footer link to it; the learner's data card */
-.foot { max-width: 760px; margin: 0 auto; padding: 0 16px 32px; font-size: 0.875rem; }
-.foot a { color: var(--muted); }
-.notice-page ul { padding-left: 20px; margin: 0 0 10px; }
-.notice-page li { margin: 0 0 6px; }
-.card.danger { border-color: var(--bad); }
-button.danger { background: var(--bad); border-color: var(--bad); }
-@media (max-width: 520px) {
-  .bubble { max-width: 100%; }
-  nav { gap: 12px; }
+button.secondary:hover, .button.secondary:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+button.danger { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
+button.danger:hover { background: var(--bad); border-color: var(--bad); filter: brightness(0.92); }
+button.link {
+  min-height: var(--tap); padding: 0 var(--space-2);
+  background: none; border: none; box-shadow: none;
+  color: var(--muted); font-weight: 500;
+}
+button.link:hover { background: none; color: var(--text-strong); text-decoration: underline; }
+button.link.small { min-height: 36px; padding: 0; }
+button:disabled, button:disabled:hover {
+  opacity: 0.6; cursor: progress; transform: none;
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+button.secondary:disabled, button.secondary:disabled:hover { background: var(--card); color: var(--accent); border-color: var(--line-strong); }
+button.link:disabled, button.link:disabled:hover { background: none; color: var(--muted); }
+/* A disabled danger button ("Delete everything" while the request runs) stays red, only dimmed. */
+button.danger:disabled, button.danger:disabled:hover { background: var(--bad); border-color: var(--bad); color: var(--on-bad); filter: none; }
+/* Buttons in a row wrap to the next line first and then shrink, so a long label (a practice answer choice) wraps
+   inside the button instead of pushing the page wider than a phone screen. */
+.row > button, .row > .button { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+p > .button, p > button { margin-right: var(--space-2); }
+
+/* Forms. */
+label { display: block; font-weight: 600; font-size: var(--text-sm); color: var(--text-strong); margin: var(--space-4) 0 var(--space-2); }
+form > label:first-child, form > .error + label, form > .notice + label { margin-top: 0; }
+input[type=text], input[type=password], input[type=date], input[type=datetime-local], input[type=email],
+input[type=number], input[type=search], input[type=url], select, textarea {
+  font: inherit; width: 100%;
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: var(--card); color: var(--text);
+  box-shadow: inset 0 1px 1px rgba(16, 24, 40, 0.04);
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+input:hover, select:hover, textarea:hover { border-color: var(--muted); }
+input[type=text]:focus-visible, input[type=password]:focus-visible, input[type=date]:focus-visible,
+input[type=datetime-local]:focus-visible, input[type=email]:focus-visible, input[type=number]:focus-visible,
+input[type=search]:focus-visible, input[type=url]:focus-visible, select:focus-visible, textarea:focus-visible {
+  /* The ring is the box-shadow; the transparent outline is invisible here but becomes a real ring in forced
+     colours, which remove box-shadow. */
+  outline: 3px solid transparent; outline-offset: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus);
+}
+input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, input[type=datetime-local]:focus,
+select:focus, textarea:focus { border-color: var(--accent); }
+textarea { min-height: 88px; resize: vertical; line-height: 1.5; }
+select { cursor: pointer; }
+.row select, .choice select { width: auto; min-width: 72px; }
+input[type=checkbox], input[type=radio] {
+  width: 18px; height: 18px; margin: 0; flex: none;
+  accent-color: var(--accent); cursor: pointer;
+}
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; }
+/* A checkbox, a radio or a small control with its text. */
+.choice {
+  display: flex; gap: var(--space-2) var(--space-3); align-items: center;
+  min-height: 36px; margin: var(--space-2) 0;
+  font-weight: 500; font-size: var(--text-md); color: var(--text);
+  cursor: pointer;
+}
+.choice.small { font-size: var(--text-sm); }
+.row > .choice { margin: 0; }
+
+/* A question in a check or a diagnostic sheet. */
+.question {
+  margin: 0 0 var(--space-4); padding: 0 0 var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.question:last-of-type { border-bottom: none; }
+.question p { font-weight: 600; color: var(--text-strong); }
+.question .choice {
+  padding: var(--space-2) var(--space-3); margin: var(--space-2) 0;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  transition: border-color var(--ease), background-color var(--ease);
+}
+.question .choice:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.question .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+
+/* Notices and errors: a tinted panel with a coloured edge. */
+.notice, .error {
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid transparent; border-left-width: 4px;
+}
+.notice { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-soft); border-left-color: var(--warn); }
+.error { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-soft); border-left-color: var(--bad); margin: 0 0 var(--space-4); }
+.notice a, .error a { color: inherit; font-weight: 600; }
+
+/* Progress meters. The width is set through the CSSOM by the scripts. */
+.meter { height: 8px; background: var(--bg-subtle); border-radius: var(--radius-pill); overflow: hidden; margin: var(--space-2) 0;
+  box-shadow: inset 0 0 0 1px var(--line); }
+.meter > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #6366f1); }
+.meter.good > span { background: linear-gradient(90deg, var(--good), #22c55e); }
+@media (prefers-color-scheme: dark) {
+  .meter > span { background: linear-gradient(90deg, #6366f1, var(--accent)); }
+  .meter.good > span { background: linear-gradient(90deg, #22c55e, var(--good)); }
 }
 
+/* The steps of a learning session (Lesson, Practice, Check). */
+.steps { display: flex; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-5); padding: 0; list-style: none; counter-reset: step; }
+.steps li {
+  counter-increment: step;
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--text-sm); font-weight: 550;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  border-radius: var(--radius-pill); border: 1px solid var(--line);
+  background: var(--card); color: var(--muted);
+}
+.steps li::before {
+  content: counter(step);
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  font-size: var(--text-xs); font-weight: 700;
+  background: var(--bg-subtle); color: var(--muted);
+}
+.steps li.done { border-color: var(--good); color: var(--good); background: var(--good-soft); }
+.steps li.done::before { background: var(--good); color: var(--card); }
+.steps li.current { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 650; }
+.steps li.current::before { background: var(--accent); color: var(--on-accent); }
+
+/* The practice chat. */
+.chat { display: flex; flex-direction: column; gap: var(--space-3); margin: 0 0 var(--space-5); }
+.bubble {
+  max-width: 85%; padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55;
+}
+.bubble.teacher {
+  align-self: flex-start;
+  background: var(--bg-subtle); border: 1px solid var(--line);
+  border-top-left-radius: var(--radius-sm);
+}
+.bubble.learner {
+  align-self: flex-end;
+  background: var(--accent); color: var(--on-accent);
+  border-top-right-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+}
+.bubble .who { display: block; font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.02em; opacity: 0.8; margin-bottom: var(--space-1); }
+
+/* A lesson: comfortable reading. */
+.lesson { font-size: var(--text-lg); line-height: 1.7; }
+.lesson > p:first-child { font-size: var(--text-sm); font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-bottom: var(--space-2); }
+.lesson h1 { font-size: var(--text-3xl); }
+.lesson h2 { font-size: var(--text-xl); padding-top: var(--space-5); border-top: 1px solid var(--line); }
+.lesson h1 + .notice + h2, .lesson h1 + h2 { border-top: none; padding-top: 0; }
+.lesson h3 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.lesson section > ul.plain { list-style: none; padding: 0; }
+.lesson section > ul.plain li {
+  padding: var(--space-2) var(--space-3); margin: 0 0 var(--space-2);
+  background: var(--bg-subtle); border-radius: var(--radius); border-left: 3px solid var(--brand-2);
+}
+.lesson img { display: block; max-width: 100%; border-radius: var(--radius); margin: var(--space-4) 0; border: 1px solid var(--line); }
+.lesson .analogy {
+  background: var(--accent-soft); color: var(--text);
+  border-left: 4px solid var(--accent); border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+}
+.lesson .small { font-size: var(--text-sm); }
+/* The teacher's preview of a lesson waiting for approval. */
+.reading { border-left: 3px solid var(--accent-line); padding-left: var(--space-4); }
+
+ul.plain { padding-left: var(--space-5); margin: 0 0 var(--space-3); }
+ul.plain li { margin: 0 0 var(--space-1); }
+ul.plain li::marker { color: var(--muted); }
+
+details { margin-top: var(--space-2); }
+details summary {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px;
+  cursor: pointer; color: var(--accent); font-weight: 600; font-size: var(--text-sm);
+  list-style: none; border-radius: var(--radius-sm);
+}
+details summary::-webkit-details-marker { display: none; }
+details summary::before {
+  content: ""; width: 7px; height: 7px; flex: none;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform var(--ease);
+}
+details[open] summary::before { transform: rotate(45deg); }
+details summary:hover { color: var(--accent-hover); }
+details > :not(summary) { margin-top: var(--space-2); }
+
+/* Tables. On narrow screens they scroll inside their card, the page never does. */
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--text-sm); }
+td, th { text-align: left; padding: var(--space-3); border-bottom: 1px solid var(--line); vertical-align: top; }
+th {
+  color: var(--muted); font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase;
+  white-space: nowrap; background: var(--bg-subtle);
+  border-bottom-color: var(--line);
+}
+thead th:first-child { border-top-left-radius: var(--radius-sm); }
+thead th:last-child { border-top-right-radius: var(--radius-sm); }
+tbody tr { transition: background-color var(--ease); }
+tbody tr:hover { background: var(--bg-subtle); }
+tbody tr:last-child td { border-bottom: none; }
+td a { font-weight: 600; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: var(--radius-sm); }
+.table-wrap:focus-visible { outline-offset: 0; }
+.table-wrap table { min-width: 560px; }
+.card .table-wrap table, .card > table { margin: 0; }
+.card > .table-wrap:only-child, .card > table:only-child { margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)); }
+.goal-cell { min-width: 170px; }
+
+/* The class join code (shown once). */
+.code {
+  display: inline-block;
+  font: 650 var(--text-2xl)/1.3 var(--font-mono); letter-spacing: 0.06em;
+  padding: var(--space-2) var(--space-4); margin: var(--space-1) 0 var(--space-3);
+  background: var(--card); border: 1px dashed var(--accent-line); border-radius: var(--radius);
+  color: var(--text-strong);
+  overflow-wrap: anywhere; user-select: all; max-width: 100%;
+}
+
+/* An answer the grader could not decide, for the teacher to review. */
+.question-text { font-weight: 600; color: var(--text-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer {
+  background: var(--bg-subtle); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4); margin: 0 0 var(--space-3);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.answer .who { display: block; font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-bottom: var(--space-1); }
+
+/* Work in progress. */
+.spinner {
+  display: inline-block; width: 16px; height: 16px; flex: none;
+  border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+  animation: spin 0.9s linear infinite; vertical-align: -3px; margin-right: var(--space-2);
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 /* The progress stream's lines while work runs (issue #54): the newest at the bottom, the list scrolls. */
-.progress-lines { max-height: 12em; overflow-y: auto; margin: 0.5em 0 0; padding: 0; }
+.progress-lines { max-height: 12em; overflow-y: auto; margin: var(--space-2) 0 0; padding: 0 0 0 var(--space-5); }
 .progress-lines li { padding: 0.15em 0; color: var(--muted); }
-.progress-lines li:last-child { color: inherit; }
+.progress-lines li:last-child { color: inherit; font-weight: 550; }
+
+/* The privacy notice (privacy.html). */
+.notice-page ul { padding-left: var(--space-5); margin: 0 0 var(--space-3); }
+.notice-page li { margin: 0 0 var(--space-2); }
+.notice-page h2 { padding-top: var(--space-2); }
+
+/* 5. Responsive and user preferences -------------------------------------------------------------------------- */
+@media (max-width: 720px) {
+  :root { --gutter: var(--space-4); --header-h: 56px; }
+  h1 { font-size: var(--text-2xl); }
+  h2 { font-size: var(--text-lg); margin-top: var(--space-6); }
+  .row:has(> h2) { margin-top: var(--space-6); }
+  main { padding-top: var(--space-6); }
+  .card { padding: var(--space-4); }
+  .card.highlight { padding-left: calc(var(--space-4) + 4px); }
+  .lesson { font-size: var(--text-md); }
+  .lesson h1 { font-size: var(--text-2xl); }
+  .code { font-size: var(--text-xl); }
+}
+@media (max-width: 520px) {
+  /* On a phone the header wraps to two lines: it scrolls away instead of covering the page. */
+  .top { position: static; }
+  [id] { scroll-margin-top: var(--space-4); }
+  .top { padding-top: var(--space-1); padding-bottom: var(--space-1); gap: 0 var(--space-2); }
+  .brand { font-size: var(--text-md); gap: var(--space-2); }
+  .brand::before { width: 24px; height: 24px; border-radius: 7px; }
+  nav { gap: 0; margin-right: calc(-1 * var(--space-2)); }
+  nav a, nav button.link { padding: 0 var(--space-2); }
+  .bubble { max-width: 100%; }
+  .card > .table-wrap:only-child, .card > table:only-child { margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)); }
+  /* Full-width primary actions in forms are easier to hit with a thumb. */
+  form > button[type=submit] { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+  .spinner { animation-duration: 2.4s; }
+  button:active, .button:active { transform: none; }
+}
+@media (forced-colors: active) {
+  .card.highlight::before, .brand::before { background: CanvasText; }
+  .badge, .notice, .error, .steps li { border: 1px solid CanvasText; }
+  .meter > span { background: Highlight; }
+}
