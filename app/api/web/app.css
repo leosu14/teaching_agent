@@ -309,7 +309,11 @@ button:disabled, button:disabled:hover {
 }
 button.secondary:disabled, button.secondary:disabled:hover { background: var(--card); color: var(--accent); border-color: var(--line-strong); }
 button.link:disabled, button.link:disabled:hover { background: none; color: var(--muted); }
-.row > button, .row > .button { flex: none; }
+/* A disabled danger button ("Delete everything" while the request runs) stays red, only dimmed. */
+button.danger:disabled, button.danger:disabled:hover { background: var(--bad); border-color: var(--bad); color: var(--on-bad); filter: none; }
+/* Buttons in a row wrap to the next line first and then shrink, so a long label (a practice answer choice) wraps
+   inside the button instead of pushing the page wider than a phone screen. */
+.row > button, .row > .button { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 p > .button, p > button { margin-right: var(--space-2); }
 
 /* Forms. */
@@ -330,7 +334,9 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 input[type=text]:focus-visible, input[type=password]:focus-visible, input[type=date]:focus-visible,
 input[type=datetime-local]:focus-visible, input[type=email]:focus-visible, input[type=number]:focus-visible,
 input[type=search]:focus-visible, input[type=url]:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: none;
+  /* The ring is the box-shadow; the transparent outline is invisible here but becomes a real ring in forced
+     colours, which remove box-shadow. */
+  outline: 3px solid transparent; outline-offset: 0;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--focus);
 }
