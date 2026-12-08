@@ -215,6 +215,16 @@ def test_tabbing_out_of_the_open_menu_closes_it(world, open_page, width) -> None
     toggle.focus()
     page.keyboard.press("Shift+Tab")
     assert sidebar.is_hidden()
+    # mouse, then keyboard: a click on the panel's text leaves focus on no control; a click in the page then focuses
+    # the page (main), which closes the menu, and the next Tab lands in view
+    page.set_viewport_size({"width": width, "height": 900})  # room below the open panel to click the page
+    toggle.click()
+    page.get_by_test_id("nav-class-name").click()
+    assert sidebar.is_visible() and page.evaluate("document.activeElement === document.body")
+    page.mouse.click(4, 890)  # the page's gutter
+    assert sidebar.is_hidden() and toggle.get_attribute("aria-expanded") == "false"
+    page.keyboard.press("Tab")
+    expect(page.locator(":focus")).to_be_in_viewport()
     assert page.problems == []
 
 
