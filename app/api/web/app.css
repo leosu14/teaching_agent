@@ -252,7 +252,16 @@ main[tabindex="-1"]:focus { outline: none; } /* focused by the skip link or a me
 @media (max-width: 1023.98px) {
   /* closed until the Menu button opens it (the hidden attribute, when signed out, wins either way) */
   body.teacher .sidebar:not(.open) { display: none; }
-  body.teacher .sidebar.open { box-shadow: var(--shadow-md); }
+  /* open, it stays under the sticky header wherever the page is scrolled to (it scrolls inside itself if long) */
+  body.teacher .sidebar.open {
+    position: sticky; top: var(--header-h); z-index: 9;
+    max-height: calc(100vh - var(--header-h)); overflow-y: auto; box-sizing: border-box;
+    box-shadow: var(--shadow-md);
+  }
+}
+@media (max-width: 520px) {
+  /* the header scrolls away on a phone (above): the open panel sticks to the top of the screen instead */
+  body.teacher .sidebar.open { top: 0; max-height: 100vh; }
 }
 @media (min-width: 1024px) {
   body.teacher {

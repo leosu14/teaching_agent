@@ -247,7 +247,7 @@ function wireShell() {
   document.addEventListener("click", (e) => {
     const a = e.target.closest && e.target.closest('a[href^="#/"]');
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    if (a.getAttribute("href") !== location.hash || !app.classOnScreen) return;
+    if (!app.classOnScreen || decodeURIComponent(a.hash) !== decodeURIComponent(location.hash)) return;
     e.preventDefault();
     route();
   });

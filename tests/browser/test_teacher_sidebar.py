@@ -170,6 +170,28 @@ def test_on_a_phone_the_menu_opens_and_closes(world, open_page, width) -> None:
     assert page.problems == []
 
 
+@pytest.mark.parametrize("width", [768, 1023, 390])
+def test_the_menu_opens_in_view_after_scrolling_down(world, open_page, width) -> None:
+    """Between a phone and a desktop the header stays pinned while the page scrolls: the open menu must too."""
+    class_id = class_with_a_review(world, "Tablet menu class", f"tablet-{width}")
+    page = open_page(world.url, f"/app/teacher.html#/class/{class_id}", world.teacher, viewport={"width": width, "height": 800})
+    page.get_by_test_id("uncertain-item").wait_for()
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    assert page.evaluate("window.scrollY") > 400
+    if width > 520:
+        page.get_by_test_id("menu-toggle").click()
+    else:  # the phone header scrolls away: back to it, then down again with the menu open
+        page.evaluate("window.scrollTo(0, 0)")
+        page.get_by_test_id("menu-toggle").click()
+        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    expect(page.get_by_test_id("sidebar")).to_be_in_viewport()
+    expect(page.get_by_test_id("nav-review")).to_be_in_viewport()
+    page.get_by_test_id("nav-review").click()
+    expect(page.locator("#review")).to_be_focused()
+    assert page.get_by_test_id("sidebar").is_hidden() and in_view(page, "#review")
+    assert no_horizontal_scroll(page) and page.problems == []
+
+
 def test_the_skip_link_moves_focus_to_the_page_without_changing_the_route(world, open_page) -> None:
     page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=DESKTOP)
     page.get_by_text("No classes yet").wait_for()
