@@ -192,6 +192,32 @@ def test_the_menu_opens_in_view_after_scrolling_down(world, open_page, width) ->
     assert no_horizontal_scroll(page) and page.problems == []
 
 
+@pytest.mark.parametrize("width", [768, 390])
+def test_tabbing_out_of_the_open_menu_closes_it(world, open_page, width) -> None:
+    """On a short screen the open menu covers the page under the header: focus moving into the page closes it, so the
+    focused control is never hidden behind it."""
+    class_id = class_with_a_review(world, "Short screen class", f"short-{width}")
+    page = open_page(world.url, f"/app/teacher.html#/class/{class_id}", world.teacher, viewport={"width": width, "height": 400})
+    page.get_by_test_id("uncertain-item").wait_for()
+    toggle, sidebar = page.get_by_test_id("menu-toggle"), page.get_by_test_id("sidebar")
+    toggle.click()
+    page.locator("#sign-out").focus()  # the menu's last control
+    page.keyboard.press("Tab")
+    assert sidebar.is_hidden() and toggle.get_attribute("aria-expanded") == "false"
+    for _ in range(10):  # and on through the page: every focused control is in view
+        expect(page.locator(":focus")).to_be_in_viewport()
+        page.keyboard.press("Tab")
+    # backwards past the Menu button closes it too; moving within the menu does not
+    toggle.click()
+    page.get_by_test_id("nav-classes").focus()
+    page.keyboard.press("Tab")
+    assert sidebar.is_visible()
+    toggle.focus()
+    page.keyboard.press("Shift+Tab")
+    assert sidebar.is_hidden()
+    assert page.problems == []
+
+
 def test_the_skip_link_moves_focus_to_the_page_without_changing_the_route(world, open_page) -> None:
     page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=DESKTOP)
     page.get_by_text("No classes yet").wait_for()

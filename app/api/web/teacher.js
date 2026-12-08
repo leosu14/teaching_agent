@@ -236,6 +236,15 @@ function wireShell() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menuOpen()) setMenu(false, !window.matchMedia(DESKTOP).matches);
   });
+  // Keyboard focus that leaves the open menu (Tab past its last link, or back past the Menu button) closes it: the
+  // panel stays pinned under the header and would otherwise cover the control that has focus.
+  const toggle = document.getElementById("menu-toggle");
+  const leftMenu = (e) => {
+    const to = e.relatedTarget;
+    if (menuOpen() && to && !nav.contains(to) && to !== toggle) setMenu(false);
+  };
+  nav.addEventListener("focusout", leftMenu);
+  toggle.addEventListener("focusout", leftMenu);
   // A link in the open menu closes it; focus goes to the page, not to the link that is no longer shown.
   nav.addEventListener("click", (e) => {
     if (!e.target.closest("a") || !menuOpen()) return;
