@@ -156,7 +156,7 @@ def test_the_dashboard_fits_a_phone(world, open_page) -> None:
     page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=PHONE)
     page.get_by_test_id("class-row").wait_for()
     assert no_horizontal_scroll(page)
-    page.get_by_role("link", name="Phone class").click()
+    page.get_by_test_id("class-row").get_by_role("link", name="Phone class").click()  # the class list (the Overview links it more than once)
     page.get_by_test_id("learner-row").wait_for()
     page.get_by_test_id("uncertain-item").wait_for()
     assert no_horizontal_scroll(page)  # the roster table scrolls inside its card, the page does not
