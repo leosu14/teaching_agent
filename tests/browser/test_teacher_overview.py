@@ -168,7 +168,7 @@ def test_a_class_that_fails_to_load_does_not_hide_the_others(world, open_page) -
     page.get_by_test_id("tiles").wait_for()
     assert card(page, a).get_by_test_id("class-card-error").is_visible()
     assert card(page, a).get_by_test_id("class-card-link").get_attribute("href") == f"#/class/{a}"
-    assert "1 class" in page.get_by_test_id("tiles-partial").inner_text()
+    assert "leave out 1 class" in page.get_by_test_id("tiles-partial").inner_text()
     # B still counts: its own copy of the undecided answer and its assignment
     assert tile(page, "tile-review") == "1" and tile(page, "tile-lessons") == "0"
     assert row(page, b).count() == 1 and row(page, a).count() == 0
@@ -242,18 +242,24 @@ def test_an_expired_sign_in_stops_the_overview_loading(world, open_page) -> None
         make_class(world, f"Expired {i}", join=False)
     page = open_page(world.url, "/app/teacher.html#/class/none", world.teacher, viewport=DESKTOP)
     page.get_by_test_id("error").wait_for()
-    seen = []
+    seen, held = [], []
 
     def expired(route):
         seen.append(route.request.url)
+        if route.request.url.endswith("/uncertain-grades") and not held:
+            held.append(route)  # one read still in flight when the sign-in shows
+            return
         route.fulfill(status=401, content_type="application/json", body=json.dumps({"detail": "expired"}))
 
     page.route("**/classes/*/*", expired)
     page.goto(f"{world.url}/app/teacher.html#/")
     page.get_by_test_id("token").wait_for()
     page.get_by_test_id("token").fill("typed")
-    page.evaluate("new Promise((done) => setTimeout(done, 300))")
-    assert page.get_by_test_id("token").input_value() == "typed"  # not repainted under the teacher's typing
+    assert held
+    with page.expect_response("**/uncertain-grades"):
+        held[0].fulfill(status=401, content_type="application/json", body=json.dumps({"detail": "expired"}))
+    page.evaluate("new Promise((done) => setTimeout(done, 100))")  # the response's own handlers run first
+    assert page.get_by_test_id("token").input_value() == "typed"  # its late 401 did not repaint the form
     assert len(seen) <= 4 * 4, seen  # at most the first batch of classes, never all ten
     assert page.get_by_test_id("tiles").count() == 0
 

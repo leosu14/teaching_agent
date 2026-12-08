@@ -187,6 +187,8 @@ async function boot() {
 
 function renderSignIn(expired) {
   app.view += 1; // a page still loading (the Overview's classes) stops and paints nothing over the sign-in
+  // already on screen: a later 401 of a read still in flight must not clear what the teacher is typing
+  if (expired && document.querySelector('[data-testid="sign-in"]')) return;
   setMenu(false);
   document.getElementById("nav").hidden = true;
   document.getElementById("menu-toggle").hidden = true;
@@ -379,7 +381,7 @@ async function overviewOf(c) {
 // due soon. With nobody on the roster there is no one to chase.
 function assignmentAttention(a, now) {
   const t = a.totals || {};
-  if (a.status === "CANCELLED" || !t.learners || t.completed >= t.learners) return null;
+  if (a.status === "CANCELLED" || !t.learners || t.completed + (t.cancelled || 0) >= t.learners) return null;
   if (a.overdue) return "overdue";
   const due = new Date(a.due_at).getTime();
   return due > now && due - now <= DUE_SOON_DAYS * 86400000 ? "soon" : null;
@@ -426,8 +428,8 @@ function overviewTiles(t, failed) {
       tile("tile-assignments", t.overdue + t.soon,
         `${t.overdue + t.soon === 1 ? "assignment" : "assignments"} overdue or due soon`,
         `${t.overdue} overdue · ${t.soon} due in ${DUE_SOON_DAYS} days`)),
-    failed ? h("p", { class: "muted small", "data-testid": "tiles-partial" },
-      `These counts leave out ${plural(failed, "class")} that could not be loaded.`) : null);
+    failed ? h("p", { class: "muted small", role: "status", "data-testid": "tiles-partial" },
+      `The lesson, answer and assignment counts leave out ${plural(failed, "class")} that could not be loaded.`) : null);
 }
 
 // The link's name is its visible text and the class's name (WCAG 2.5.3: the name starts with what is shown).
@@ -465,7 +467,7 @@ function classCard(r) {
   const title = h("h3", {}, h("a", { href: base, "data-testid": "class-card-link" }, r.c.name));
   if (r.error) {
     return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
-      title, h("div", { class: "error", role: "alert", "data-testid": "class-card-error" },
+      title, h("div", { class: "error", "data-testid": "class-card-error" },
         "This class could not be loaded. Open it to try again."));
   }
   const learners = r.board.learners;
@@ -514,7 +516,7 @@ function recentLearners(loaded) {
   const heading = h("h2", { id: "recent", text: "Recently active learners" });
   if (!items.length) {
     return [heading, h("div", { class: "card", "data-testid": "recent-empty" },
-      h("p", { class: "muted" }, "No learning activity yet. Learners show here once they start a learning session."))];
+      h("p", { class: "muted" }, "No learning activity yet. Learners show here once they join one of your classes."))];
   }
   return [heading, h("div", { class: "card", "data-testid": "recent" }, h("div", { class: "table-wrap" }, h("table", {},
     h("caption", { class: "visually-hidden" }, "Learners by their latest activity, newest first"),
