@@ -220,6 +220,62 @@ main.wide ~ .foot { max-width: var(--w-wide); }
 .foot a { color: var(--muted); }
 .foot a:hover { color: var(--text-strong); }
 
+/* Teacher shell (teacher.html, body.teacher): a sidebar (nav#nav.sidebar) next to the page from 1024px up; narrower,
+   the header's Menu button opens it as a panel between the header and the page. The student app has no sidebar and
+   keeps the header nav above. The page keeps its order (header, nav, main, footer) so the rules above still apply. */
+.skip-link {
+  position: absolute; left: var(--space-2); top: calc(-1 * var(--header-h) - var(--space-4)); z-index: 30;
+  display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--space-4);
+  background: var(--card); color: var(--accent); font-weight: 650;
+  border: 1px solid var(--accent-line); border-radius: var(--radius); box-shadow: var(--shadow-md);
+}
+.skip-link:focus { top: var(--space-2); }
+main[tabindex="-1"]:focus { outline: none; } /* focused by the skip link or a menu link: not a control */
+.menu-toggle { flex: none; min-height: var(--tap); padding: 0 var(--space-4); }
+
+.sidebar {
+  display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: var(--space-4);
+  margin: 0; padding: var(--space-4) var(--gutter);
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+.side-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.sidebar a { display: flex; width: 100%; box-sizing: border-box; padding: 0 var(--space-3); overflow-wrap: anywhere; }
+.side-title {
+  margin: 0 0 var(--space-1); padding: 0 var(--space-3);
+  font-size: var(--text-sm); font-weight: 700; line-height: 1.4;
+  color: var(--text-strong); overflow-wrap: anywhere;
+}
+.side-foot { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.sidebar button.link { width: 100%; justify-content: flex-start; padding: 0 var(--space-3); border-radius: var(--radius); font-weight: 550; }
+
+@media (max-width: 1023.98px) {
+  /* closed until the Menu button opens it (the hidden attribute, when signed out, wins either way) */
+  body.teacher .sidebar:not(.open) { display: none; }
+  body.teacher .sidebar.open { box-shadow: var(--shadow-md); }
+}
+@media (min-width: 1024px) {
+  body.teacher {
+    --side-w: 248px;
+    display: grid;
+    grid-template-columns: var(--side-w) minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "top top" "side main" "side foot";
+  }
+  body.teacher .top { grid-area: top; padding-left: var(--gutter); padding-right: var(--gutter); }
+  body.teacher .menu-toggle { display: none; }
+  body.teacher .sidebar {
+    grid-area: side; align-self: start;
+    position: sticky; top: var(--header-h);
+    max-height: calc(100vh - var(--header-h)); overflow-y: auto; box-sizing: border-box;
+    padding: var(--space-6) var(--space-4);
+    background: transparent; border-bottom: none; border-right: 1px solid var(--line);
+    min-height: calc(100vh - var(--header-h));
+  }
+  body.teacher main { grid-area: main; min-width: 0; }
+  body.teacher .foot { grid-area: foot; }
+}
+
 /* 4. Components ----------------------------------------------------------------------------------------------- */
 
 /* Cards: the one surface every section sits on. */
@@ -569,6 +625,7 @@ td a { font-weight: 600; }
 }
 @media (forced-colors: active) {
   .card.highlight::before, .brand::before { background: CanvasText; }
+  .sidebar a.active { outline: 2px solid Highlight; outline-offset: -2px; }
   .badge, .notice, .error, .steps li { border: 1px solid CanvasText; }
   .meter > span { background: Highlight; }
 }
