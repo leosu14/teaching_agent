@@ -25,7 +25,15 @@ const ERROR_MESSAGES = {
   422: "That was not accepted. Check what you entered and try again.",
 };
 
-const app = { me: null, view: 0 };
+// classOnScreen: the class whose page is painted (a sidebar section link then only scrolls); classNames and lessonsOn:
+// what the class pages already read, for the sidebar (it never asks the API for anything of its own).
+const app = { me: null, view: 0, classOnScreen: null, classNames: {}, lessonsOn: {} };
+
+// The class page's sections the sidebar (and the "N to review" badge) link to: `#/class/{id}/{section}`. The value is
+// the id of the section's heading on the class page.
+const SECTIONS = { assignments: "assignments", lessons: "lessons", review: "review" };
+const isSection = (name) => typeof name === "string" && Object.hasOwn(SECTIONS, name);
+const DESKTOP = "(min-width: 1024px)"; // the sidebar is always shown from here up (app.css, "Teacher shell")
 
 // --- small DOM helpers ---------------------------------------------------------------------------------------------
 
@@ -51,9 +59,14 @@ function show(...nodes) {
 }
 
 // A page paints through `painter()`: once the teacher has moved on (a newer route), a slow response paints nothing.
+// It answers whether it painted.
 function painter() {
   const gen = app.view;
-  return (...nodes) => { if (gen === app.view) show(...nodes); };
+  return (...nodes) => {
+    if (gen !== app.view) return false;
+    show(...nodes);
+    return true;
+  };
 }
 
 function busy(text) {
@@ -155,6 +168,7 @@ async function boot() {
     location.hash = "#/";
     location.reload();
   });
+  wireShell();
   window.addEventListener("hashchange", () => route());
   let me;
   try {
@@ -166,11 +180,14 @@ async function boot() {
   app.me = me.data;
   if (!(app.me.roles || []).includes("teacher")) return renderNotTeacher();
   document.getElementById("nav").hidden = false;
+  document.getElementById("menu-toggle").hidden = false;
   route();
 }
 
 function renderSignIn(expired) {
+  setMenu(false);
   document.getElementById("nav").hidden = true;
+  document.getElementById("menu-toggle").hidden = true;
   const input = h("input", { type: "password", id: "token", autocomplete: "off", "data-testid": "token" });
   const form = h("form", {
     on: {
@@ -199,16 +216,124 @@ function renderNotTeacher() {
     (app.me.learner_ids || []).length ? h("p", {}, h("a", { href: "/app/" }, "Go to the student app")) : null));
 }
 
+// --- the shell: sidebar, menu, skip link ----------------------------------------------------------------------------
+
+// On a desktop the sidebar is always there; narrower, the header's Menu button opens it as a panel above the page.
+function setMenu(open, focusToggle) {
+  const toggle = document.getElementById("menu-toggle");
+  document.getElementById("nav").classList.toggle("open", open);
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (focusToggle) toggle.focus();
+}
+
+function menuOpen() {
+  return document.getElementById("nav").classList.contains("open");
+}
+
+function wireShell() {
+  const nav = document.getElementById("nav");
+  document.getElementById("menu-toggle").addEventListener("click", () => setMenu(!menuOpen()));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && menuOpen()) setMenu(false, !window.matchMedia(DESKTOP).matches);
+  });
+  // Focus landing anywhere outside the open menu and its button (Tab past its last link, back past the button, a
+  // click in the page and then Tab, a screen reader moving on) closes it: the panel stays pinned under the header
+  // and would otherwise cover the control that has focus.
+  const toggle = document.getElementById("menu-toggle");
+  document.addEventListener("focusin", (e) => {
+    if (menuOpen() && !nav.contains(e.target) && e.target !== toggle) setMenu(false);
+  });
+  // A link in the open menu closes it; focus goes to the page, not to the link that is no longer shown.
+  nav.addEventListener("click", (e) => {
+    if (!e.target.closest("a") || !menuOpen()) return;
+    setMenu(false);
+    if (!window.matchMedia(DESKTOP).matches) document.getElementById("main").focus({ preventScroll: true });
+  });
+  // A link to where the teacher already is changes no hash, so no route: on the painted class page it still moves
+  // to its section (the sidebar's links, the "N to review" badge), after the teacher scrolled away.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest('a[href^="#/"]');
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!app.classOnScreen || decodeURIComponent(a.hash) !== decodeURIComponent(location.hash)) return;
+    e.preventDefault();
+    route();
+  });
+  // The skip link moves focus without touching the hash: the hash is the page's route.
+  document.getElementById("skip-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    document.getElementById("main").focus();
+  });
+}
+
+function navLink(href, text, testid, current) {
+  return h("li", {}, h("a", {
+    href, "data-testid": testid, class: current ? "active" : null, "aria-current": current || null,
+  }, text));
+}
+
+// The sidebar follows the route: "Classes" on the list; inside a class (its page, a learner, an assignment) the class's
+// own links, the one for where the teacher is marked `aria-current` ("page" for that page, "true" for its parent).
+function renderNav(page, classId, sub, section) {
+  const classes = document.querySelector('#nav a[data-nav="classes"]');
+  const onList = page !== "class" || !classId;
+  classes.classList.toggle("active", onList);
+  if (onList) classes.setAttribute("aria-current", "page");
+  else classes.removeAttribute("aria-current");
+  const group = document.getElementById("nav-class");
+  if (onList) {
+    group.hidden = true;
+    group.replaceChildren();
+    return;
+  }
+  const base = `#/class/${enc(classId)}`;
+  const at = (key) => (section === key ? "page" : null);
+  const name = app.classNames[classId];
+  group.replaceChildren(
+    h("p", { class: "side-title", id: "nav-class-title", "data-testid": "nav-class-name" }, name || "This class"),
+    h("ul", { class: "side-list", "aria-labelledby": "nav-class-title" },
+      navLink(base, "Roster", "nav-roster", !sub && !section ? "page" : sub === "learner" ? "true" : null),
+      navLink(`${base}/assignments`, "Assignments", "nav-assignments", at("assignments") || (sub === "assignment" ? "true" : null)),
+      app.lessonsOn[classId] ? navLink(`${base}/lessons`, "Lessons to approve", "nav-lessons", at("lessons")) : null,
+      navLink(`${base}/review`, "Answers to review", "nav-review", at("review"))));
+  group.hidden = false;
+}
+
+// Bring a section of the painted class page into view and move focus to its heading (no section: the page's top).
+function goToSection(section) {
+  // with lesson approval off and nothing waiting there is no lessons section: its setting is the place
+  const target = section ? document.getElementById(SECTIONS[section])
+    || (section === "lessons" ? document.querySelector('[data-testid="approval-setting"]') : null)
+    : document.querySelector("main h1");
+  if (!target) return;
+  if (!section) window.scrollTo(0, 0);
+  target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: Boolean(!section) });
+  if (section) target.scrollIntoView({ block: "start" });
+}
+
 // --- routing -------------------------------------------------------------------------------------------------------
+
+// `#/class/{id}/{sub}/{item}`; a section is `#/class/{id}/{section}` with nothing after it
+function parseHash() {
+  const [page, classId, sub, item] = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
+  const section = page === "class" && classId && isSection(sub) && item === undefined ? sub : null;
+  return { page, classId, sub: section ? undefined : sub, item, section };
+}
 
 function route() {
   if (!app.me) return;
+  const { page, classId, sub, item: learnerId, section } = parseHash();
+  setMenu(false);
+  renderNav(page, classId, sub, section);
+  // the class's page is already painted: a section link (or "Roster") only moves within it
+  if (page === "class" && classId && app.classOnScreen === classId && (section || sub === undefined)) {
+    return goToSection(section);
+  }
   app.view += 1;
-  const [page, classId, sub, learnerId] = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
-  for (const a of document.querySelectorAll("nav a")) a.classList.toggle("active", !page);
+  app.classOnScreen = null;
   if (page === "class" && classId && sub === "learner" && learnerId) return renderLearner(classId, learnerId);
   if (page === "class" && classId && sub === "assignment" && learnerId) return renderAssignment(classId, learnerId);
-  if (page === "class" && classId) return renderClass(classId);
+  if (page === "class" && classId) return renderClass(classId, { section });
   return renderClasses();
 }
 
@@ -223,6 +348,7 @@ async function renderClasses() {
   } catch (err) {
     return show(h("h1", { text: "Your classes" }), errorBox(err));
   }
+  for (const c of classes) app.classNames[c.class_id] = c.name;
   const rows = classes.map((c) => h("tr", { "data-testid": "class-row" },
     h("td", {}, h("a", { href: `#/class/${enc(c.class_id)}` }, c.name)),
     h("td", { class: "small muted" }, plural(c.learners.length, "learner")),
@@ -272,8 +398,12 @@ function joinCodeCard(made) {
 
 async function renderClass(classId, opts = {}) {
   const show = painter();
+  app.classOnScreen = null; // until this paint: a section link meanwhile loads the page again
   show(busy("Loading the class…"));
-  const settled = Boolean(opts.settled);
+  // a section is where this route lands; a repaint after a change (the callbacks below) stays where the teacher is
+  const section = opts.section;
+  opts = { settled: Boolean(opts.settled) };
+  const settled = opts.settled;
   let board, uncertain, info, pending, assignments, courses;
   try {
     [board, uncertain, info, pending, assignments, courses] = await Promise.all([
@@ -309,7 +439,7 @@ async function renderClass(classId, opts = {}) {
     h("div", { class: "row spread" },
       h("span", {}, plural(learners.length, "learner")),
       h("span", {}, board.uncertain_open
-        ? h("a", { href: "#review", class: "badge warn", "data-testid": "review-count" }, `${board.uncertain_open} to review`)
+        ? h("a", { href: `#/class/${enc(classId)}/review`, class: "badge warn", "data-testid": "review-count" }, `${board.uncertain_open} to review`)
         : h("span", { class: "badge good", "data-testid": "review-count" }, "nothing to review"))),
     h("p", { class: "muted small" }, `As of ${fmtDate(board.as_of)}`));
   const roster = learners.length ? h("div", { class: "card", "data-testid": "roster" }, h("div", { class: "table-wrap" },
@@ -323,7 +453,9 @@ async function renderClass(classId, opts = {}) {
     h("input", { type: "checkbox", checked: settled, "data-testid": "show-settled",
       on: { change: (e) => renderClass(classId, { settled: e.target.checked }) } }),
     "Also show answers a later attempt settled");
-  show(h("p", {}, h("a", { href: "#/" }, "← Classes")),
+  app.classNames[classId] = board.name;
+  app.lessonsOn[classId] = Boolean(info.lesson_approval || pending.length);
+  const painted = show(h("p", {}, h("a", { href: "#/" }, "← Classes")),
     h("div", { class: "row spread" }, h("h1", { text: board.name }), rotate),
     code ? joinCodeCard(code) : null,
     summary, roster,
@@ -339,6 +471,11 @@ async function renderClass(classId, opts = {}) {
       "a later graded answer settles one."),
     toggle,
     uncertainList(uncertain, settled, true, classId, () => renderClass(classId, opts)));
+  if (!painted) return;
+  app.classOnScreen = classId;
+  const now = parseHash();
+  renderNav(now.page, now.classId, now.sub, now.section); // now with the class's name and, if on, its lessons link
+  if (section) goToSection(section);
 }
 
 // --- class assignments (Important item 3) ------------------------------------------------------------------------

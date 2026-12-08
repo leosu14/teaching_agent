@@ -7,15 +7,23 @@
   <link rel="stylesheet" href="app.css">
   <script src="teacher.js" defer></script>
 </head>
-<body>
+<body class="teacher">
+  <a class="skip-link" id="skip-link" href="#main" data-testid="skip-link">Skip to content</a>
   <header class="top">
     <a class="brand" href="#/">Teaching Agent <span class="muted small">for teachers</span></a>
-    <nav id="nav" hidden>
-      <a href="#/" data-nav="classes">Classes</a>
-      <button type="button" id="sign-out" class="link">Sign out</button>
-    </nav>
+    <button type="button" id="menu-toggle" class="secondary menu-toggle" aria-expanded="false" aria-controls="nav"
+            data-testid="menu-toggle" hidden>Menu</button>
   </header>
-  <main id="main" class="wide" aria-live="polite">
+  <nav id="nav" class="sidebar" aria-label="Dashboard" data-testid="sidebar" hidden>
+    <ul class="side-list">
+      <li><a href="#/" data-nav="classes" data-testid="nav-classes">Classes</a></li>
+    </ul>
+    <div id="nav-class" class="side-group" data-testid="nav-class" hidden></div>
+    <div class="side-foot">
+      <button type="button" id="sign-out" class="link">Sign out</button>
+    </div>
+  </nav>
+  <main id="main" class="wide" tabindex="-1" aria-live="polite">
     <p class="muted">Loading…</p>
   </main>
   <footer class="foot"><a href="privacy.html" data-testid="privacy-link">Privacy notice</a></footer>
