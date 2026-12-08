@@ -129,11 +129,8 @@ def test_the_overview_counts_once_and_links_to_each_class_section(world, open_pa
     assert page.get_by_test_id("class-card").count() == 3 and page.get_by_test_id("class-row").count() == 3
     assert card(page, c).get_by_test_id("class-card-empty").is_visible()
     assert "1 learner" in card(page, a).inner_text()
-    recent = page.get_by_test_id("recent-learner")
-    if recent.count():  # the learner's latest activity, once, whichever class it is listed under
-        assert recent.count() == 1 and recent.first.get_attribute("data-learner") == world.learner_id
-    else:
-        page.get_by_test_id("recent-empty").wait_for()
+    recent = page.get_by_test_id("recent-learner")  # the learner's latest activity, once, though on two rosters
+    assert recent.count() == 1 and recent.first.get_attribute("data-learner") == world.learner_id
 
     # the Overview sends no change: GETs only, and only of the routes the class pages read
     api = [(m, u.split("/", 3)[3]) for m, u in context_requests if "/app/" not in u]
@@ -191,11 +188,74 @@ def test_a_slow_overview_does_not_paint_over_the_next_page(world, open_page) -> 
     page.evaluate(f"location.hash = '#/class/{b}'")
     page.get_by_test_id("roster").wait_for()
     assert held, "the Overview's read of class A was not held"
-    for r in held:
-        r.continue_()
-    page.wait_for_timeout(500)
+    with page.expect_response(f"**/classes/{a}/dashboard"):
+        for r in held:
+            r.continue_()
+    page.evaluate("new Promise((done) => setTimeout(done, 100))")  # the response's own handlers run first
     assert page.locator("main h1").inner_text() == "Overview B"
     assert page.get_by_test_id("tiles").count() == 0 and page.problems == []
+
+
+def roster_of(learners):
+    """Dashboard learners for `route.fulfill`: (id, hours since last active or None) pairs."""
+    from app.schemas.common import utcnow
+
+    now = utcnow()
+    return [{"learner_id": lid, "display_name": f"Learner {lid}", "joined_at": now.isoformat(), "average_mastery": 0.5,
+             "mastered": 0, "weak": 0, "due_for_review": 0, "lessons_completed": 0, "assessments_taken": 0,
+             "goals": [], "cycles": 1, "current_cycle_status": None, "last_cycle_status": "COMPLETED",
+             "last_active_at": None if hours is None else (now - timedelta(hours=hours)).isoformat(),
+             "uncertain_open": 0, "assignments_overdue": 0} for lid, hours in learners]
+
+
+def test_recently_active_learners_are_the_newest_eight_each_once(world, open_page) -> None:
+    a, b, _ = busy_world(world)
+    rosters = {a: roster_of([(f"l{i}", i + 1) for i in range(6)]),  # l0 newest of A
+               b: roster_of([("l5", 0.5), ("l6", 7), ("l7", 8), ("l8", 9), ("l9", 10), ("never", None)])}
+
+    from fastapi.testclient import TestClient
+
+    headers = world.test_auth.headers(user_id="teacher-web", roles=(TEACHER,))
+    with TestClient(create_app(world.container, authenticator=world.test_auth.authenticator)) as client:
+        boards = {cid: {**client.get(f"/classes/{cid}/dashboard", headers=headers).json(), "learners": rosters[cid]}
+                  for cid in rosters}
+
+    def fake(class_id):  # Playwright passes (route, request) to a two-argument handler: one argument only
+        return lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(boards[class_id]))
+
+    page = open_page(world.url, "/app/teacher.html#/class/none", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("error").wait_for()
+    for class_id in (a, b):
+        page.route(f"**/classes/{class_id}/dashboard", fake(class_id))
+    page.goto(f"{world.url}/app/teacher.html#/")
+    page.get_by_test_id("recent").wait_for()
+    rows = page.get_by_test_id("recent-learner")
+    assert [r.get_attribute("data-learner") for r in rows.all()] == ["l5", "l0", "l1", "l2", "l3", "l4", "l6", "l7"]
+    assert "Overview B" in rows.first.inner_text()  # l5's latest activity is listed under the class it came from
+    assert rows.first.get_by_role("link").get_attribute("href") == f"#/class/{b}/learner/l5"
+    assert page.problems == []
+
+
+def test_an_expired_sign_in_stops_the_overview_loading(world, open_page) -> None:
+    """Every class answers 401: the sign-in shows once, and no further class is read (it would repaint it)."""
+    for i in range(10):
+        make_class(world, f"Expired {i}", join=False)
+    page = open_page(world.url, "/app/teacher.html#/class/none", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("error").wait_for()
+    seen = []
+
+    def expired(route):
+        seen.append(route.request.url)
+        route.fulfill(status=401, content_type="application/json", body=json.dumps({"detail": "expired"}))
+
+    page.route("**/classes/*/*", expired)
+    page.goto(f"{world.url}/app/teacher.html#/")
+    page.get_by_test_id("token").wait_for()
+    page.get_by_test_id("token").fill("typed")
+    page.evaluate("new Promise((done) => setTimeout(done, 300))")
+    assert page.get_by_test_id("token").input_value() == "typed"  # not repainted under the teacher's typing
+    assert len(seen) <= 4 * 4, seen  # at most the first batch of classes, never all ten
+    assert page.get_by_test_id("tiles").count() == 0
 
 
 @pytest.mark.parametrize("width", [320, 390, 768])

@@ -609,7 +609,7 @@ td a { font-weight: 600; }
 .quick-actions { gap: var(--space-2); }
 .tiles {
   list-style: none; margin: 0 0 var(--space-6); padding: 0;
-  display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
 }
 .tile {
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;

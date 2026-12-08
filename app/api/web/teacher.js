@@ -186,6 +186,7 @@ async function boot() {
 }
 
 function renderSignIn(expired) {
+  app.view += 1; // a page still loading (the Overview's classes) stops and paints nothing over the sign-in
   setMenu(false);
   document.getElementById("nav").hidden = true;
   document.getElementById("menu-toggle").hidden = true;
@@ -374,28 +375,33 @@ async function overviewOf(c) {
   }
 }
 
-// An assignment that still needs the teacher's eye: open, not everyone has completed it, and past due or due soon.
+// An assignment that still needs the teacher's eye: open, someone on the roster has not completed it, and past due or
+// due soon. With nobody on the roster there is no one to chase.
 function assignmentAttention(a, now) {
-  if (a.status === "CANCELLED" || (a.totals && a.totals.learners && a.totals.completed >= a.totals.learners)) return null;
+  const t = a.totals || {};
+  if (a.status === "CANCELLED" || !t.learners || t.completed >= t.learners) return null;
   if (a.overdue) return "overdue";
   const due = new Date(a.due_at).getTime();
   return due > now && due - now <= DUE_SOON_DAYS * 86400000 ? "soon" : null;
 }
 
+// One loaded class's own counts: what Needs attention, the quick actions and the totals read.
+function withCounts(r, now) {
+  if (r.error) return r;
+  const attention = r.assignments.map((a) => assignmentAttention(a, now));
+  return { ...r, lessons: r.pending.length, review: r.uncertain.filter((u) => !u.resolved).length,
+    overdue: attention.filter((x) => x === "overdue").length, soon: attention.filter((x) => x === "soon").length };
+}
+
 function overviewSummary(classes, loaded) {
-  const now = Date.now();
   const learners = new Set();
   for (const c of classes) for (const m of c.learners) learners.add(m.learner_id);
   const lessons = new Set(), answers = new Set();
   const t = { classes: classes.length, learners: learners.size, overdue: 0, soon: 0 };
   for (const r of loaded) {
     if (r.error) continue;
-    r.lessons = r.pending.length;
-    r.review = r.uncertain.filter((u) => !u.resolved).length;
     for (const l of r.pending) lessons.add(l.task_id);
     for (const u of r.uncertain) if (!u.resolved) answers.add(u.attempt_id);
-    r.overdue = r.assignments.filter((a) => assignmentAttention(a, now) === "overdue").length;
-    r.soon = r.assignments.filter((a) => assignmentAttention(a, now) === "soon").length;
     t.overdue += r.overdue;
     t.soon += r.soon;
   }
@@ -417,7 +423,8 @@ function overviewTiles(t, failed) {
       tile("tile-learners", t.learners, t.learners === 1 ? "learner" : "learners", "each counted once"),
       tile("tile-lessons", t.lessons, t.lessons === 1 ? "lesson to approve" : "lessons to approve"),
       tile("tile-review", t.review, t.review === 1 ? "answer to review" : "answers to review"),
-      tile("tile-assignments", t.overdue + t.soon, "assignments overdue or due soon",
+      tile("tile-assignments", t.overdue + t.soon,
+        `${t.overdue + t.soon === 1 ? "assignment" : "assignments"} overdue or due soon`,
         `${t.overdue} overdue · ${t.soon} due in ${DUE_SOON_DAYS} days`)),
     failed ? h("p", { class: "muted small", "data-testid": "tiles-partial" },
       `These counts leave out ${plural(failed, "class")} that could not be loaded.`) : null);
@@ -568,7 +575,9 @@ async function renderOverview() {
   if (!classes.length) {
     return show(h("h1", { text: "Overview" }), welcome(), newClassForm());
   }
-  const loaded = await mapLimit(classes, OVERVIEW_PARALLEL, overviewOf, () => gen !== app.view);
+  const now = Date.now();
+  const loaded = (await mapLimit(classes, OVERVIEW_PARALLEL, overviewOf, () => gen !== app.view))
+    .map((r) => withCounts(r, now));
   if (gen !== app.view) return;
   if (loaded.some((r) => r.error && r.error.status === 401)) return; // the sign-in is on screen
   for (const r of loaded) if (!r.error) app.lessonsOn[r.c.class_id] = Boolean(r.c.lesson_approval || r.pending.length);
