@@ -9,7 +9,8 @@ changes it sends are the teacher's own (creating a class, rotating its join code
 teacher reviews of Important item 2, all on class routes: approving or rejecting a lesson after previewing it, and
 deciding an answer the grader could not (an override of an UNCERTAIN grade). Class assignments (Important item 3) are
 the teacher's too: a goal or course topics with a deadline for the whole class, its deadline changed or the assignment
-cancelled, and each learner's progress on it read. */
+cancelled, and each learner's progress on it read. The Overview (`#/`, PR #83) is the landing page: the same class
+reads for every class of the teacher (no route of its own), totalled, with links to the class pages' sections. */
 "use strict";
 
 const TOKEN_KEY = "ta.token";
@@ -185,6 +186,9 @@ async function boot() {
 }
 
 function renderSignIn(expired) {
+  app.view += 1; // a page still loading (the Overview's classes) stops and paints nothing over the sign-in
+  // already on screen: a later 401 of a read still in flight must not clear what the teacher is typing
+  if (expired && document.querySelector('[data-testid="sign-in"]')) return;
   setMenu(false);
   document.getElementById("nav").hidden = true;
   document.getElementById("menu-toggle").hidden = true;
@@ -271,7 +275,7 @@ function navLink(href, text, testid, current) {
   }, text));
 }
 
-// The sidebar follows the route: "Classes" on the list; inside a class (its page, a learner, an assignment) the class's
+// The sidebar follows the route: "Overview" on the Overview; inside a class (its page, a learner, an assignment) the class's
 // own links, the one for where the teacher is marked `aria-current` ("page" for that page, "true" for its parent).
 function renderNav(page, classId, sub, section) {
   const classes = document.querySelector('#nav a[data-nav="classes"]');
@@ -334,29 +338,261 @@ function route() {
   if (page === "class" && classId && sub === "learner" && learnerId) return renderLearner(classId, learnerId);
   if (page === "class" && classId && sub === "assignment" && learnerId) return renderAssignment(classId, learnerId);
   if (page === "class" && classId) return renderClass(classId, { section });
-  return renderClasses();
+  return renderOverview();
 }
 
-// --- classes: the list, and a new class ----------------------------------------------------------------------------
+// --- the Overview (#/): every class at a glance, what is waiting, recent learners, the class list and a new class
 
-async function renderClasses() {
+const OVERVIEW_PARALLEL = 4; // classes read at the same time
+const DUE_SOON_DAYS = 7;
+const RECENT_LEARNERS = 8;
+const LEARNING_NOW = new Set(["RUNNING", "WAITING"]);
+
+// `fn` over `items`, at most `limit` at a time, in order; it stops starting new ones once `stop()` says so.
+async function mapLimit(items, limit, fn, stop) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && !stop()) {
+      const k = next++;
+      out[k] = await fn(items[k]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+// One class's reads for the Overview (the class page's own GETs); a failure is this class's alone. The open
+// UNCERTAIN grades and the pending lessons are read as lists, not only counted, so that a learner in two of the
+// teacher's classes counts once in the totals (one answer, one decision, wherever it is made).
+async function overviewOf(c) {
+  const id = enc(c.class_id);
+  try {
+    const [board, pending, assignments, uncertain] = await Promise.all([
+      get(`/classes/${id}/dashboard`), get(`/classes/${id}/lessons?status=PENDING`), get(`/classes/${id}/assignments`),
+      get(`/classes/${id}/uncertain-grades`)]);
+    return { c, board, pending, assignments, uncertain };
+  } catch (err) {
+    return { c, error: err };
+  }
+}
+
+// An assignment that still needs the teacher's eye: open, someone on the roster has not completed it, and past due or
+// due soon. With nobody on the roster there is no one to chase.
+function assignmentAttention(a, now) {
+  const t = a.totals || {};
+  if (a.status === "CANCELLED" || !t.learners || t.completed + (t.cancelled || 0) >= t.learners) return null;
+  if (a.overdue) return "overdue";
+  const due = new Date(a.due_at).getTime();
+  return due > now && due - now <= DUE_SOON_DAYS * 86400000 ? "soon" : null;
+}
+
+// One loaded class's own counts: what Needs attention, the quick actions and the totals read.
+function withCounts(r, now) {
+  if (r.error) return r;
+  const attention = r.assignments.map((a) => assignmentAttention(a, now));
+  return { ...r, lessons: r.pending.length, review: r.uncertain.filter((u) => !u.resolved).length,
+    overdue: attention.filter((x) => x === "overdue").length, soon: attention.filter((x) => x === "soon").length };
+}
+
+function overviewSummary(classes, loaded) {
+  const learners = new Set();
+  for (const c of classes) for (const m of c.learners) learners.add(m.learner_id);
+  const lessons = new Set(), answers = new Set();
+  const t = { classes: classes.length, learners: learners.size, overdue: 0, soon: 0 };
+  for (const r of loaded) {
+    if (r.error) continue;
+    for (const l of r.pending) lessons.add(l.task_id);
+    for (const u of r.uncertain) if (!u.resolved) answers.add(u.attempt_id);
+    t.overdue += r.overdue;
+    t.soon += r.soon;
+  }
+  return { ...t, lessons: lessons.size, review: answers.size };
+}
+
+function tile(testid, value, label, note) {
+  return h("li", { class: "tile", "data-testid": testid },
+    h("span", { class: "tile-value", "data-testid": "tile-value" }, String(value)),
+    h("span", { class: "tile-label" }, label),
+    note ? h("span", { class: "tile-note muted small" }, note) : null);
+}
+
+function overviewTiles(t, failed) {
+  return h("section", { "aria-labelledby": "glance" },
+    h("h2", { id: "glance", class: "visually-hidden", text: "At a glance" }),
+    h("ul", { class: "tiles", "data-testid": "tiles" },
+      tile("tile-classes", t.classes, t.classes === 1 ? "class" : "classes"),
+      tile("tile-learners", t.learners, t.learners === 1 ? "learner" : "learners", "each counted once"),
+      tile("tile-lessons", t.lessons, t.lessons === 1 ? "lesson to approve" : "lessons to approve"),
+      tile("tile-review", t.review, t.review === 1 ? "answer to review" : "answers to review"),
+      tile("tile-assignments", t.overdue + t.soon,
+        `${t.overdue + t.soon === 1 ? "assignment" : "assignments"} overdue or due soon`,
+        `${t.overdue} overdue · ${t.soon} due in ${DUE_SOON_DAYS} days`)),
+    failed ? h("p", { class: "muted small", role: "status", "data-testid": "tiles-partial" },
+      `The lesson, answer and assignment counts leave out ${plural(failed, "class")} that could not be loaded.`) : null);
+}
+
+// The link's name is its visible text and the class's name (WCAG 2.5.3: the name starts with what is shown).
+function attentionLink(href, text, className, testid) {
+  return h("li", {}, h("a", { href, class: "badge warn", "aria-label": `${text} in ${className}`, "data-testid": testid }, text));
+}
+
+function needsAttention(loaded) {
+  const rows = loaded.filter((r) => !r.error && (r.lessons || r.review || r.overdue || r.soon))
+    .sort((a, b) => (b.lessons + b.review + b.overdue + b.soon) - (a.lessons + a.review + a.overdue + a.soon)
+      || a.c.name.localeCompare(b.c.name));
+  const heading = h("h2", { id: "attention", text: "Needs attention" });
+  if (!rows.length) {
+    return [heading, h("div", { class: "card", "data-testid": "attention-empty" },
+      h("p", {}, h("span", { class: "badge good" }, "All caught up"), " No lessons to approve, answers to review or assignments due soon.")) ];
+  }
+  return [heading, h("div", { class: "card", "data-testid": "attention" }, h("ul", { class: "attention-list" }, rows.map((r) => {
+    const base = `#/class/${enc(r.c.class_id)}`;
+    const name = r.c.name;
+    const parts = [];
+    if (r.lessons) parts.push(attentionLink(`${base}/lessons`, `${plural(r.lessons, "lesson")} to approve`, name, "attention-lessons"));
+    if (r.review) parts.push(attentionLink(`${base}/review`, `${plural(r.review, "answer")} to review`, name, "attention-review"));
+    if (r.overdue || r.soon) {
+      const text = [r.overdue ? `${r.overdue} overdue` : null, r.soon ? `${r.soon} due soon` : null].filter(Boolean).join(", ");
+      parts.push(attentionLink(`${base}/assignments`, `Assignments: ${text}`, name, "attention-assignments"));
+    }
+    return h("li", { class: "attention-row", "data-testid": "attention-row", "data-class": r.c.class_id },
+      h("a", { href: base, class: "attention-class" }, name),
+      h("ul", { class: "attention-items" }, parts));
+  })))];
+}
+
+function classCard(r) {
+  const base = `#/class/${enc(r.c.class_id)}`;
+  const title = h("h3", {}, h("a", { href: base, "data-testid": "class-card-link" }, r.c.name));
+  if (r.error) {
+    return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
+      title, h("div", { class: "error", "data-testid": "class-card-error" },
+        "This class could not be loaded. Open it to try again."));
+  }
+  const learners = r.board.learners;
+  if (!learners.length) {
+    return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
+      title, h("p", { class: "muted small", "data-testid": "class-card-empty" },
+        "No learners yet. Share the class's join code: they enter it in the student app. Lost the code? Make a new one on ",
+        h("a", { href: base }, "the class page"), "."));
+  }
+  const avg = learners.reduce((s, o) => s + (Number(o.average_mastery) || 0), 0) / learners.length;
+  const now = learners.filter((o) => LEARNING_NOW.has(o.current_cycle_status)).length;
+  const stuck = learners.filter((o) => o.current_cycle_status === "BLOCKED").length;
+  const weak = learners.filter((o) => o.weak > 0).length;
+  return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
+    title,
+    h("p", { class: "small" }, plural(learners.length, "learner")),
+    h("div", { class: "row spread small" }, h("span", {}, "Average mastery"), h("span", { "data-testid": "class-card-mastery" }, percent(avg))),
+    meter(avg),
+    h("p", { class: "muted small" }, [`${now} learning now`, stuck ? `${stuck} stopped` : null,
+      weak ? `${weak} with concepts that need work` : null].filter(Boolean).join(" · ")));
+}
+
+function classTable(classes) {
+  const rows = classes.map((c) => h("tr", { "data-testid": "class-row" },
+    h("td", {}, h("a", { href: `#/class/${enc(c.class_id)}` }, c.name)),
+    h("td", { class: "small muted" }, plural(c.learners.length, "learner")),
+    h("td", { class: "small muted" }, fmtDate(c.created_at))));
+  return h("div", { class: "card", "data-testid": "classes" }, h("div", { class: "table-wrap" }, h("table", {},
+    h("caption", { class: "visually-hidden" }, "Every class, with its learners and the date it was made"),
+    h("thead", {}, h("tr", {}, ["Class", "Learners", "Created"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+    h("tbody", {}, rows))));
+}
+
+function recentLearners(loaded) {
+  const latest = new Map();
+  for (const r of loaded) {
+    if (r.error) continue;
+    for (const o of r.board.learners) {
+      if (!o.last_active_at) continue;
+      const seen = latest.get(o.learner_id);
+      if (!seen || new Date(o.last_active_at) > new Date(seen.o.last_active_at)) latest.set(o.learner_id, { o, c: r.c });
+    }
+  }
+  const items = [...latest.values()].sort((a, b) => new Date(b.o.last_active_at) - new Date(a.o.last_active_at))
+    .slice(0, RECENT_LEARNERS);
+  const heading = h("h2", { id: "recent", text: "Recently active learners" });
+  if (!items.length) {
+    return [heading, h("div", { class: "card", "data-testid": "recent-empty" },
+      h("p", { class: "muted" }, "No learning activity yet. Learners show here once they join one of your classes."))];
+  }
+  return [heading, h("div", { class: "card", "data-testid": "recent" }, h("div", { class: "table-wrap" }, h("table", {},
+    h("caption", { class: "visually-hidden" }, "Learners by their latest activity, newest first"),
+    h("thead", {}, h("tr", {}, ["Learner", "Class", "Now", "Last active"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+    h("tbody", {}, items.map(({ o, c }) => h("tr", { "data-testid": "recent-learner", "data-learner": o.learner_id },
+      h("td", {}, h("a", { href: `#/class/${enc(c.class_id)}/learner/${enc(o.learner_id)}` }, o.display_name)),
+      h("td", { class: "small" }, c.name),
+      h("td", {}, statusBadge(o.current_cycle_status || o.last_cycle_status)),
+      h("td", { class: "small muted" }, fmtDate(o.last_active_at))))))))];
+}
+
+// The quick actions: a new class (the form below), and the class with the most waiting, when there is one.
+function quickActions(loaded) {
+  const newClass = h("button", {
+    type: "button", class: "secondary", "data-testid": "quick-new-class",
+    on: {
+      click: () => {
+        const input = document.getElementById("class-name");
+        input.scrollIntoView({ block: "center" });
+        input.focus({ preventScroll: true });
+      },
+    },
+  }, "New class");
+  const busiest = loaded.filter((r) => !r.error && (r.lessons || r.review))
+    .sort((a, b) => (b.lessons + b.review) - (a.lessons + a.review))[0];
+  const go = busiest ? h("a", {
+    class: "button", "data-testid": "quick-busiest",
+    href: `#/class/${enc(busiest.c.class_id)}/${busiest.lessons ? "lessons" : "review"}`,
+  }, busiest.lessons ? `Approve lessons in ${busiest.c.name}` : `Review answers in ${busiest.c.name}`) : null;
+  return h("div", { class: "row quick-actions", role: "group", "aria-label": "Quick actions", "data-testid": "quick-actions" }, go, newClass);
+}
+
+function welcome() {
+  return h("div", { class: "card highlight", "data-testid": "classes" },
+    h("h2", { id: "classes", text: "Your classes" }),
+    h("p", {}, "No classes yet. Create one below and share its join code with your learners."),
+    h("ol", { class: "welcome-steps", "data-testid": "welcome-steps" },
+      h("li", {}, "Create a class and copy its join code (it is shown once)."),
+      h("li", {}, "Learners enter the code in the student app to join."),
+      h("li", {}, "Assign course topics with a due date, and review what the grader could not decide.")));
+}
+
+async function renderOverview() {
   const show = painter();
+  const gen = app.view;
   show(busy("Loading…"));
   let classes;
   try {
     classes = await get("/classes");
   } catch (err) {
-    return show(h("h1", { text: "Your classes" }), errorBox(err));
+    if (err.status === 401) return; // the sign-in is on screen
+    return show(h("h1", { text: "Overview" }), errorBox(err));
   }
-  for (const c of classes) app.classNames[c.class_id] = c.name;
-  const rows = classes.map((c) => h("tr", { "data-testid": "class-row" },
-    h("td", {}, h("a", { href: `#/class/${enc(c.class_id)}` }, c.name)),
-    h("td", { class: "small muted" }, plural(c.learners.length, "learner")),
-    h("td", { class: "small muted" }, fmtDate(c.created_at))));
-  show(h("h1", { text: "Your classes" }),
-    h("div", { class: "card", "data-testid": "classes" }, rows.length
-      ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows)))
-      : h("p", { class: "muted" }, "No classes yet. Create one below and share its join code with your learners.")),
+  for (const c of classes) {
+    app.classNames[c.class_id] = c.name;
+    if (c.lesson_approval) app.lessonsOn[c.class_id] = true;
+  }
+  if (!classes.length) {
+    return show(h("h1", { text: "Overview" }), welcome(), newClassForm());
+  }
+  const now = Date.now();
+  const loaded = (await mapLimit(classes, OVERVIEW_PARALLEL, overviewOf, () => gen !== app.view))
+    .map((r) => withCounts(r, now));
+  if (gen !== app.view) return;
+  if (loaded.some((r) => r.error && r.error.status === 401)) return; // the sign-in is on screen
+  for (const r of loaded) if (!r.error) app.lessonsOn[r.c.class_id] = Boolean(r.c.lesson_approval || r.pending.length);
+  const totals = overviewSummary(classes, loaded);
+  const failed = loaded.filter((r) => r.error).length;
+  show(
+    h("div", { class: "row spread" }, h("h1", { text: "Overview" }), quickActions(loaded)),
+    overviewTiles(totals, failed),
+    needsAttention(loaded),
+    recentLearners(loaded),
+    h("h2", { id: "classes", text: "Your classes" }),
+    h("ul", { class: "class-cards", "data-testid": "class-cards" }, loaded.map(classCard)),
+    classTable(classes),
     newClassForm());
 }
 
@@ -414,7 +650,7 @@ async function renderClass(classId, opts = {}) {
       get(`/classes/${enc(classId)}/assignments`),
       get("/courses").catch(() => [])]);
   } catch (err) {
-    return show(h("p", {}, h("a", { href: "#/" }, "← Classes")), h("h1", { text: "Class" }), errorBox(err));
+    return show(h("p", {}, h("a", { href: "#/" }, "← Overview")), h("h1", { text: "Class" }), errorBox(err));
   }
   const code = app.joinCode && app.joinCode.class_id === classId ? app.joinCode : null;
   app.joinCode = null;
@@ -455,7 +691,7 @@ async function renderClass(classId, opts = {}) {
     "Also show answers a later attempt settled");
   app.classNames[classId] = board.name;
   app.lessonsOn[classId] = Boolean(info.lesson_approval || pending.length);
-  const painted = show(h("p", {}, h("a", { href: "#/" }, "← Classes")),
+  const painted = show(h("p", {}, h("a", { href: "#/" }, "← Overview")),
     h("div", { class: "row spread" }, h("h1", { text: board.name }), rotate),
     code ? joinCodeCard(code) : null,
     summary, roster,

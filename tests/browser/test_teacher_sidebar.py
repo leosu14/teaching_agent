@@ -1,6 +1,6 @@
 """The teacher dashboard's sidebar (PR #82) in a real browser.
 
-From 1024px up the sidebar is always there: "Classes", and inside a class its own links (Roster, Assignments, Lessons
+From 1024px up the sidebar is always there: "Overview" (PR #83; still `nav-classes`), and inside a class its own links (Roster, Assignments, Lessons
 to approve when approval is on, Answers to review), the one for where the teacher is marked `aria-current`. A section
 link lands on that section of the class page (`#/class/{id}/{section}`), from the class page itself without
 repainting it, from a learner's page or from a fresh load; the "N to review" badge goes to the same place. Narrower,
@@ -54,7 +54,7 @@ def test_the_sidebar_follows_the_route_and_its_links_land_on_the_section(world, 
     assert page.get_by_test_id("nav-class").is_hidden()
 
     # the class's links appear once a class is open; its name is text, so the page's link is the only one by that name
-    page.get_by_role("link", name="Sidebar class").click()
+    page.get_by_test_id("class-row").get_by_role("link", name="Sidebar class").click()
     page.get_by_test_id("uncertain-item").wait_for()
     assert page.get_by_test_id("nav-class-name").inner_text() == "Sidebar class"
     assert current(page, "nav-roster") == "page" and current(page, "nav-classes") is None
@@ -242,7 +242,7 @@ def test_the_skip_link_moves_focus_to_the_page_without_changing_the_route(world,
     for _ in range(3):
         page.keyboard.press("Tab")
         order.append(page.evaluate("document.activeElement.textContent.trim()"))
-    assert order[0].startswith("Teaching Agent") and order[1:] == ["Classes", "Sign out"]
+    assert order[0].startswith("Teaching Agent") and order[1:] == ["Overview", "Sign out"]
     assert page.problems == []
 
 
