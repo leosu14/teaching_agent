@@ -102,6 +102,7 @@ def test_the_overview_counts_once_and_links_to_each_class_section(world, open_pa
     a, b, c = busy_world(world)
     context_requests = []
     page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("tiles").wait_for()  # the first load is done: only the reload's requests are counted
     page.on("request", lambda r: context_requests.append((r.method, r.url)))
     page.reload()
     page.get_by_test_id("tiles").wait_for()
