@@ -182,9 +182,9 @@ def test_a_slow_overview_does_not_paint_over_the_next_page(world, open_page) -> 
     page = open_page(world.url, "/app/teacher.html#/class/none", world.teacher, viewport=DESKTOP)
     page.get_by_test_id("error").wait_for()
     page.route(f"**/classes/{a}/dashboard", lambda r: held.append(r))
-    page.goto(f"{world.url}/app/teacher.html#/")
-    page.get_by_test_id("busy").wait_for()
-    expect(page.locator("main")).to_contain_text("Loading")
+    with page.expect_request(f"**/classes/{a}/dashboard"):  # the Overview is past /classes, reading the classes
+        page.goto(f"{world.url}/app/teacher.html#/")
+    expect(page.get_by_test_id("busy")).to_be_visible()
     page.evaluate(f"location.hash = '#/class/{b}'")
     page.get_by_test_id("roster").wait_for()
     assert held, "the Overview's read of class A was not held"
