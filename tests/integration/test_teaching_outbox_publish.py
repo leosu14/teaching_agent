@@ -110,3 +110,19 @@ async def test_a_different_artifact_under_the_same_version_is_still_a_conflict(t
     assert not race.store.exists(race.loser_uri)  # the refused insert's own object is not left behind
     rows = [a for a in env.service._artifacts.list_for_task(race.competing.task_id) if a.name == race.competing.name]
     assert [a.artifact_id for a in rows] == [race.competing.artifact_id]  # nothing stored in its place
+
+
+async def test_a_conflict_whose_identity_cannot_be_checked_is_still_the_conflict(teaching_env, monkeypatch):
+    env = teaching_env
+    sid = await left_pending(env, monkeypatch)
+    before = [i.item_id for i in env.service.repository.pending_outbox(sid)]
+    race = Competitor(env, monkeypatch, {})  # identical, but the check of it fails
+
+    def unreachable(**fields):
+        raise OSError("object store unreachable")
+    monkeypatch.setattr(race.artifacts, "identical", unreachable)
+    with pytest.raises(WriteConflict):
+        await env.service.publish_pending(sid)
+    refused = next(i for i in env.service.repository.pending_outbox(sid)
+                   if i.kind == "artifact" and i.payload["name"] == race.competing.name)
+    assert [i.item_id for i in env.service.repository.pending_outbox(sid)] == before[before.index(refused.item_id):]

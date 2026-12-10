@@ -701,13 +701,19 @@ class TeachingSessionService:
                   "provider": "teaching-agent", "parent_ids": parents, "metadata": p["metadata"]}
         try:
             return self._artifacts.store(**fields, scope=scope)
-        except WriteConflict:
+        except WriteConflict as conflict:
             # Another publisher of this outbox item (a concurrent request, a replay or the sweeper) stored it first
             # (issue #84). The refused insert's transaction is rolled back, so this read sees the committed row. It
-            # counts as done only when that row is exactly this artifact; anything else is a genuine conflict.
-            existing = self._artifacts.identical(**fields)
+            # counts as done only when that row is exactly this artifact; anything else, or a check that cannot be
+            # made, is the conflict.
+            try:
+                existing = self._artifacts.identical(**fields)
+            except Exception:  # noqa: BLE001 - identity not established: the conflict stands
+                logger.warning("teaching session %s: checking the stored %s failed", session.session_id, p["name"],
+                               exc_info=True)
+                existing = None
             if existing is None:
-                raise
+                raise conflict
             return existing
 
     # --- completion ----------------------------------------------------------------------------------------------
