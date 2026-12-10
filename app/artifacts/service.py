@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import mimetypes
 from pathlib import Path
 from typing import BinaryIO, Protocol
@@ -16,8 +17,10 @@ from app.observability.scope import ExecutionScope
 from app.schemas.artifact import Artifact, ArtifactDraft, ArtifactType, StoredArtifacts, StoredObject
 from app.schemas.common import new_id
 from app.schemas.events import EventType
-from app.schemas.lease import LearnerDataGone, Lease, LeaseLost, learner_guard, write_fence
+from app.schemas.lease import LearnerDataGone, Lease, LeaseLost, WriteConflict, learner_guard, write_fence
 from app.utils.object_uri import is_object_uri, key_of
+
+logger = logging.getLogger(__name__)
 
 EXTENSIONS = {
     "application/json": ".json",
@@ -116,6 +119,37 @@ class ArtifactService:
             # that ran between the put and the row could not find it, and it would keep the content.
             self._store.delete(uri)
             raise
+        except WriteConflict:
+            # Another writer recorded this version first (issue #84). The object this call wrote is under a key that
+            # only this call created (the version's key when its put created it, else one named by this call's own
+            # artifact id), and the row that won points at its own object: this one is unreferenced, so it goes.
+            # The refused insert's transaction is already rolled back (`add` runs it in its own `begin()`).
+            try:
+                winner = self._repo.latest(task_id, name)
+                if winner is None or winner.uri != uri:
+                    self._store.delete(uri)
+            except Exception:  # noqa: BLE001 - the conflict is raised; a failed cleanup only leaves the object
+                logger.warning("artifact %s/%s: removing the refused version's object failed", task_id, name,
+                               exc_info=True)
+            raise
+
+    def identical(self, *, task_id: str, name: str, type: ArtifactType, media_type: str, content: bytes,
+                  provider: str, parent_ids: list[str], metadata: dict) -> Artifact | None:
+        """The latest stored version of `name` when it is proven to be exactly this artifact: the same content (sha256),
+        parents, type, media type, provider and metadata, and its object still stored. None otherwise (no version,
+        any field differs, or the object is gone). A read only: it stores nothing (issue #84)."""
+        latest = self._repo.latest(task_id, name)
+        if latest is None:
+            return None
+        if (latest.content_hash == hashlib.sha256(content).hexdigest()
+                and sorted(latest.parent_ids) == sorted(parent_ids)
+                and latest.type == type
+                and latest.media_type == media_type
+                and latest.provider == provider
+                and latest.metadata == metadata
+                and self._store.exists(latest.uri)):
+            return latest
+        return None
 
     def put_object(self, content: bytes, media_type: str, *, owner: str | None = None) -> StoredObject:
         """Store bytes content-addressed by their sha256. Identical content is written once and reused.

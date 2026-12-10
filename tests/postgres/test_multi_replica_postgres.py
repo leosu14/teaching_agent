@@ -11,7 +11,8 @@ engine and its own skewed clock) on one database. For each lease (task, task job
 Racing claims from eight skewed processes: exactly one wins. Spend: a reservation's UTC day and expiry come from the
 database's clock whatever the process clock says, and a sweeper whose clock runs ahead abandons nothing live. The
 teaching-turn lease across two API replicas: the same answer sent to both makes one teacher call per owed turn, and a
-different answer is refused at once. Migration 0005 up and down.
+different answer is refused at once. Two replicas publishing one session's outbox store each artifact once, with no
+WriteConflict (issue #84). Migration 0005 up and down.
 """
 
 from __future__ import annotations
@@ -384,6 +385,101 @@ def test_the_same_answer_on_two_replicas_makes_one_teacher_call_and_another_is_r
         assert [t.turn_id for t in a_result.teacher_turns] == [t.turn_id for t in b_result.teacher_turns]
         assert len(calls) == len(a_result.teacher_turns)  # one teacher call per owed turn, on either replica
         assert first.teaching_service.repository.turn_lease(sid) is None
+    finally:
+        first.close()
+        second.close()
+
+
+def test_two_replicas_publishing_one_outbox_store_each_artifact_once(tmp_path) -> None:
+    """Issue #84: two publishers of one session's outbox (here the sweeper's recovery on two replicas; a request and
+    its repeat take the same path) both read that a teaching-turn artifact has no version and both insert version 1.
+    PostgreSQL's unique version refuses the second insert; that publisher finds the stored version is exactly its
+    artifact, counts it as stored and finishes the outbox. Deterministic: replica 1 is held right before its insert
+    (after it computed the version) until replica 2 has published everything."""
+    from app.schemas.events import EventType
+    from app.schemas.learning_cycle import LearnerPrompt
+    from app.schemas.teaching import LearnerInput
+    from scripts.run_learning_cycle_demo import ScriptedLearner
+    from tests.auth import TestAuth, client_for
+    from tests.postgres.test_student_app_postgres import placed_learner, replica
+
+    first, second = replica(tmp_path / "data"), replica(tmp_path / "data")
+    try:
+        learner_id = placed_learner(first)
+        with client_for(first, learner_id, auth=TestAuth()) as a:
+            goal = a.post(f"/learners/{learner_id}/goals", json={
+                "title": "Reach B1 Spanish", "domain": "spanish", "target_level": "B1",
+                "idempotency_key": new_id("goal"), "metadata": {"framework_id": "cefr"}})
+            assert a.post(f"/goals/{goal.json()['goal_id']}/curriculum").status_code == 201
+            view = a.post(f"/learners/{learner_id}/learning-cycles", json={"idempotency_key": new_id("w")}).json()
+            learner = ScriptedLearner(prefix="pub")
+            for _ in range(20):  # to the session's first question
+                if view["prompt"]["kind"] == "SESSION_QUESTION":
+                    break
+                response = learner.respond(LearnerPrompt.model_validate(view["prompt"]))
+                view = a.post(f"/learning-cycles/{view['cycle_id']}/responses",
+                              json=response.model_dump(mode="json", exclude_none=True)).json()
+            assert view["prompt"]["kind"] == "SESSION_QUESTION"
+        sid = next(s["child_id"] for s in view["steps"] if s["kind"] == "TEACHING_SESSION")
+        service_1, service_2 = first.teaching_service, second.teaching_service
+        question = service_1.repository.get(sid).state.pending_question
+        data = LearnerInput(answer=learner.answer(question.prompt), client_turn_id=new_id("pub"))
+
+        async def crashed(session) -> None:  # the answer and reply are stored; the process dies before publishing
+            return None
+        service_1._publish = crashed
+        asyncio.run(service_1.submit(sid, data))
+        del service_1._publish
+        pending = service_1.repository.pending_outbox(sid)
+        turn_names = [i.payload["name"] for i in pending
+                      if i.kind == "artifact" and i.payload["name"].startswith("teaching_turn.")]
+        assert turn_names
+
+        at_insert, go = threading.Event(), threading.Event()
+        held: list = []
+        repo_1 = service_1._artifacts._repo
+        real_add = repo_1.add
+
+        def add(artifact, *args, **kwargs):
+            if not held and artifact.name.startswith("teaching_turn."):
+                held.append(artifact)  # replica 1 read the versions and computed this one: hold its INSERT
+                at_insert.set()
+                assert go.wait(60)
+            return real_add(artifact, *args, **kwargs)
+        repo_1.add = add
+        created: list[tuple[str, str]] = []
+        for c, label in ((first, "1"), (second, "2")):
+            c.events.subscribe(lambda e, _l=label: created.append((_l, e.data.get("name")))
+                               if e.type == EventType.ARTIFACT_CREATED else None)
+
+        results: dict = {}
+
+        def publish() -> None:
+            try:
+                results["1"] = asyncio.run(service_1.publish_pending(sid))
+            except BaseException as exc:  # noqa: BLE001 - checked below
+                results["1"] = exc
+
+        one = threading.Thread(target=publish)
+        one.start()
+        assert at_insert.wait(60)  # replica 1 is publishing, held right before its first teaching-turn insert
+        assert asyncio.run(service_2.publish_pending(sid)) is True  # replica 2 publishes the whole outbox
+        assert service_2.repository.pending_outbox(sid) == []
+        go.set()  # replica 1's insert now meets replica 2's committed version 1 (uq_artifact_version)
+        one.join(60)
+        assert not one.is_alive()
+        assert results["1"] is True, results["1"]  # no WriteConflict: the stored version is exactly its artifact
+
+        assert service_1.repository.pending_outbox(sid) == []
+        task_id = held[0].task_id
+        stored = [a for a in service_1._artifacts.list_for_task(task_id) if a.name in turn_names]
+        assert sorted(a.name for a in stored) == sorted(turn_names)  # each teaching turn once
+        assert {a.version for a in stored} == {1}
+        winner = next(a for a in stored if a.name == held[0].name)
+        assert winner.artifact_id != held[0].artifact_id and winner.uri != held[0].uri
+        store = service_1._artifacts._store
+        assert store.exists(winner.uri) and not store.exists(held[0].uri)  # only replica 1's own object went
+        assert sorted(n for _, n in created if n in turn_names) == sorted(turn_names)  # one ARTIFACT_CREATED each
     finally:
         first.close()
         second.close()

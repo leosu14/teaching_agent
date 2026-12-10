@@ -5,6 +5,7 @@ import pytest
 from app.artifacts.service import ArtifactGraphError, ArtifactService
 from app.schemas.artifact import ArtifactDraft, ArtifactType
 from app.schemas.events import Event
+from app.schemas.lease import WriteConflict
 from app.schemas.learner import LearnerProfile
 from app.schemas.task import Task, TaskStatus
 from app.storage.db import create_db, dispose
@@ -61,6 +62,54 @@ def test_versioning_and_deduplication(artifacts) -> None:
     assert same.artifact_id == v1.artifact_id
     assert (v1.version, v2.version) == (1, 2)
     assert len(artifacts.list_for_task("t1")) == 2
+
+
+LESSON = {"task_id": "t1", "name": "lesson", "type": ArtifactType.LESSON, "media_type": "text/plain",
+          "content": b"body", "provider": "p", "parent_ids": [], "metadata": {"k": 1}}
+
+
+def test_identical_only_when_every_field_matches_and_the_object_is_stored(artifacts) -> None:
+    """Issue #84: an existing version counts as this artifact only when it is exactly this artifact."""
+    sc, _ = scope("t1")
+    assert artifacts.identical(**LESSON) is None  # no version at all
+    parent = artifacts.store(**{**LESSON, "name": "parent"}, scope=sc)
+    stored = artifacts.store(**{**LESSON, "parent_ids": [parent.artifact_id]}, scope=sc)
+    same = {**LESSON, "parent_ids": [parent.artifact_id]}
+    assert artifacts.identical(**same) == stored
+    for field, other in [("content", b"other"), ("parent_ids", []), ("type", ArtifactType.REPORT),
+                         ("media_type", "application/json"), ("provider", "q"), ("metadata", {"k": 2})]:
+        assert artifacts.identical(**{**same, field: other}) is None, field
+    artifacts._store.delete(stored.uri)
+    assert artifacts.identical(**same) is None  # its object is gone
+
+
+def test_a_store_that_loses_the_version_to_another_writer_deletes_only_its_own_object(artifacts, monkeypatch) -> None:
+    """Issue #84: the refused insert is a WriteConflict, and the object it wrote (which no row points at) goes; the
+    winner's object stays."""
+    sc, _ = scope("t1")
+    winner = artifacts.store(**LESSON, scope=sc)
+    # A writer that read the versions before the winner's row committed: it computes v1 again.
+    monkeypatch.setattr(artifacts, "_reusable", lambda *a, **k: None)
+    real_latest = artifacts._repo.latest
+    calls = []
+
+    def stale_latest(task_id, name):
+        calls.append(name)
+        return None if len(calls) == 1 else real_latest(task_id, name)
+    monkeypatch.setattr(artifacts._repo, "latest", stale_latest)
+    written = []
+    real_add = artifacts._repo.add
+
+    def add(artifact, *args, **kwargs):
+        written.append(artifact.uri)
+        return real_add(artifact, *args, **kwargs)
+    monkeypatch.setattr(artifacts._repo, "add", add)
+    with pytest.raises(WriteConflict):
+        artifacts.store(**LESSON, scope=sc)
+    assert written and written[0] != winner.uri
+    assert not artifacts._store.exists(written[0])  # the loser's own object
+    assert artifacts._store.exists(winner.uri) and artifacts.read(winner.artifact_id) == b"body"
+    assert [a.artifact_id for a in artifacts.list_for_task("t1")] == [winner.artifact_id]
 
 
 def test_graph_errors(artifacts) -> None:
