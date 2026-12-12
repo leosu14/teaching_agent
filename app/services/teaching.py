@@ -34,7 +34,7 @@ from app.pedagogy.knowledge import KnowledgeBase
 from app.runtime.interaction.teacher import TeacherTurnFailed, TeachingRuntime
 from app.schemas.artifact import Artifact, ArtifactType
 from app.schemas.common import new_id, utcnow
-from app.schemas.lease import learner_writes
+from app.schemas.lease import WriteConflict, learner_writes
 from app.schemas.events import EventType
 from app.schemas.assessment import AssessmentItem, AssessRequest, AttemptConflict
 from app.schemas.learner import LearningEvidence, graded_correctness, stable_id
@@ -696,10 +696,25 @@ class TeachingSessionService:
             if parent is None:
                 raise RuntimeError(f"artifact {name} must be stored before its children")
             parents.append(parent.artifact_id)
-        return self._artifacts.store(task_id=session.task_id, name=p["name"], type=ArtifactType(p["type"]),
-                                     media_type="application/json", content=p["content"].encode("utf-8"),
-                                     provider="teaching-agent", parent_ids=parents, metadata=p["metadata"],
-                                     scope=scope)
+        fields = {"task_id": session.task_id, "name": p["name"], "type": ArtifactType(p["type"]),
+                  "media_type": "application/json", "content": p["content"].encode("utf-8"),
+                  "provider": "teaching-agent", "parent_ids": parents, "metadata": p["metadata"]}
+        try:
+            return self._artifacts.store(**fields, scope=scope)
+        except WriteConflict as conflict:
+            # Another publisher of this outbox item (a concurrent request, a replay or the sweeper) stored it first
+            # (issue #84). The refused insert's transaction is rolled back, so this read sees the committed row. It
+            # counts as done only when that row is exactly this artifact; anything else, or a check that cannot be
+            # made, is the conflict.
+            try:
+                existing = self._artifacts.identical(**fields)
+            except Exception:  # noqa: BLE001 - identity not established: the conflict stands
+                logger.warning("teaching session %s: checking the stored %s failed", session.session_id, p["name"],
+                               exc_info=True)
+                existing = None
+            if existing is None:
+                raise conflict
+            return existing
 
     # --- completion ----------------------------------------------------------------------------------------------
 
