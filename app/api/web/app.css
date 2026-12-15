@@ -37,6 +37,7 @@
   --teal-soft: #e6faf6;
   --brand-gradient: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #0d9488 100%);
   --hero-gradient: linear-gradient(150deg, #eef0ff 0%, #f3eeff 38%, #ffffff 72%);
+  --edge-gradient: linear-gradient(180deg, #4f46e5 0%, #7c3aed 55%, #0d9488 100%); /* the hero card's left edge */
 
   /* Neutrals: a cool slate scale for surfaces, lines and text. */
   --bg: #f6f7fb;               /* the page behind the cards */
@@ -58,7 +59,7 @@
   --danger-soft: #fdecec;
   --on-danger: #ffffff;        /* 6.5:1 on --danger */
 
-  --focus: #6366f1;            /* the focus ring: 4.5:1 on --surface, 4.2:1 on --bg */
+  --focus: #6366f1;            /* the focus ring (needs 3:1): 4.47:1 on --surface, 4.17:1 on --bg */
 
   /* Type: system fonts only (no web fonts under the CSP). Scale 12 / 14 / 16 / 18 / 20 / 24 / 30 / 36. */
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -141,6 +142,7 @@
     --teal-soft: #0f2e2c;
     --brand-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #2dd4bf 100%);
     --hero-gradient: linear-gradient(150deg, #23264a 0%, #241d45 38%, #151b2b 72%);
+    --edge-gradient: linear-gradient(180deg, #6366f1 0%, #8b5cf6 55%, #2dd4bf 100%);
 
     --bg: #0b0f1a;
     --bg-subtle: #111727;
@@ -319,16 +321,16 @@ main[tabindex="-1"]:focus { outline: none; } /* focused by the skip link or a me
   color: var(--muted); overflow-wrap: anywhere;
 }
 .sidebar a:hover { color: var(--text-strong); }
-/* The current page: a tint and an indicator bar on the left. Its parent (a learner's class roster) gets the bar's
-   colour on its text only (aria-current="true"). */
-.sidebar a.active, .sidebar a[aria-current="page"] { background: var(--primary-soft); color: var(--primary-hover); font-weight: 600; }
-.sidebar a.active::before, .sidebar a[aria-current="page"]::before {
+/* The current place: a tint and an indicator bar on the left. teacher.js (navLink) gives class="active" to the
+   current page (aria-current="page") and to its parent (a learner's or an assignment's class section,
+   aria-current="true"), so both are marked alike, as since #82. */
+.sidebar a.active { background: var(--primary-soft); color: var(--primary-hover); font-weight: 600; }
+.sidebar a.active::before {
   content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
   border-radius: 0 var(--radius-pill) var(--radius-pill) 0; background: var(--primary);
 }
-.sidebar a[aria-current="true"] { color: var(--primary-hover); font-weight: 600; }
 @media (prefers-color-scheme: dark) {
-  .sidebar a.active, .sidebar a[aria-current="page"], .sidebar a[aria-current="true"] { color: var(--primary); }
+  .sidebar a.active { color: var(--primary); }
 }
 /* The class's name over its links: a small label, not uppercased (it is the teacher's own text). */
 .side-title {
@@ -409,7 +411,7 @@ main[tabindex="-1"]:focus { outline: none; } /* focused by the skip link or a me
 }
 .card.highlight::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: 4px;
-  background: linear-gradient(180deg, #4f46e5 0%, #7c3aed 55%, #0d9488 100%);
+  background: var(--edge-gradient);
 }
 .card.danger { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger-soft); }
 /* A card that holds a link to its page lifts a little on hover. */
@@ -536,7 +538,7 @@ input[aria-invalid="true"]:focus-visible, select[aria-invalid="true"]:focus-visi
   border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger);
 }
 /* A line of help under a field. */
-.hint { display: block; margin: 6px 0 0; font-size: 0.8125rem; line-height: 1.4; color: var(--muted); font-weight: 400; }
+.hint { display: block; margin: 6px 0 0; font-size: var(--text-sm); line-height: 1.43; color: var(--muted); font-weight: 400; }
 textarea { min-height: 88px; resize: vertical; line-height: 1.5; }
 select { cursor: pointer; }
 .row select, .choice select { width: auto; min-width: 72px; }
@@ -842,8 +844,8 @@ caption.visually-hidden { caption-side: top; }
 }
 @media (forced-colors: active) {
   .card.highlight::before, .brand::before { background: CanvasText; }
-  .sidebar a.active, .sidebar a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
-  .sidebar a.active::before, .sidebar a[aria-current="page"]::before { background: Highlight; }
+  .sidebar a.active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .sidebar a.active::before { background: Highlight; }
   .badge, .notice, .error, .steps li, .empty-state { border: 1px solid CanvasText; }
   .meter > span { background: Highlight; }
   .skeleton { background: GrayText; }

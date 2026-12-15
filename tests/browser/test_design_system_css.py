@@ -177,7 +177,8 @@ TEACHER_SHELL = (
     '<nav id="nav" class="sidebar" aria-label="Dashboard"><ul class="side-list">'
     '<li><a href="#/" data-nav="classes">Overview</a></li></ul>'
     '<div class="side-group"><p class="side-title">A class with a rather long name for the sidebar</p>'
-    '<ul class="side-list"><li><a href="#/c" aria-current="page">Roster</a></li><li><a href="#/c/a">Assignments</a></li>'
+    '<ul class="side-list"><li><a href="#/c" class="active" aria-current="true">Roster</a></li>'
+    '<li><a href="#/c/a" class="active" aria-current="page">Assignments</a></li>'
     '<li><a href="#/c/r">Answers to review</a></li></ul></div>'
     '<div class="side-foot"><button type="button" class="link">Sign out</button></div></nav>'
     '<main id="main" class="wide" tabindex="-1"><h1>Overview</h1>'
@@ -199,10 +200,13 @@ def test_the_teacher_sidebar_is_persistent_from_1024px(chromium, width, expected
         assert page.locator(".menu-toggle").is_hidden()
         main = page.locator("main").bounding_box()
         assert main["x"] >= expected and main["width"] <= 1200
-        current = page.evaluate("""() => { const a = document.querySelector('.sidebar a[aria-current=page]');
-            return {bg: getComputedStyle(a).backgroundColor, bar: getComputedStyle(a, '::before').width,
-                    height: a.getBoundingClientRect().height}; }""")
-        assert current["bar"] == "3px" and current["bg"] != "rgba(0, 0, 0, 0)" and current["height"] >= 44
+        # navLink marks the current page and its parent with class="active": both get the tint and the bar;
+        # a link that is not current gets neither
+        links = page.evaluate("""() => [...document.querySelectorAll('.side-group a')].map((a) => ({
+            bg: getComputedStyle(a).backgroundColor, bar: getComputedStyle(a, '::before').width,
+            height: a.getBoundingClientRect().height}))""")
+        assert [(x["bar"], x["bg"] != "rgba(0, 0, 0, 0)") for x in links] == [("3px", True), ("3px", True), ("auto", False)]
+        assert all(x["height"] >= 44 for x in links)
     finally:
         page.close()
 
@@ -237,7 +241,7 @@ def test_neither_shell_scrolls_sideways(chromium, width, shell, body_class) -> N
     page = page_with(chromium, shell, body_class, viewport={"width": width, "height": 900})
     try:
         assert page.evaluate("document.documentElement.scrollWidth") <= width
-        assert page.locator(".top").bounding_box()["height"] >= (56 if width < 600 else 64)
+        assert page.evaluate("getComputedStyle(document.querySelector('.top')).minHeight") == ("56px" if width < 600 else "64px")
     finally:
         page.close()
 
