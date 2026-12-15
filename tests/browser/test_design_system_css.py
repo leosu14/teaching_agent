@@ -169,7 +169,9 @@ def test_token_pairs_meet_wcag_contrast(chromium, scheme) -> None:
         page.close()
 
 
-# teacher.html's shell, as teacher.js fills it inside a class (renderNav).
+# teacher.html's shell, as teacher.js fills it inside a class (renderNav, navLink). Deliberately not one real state:
+# Roster is marked as a parent (aria-current="true") and Assignments as the page at once, so one fixture covers both
+# kinds of marked link (teacher.js gives each class="active"); the real sidebar marks only one of them at a time.
 TEACHER_SHELL = (
     '<a class="skip-link" href="#main">Skip to content</a>'
     '<header class="top"><a class="brand" href="#/">Teaching Agent <span class="muted small">for teachers</span></a>'
@@ -326,5 +328,21 @@ def test_a_disabled_button_does_not_react_to_hover(chromium, scheme, button) -> 
         assert float(page.evaluate(f"getComputedStyle(document.querySelector('{button}')).opacity")) < 1
         page.hover(button, force=True)
         assert colours(page, button) == before
+    finally:
+        page.close()
+
+
+# app.js renderCycle: "Stop this session" is a `button.link` inside `p.small`; buttons take their text size from where
+# they sit, so it stays as small as the text around it (#89 review, F1), while a button in body text is 16 px.
+SIZES = ('<main><p class="small"><button type="button" class="link" id="stop">Stop this session</button></p>'
+         '<p><button type="button" id="plain">Start</button></p></main>')
+
+
+def test_a_button_takes_the_text_size_of_where_it_sits(chromium) -> None:
+    page = page_with(chromium, SIZES)
+    try:
+        size = "(s) => getComputedStyle(document.querySelector(s)).fontSize"
+        assert page.evaluate(size, "#stop") == "14px"
+        assert page.evaluate(size, "#plain") == "16px"
     finally:
         page.close()
