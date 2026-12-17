@@ -106,7 +106,7 @@ def test_a_teacher_creates_a_class_and_reviews_their_learners(world, open_page) 
     assert len(code) == 16
     teacher.get_by_text("No learners yet").wait_for()
 
-    student = open_page(world.url, "/app/#/progress", world.student)
+    student = open_page(world.url, "/app/#/learning", world.student)
     student.get_by_test_id("join-code").fill("not-the-code")
     student.get_by_test_id("join-class").click()
     student.get_by_text("That code was not recognised").wait_for()
@@ -210,7 +210,7 @@ def test_a_teacher_approves_a_lesson_and_decides_an_uncertain_answer(world, open
     teacher.get_by_test_id("class-name").fill("Spanish B1")
     teacher.get_by_test_id("create-class").click()
     code = teacher.get_by_test_id("join-code").inner_text().strip()
-    student = open_page(world.url, "/app/#/progress", world.student)
+    student = open_page(world.url, "/app/#/learning", world.student)
     student.get_by_test_id("join-code").fill(code)
     student.get_by_test_id("join-class").click()
     student.get_by_test_id("enrollment").wait_for()

@@ -9,11 +9,12 @@
      3. App shell (top bar, nav, teacher sidebar, main, footer)
      4. Components (card, tile, row, badge, buttons, forms, notices, empty state, skeleton, meter, steps, tables,
         chat, lesson, review)
-     5. Responsive and user preferences (tablet, phone, reduced motion, forced colours)
+     5. Student app v2 (redesign PR 3): shell with a phone tab bar, Today, My Learning, Progress, History, lessons
+     6. Responsive and user preferences (tablet, phone, reduced motion, forced colours)
 
    Breakpoints (custom properties cannot be used in media queries, so these values are written in each rule):
      phone    0-599 px     one column, 16 px gutters, the student header scrolls away, full-width form submits
-     tablet   600-1023 px  24 px gutters, the teacher sidebar sits behind the Menu button
+     tablet   600-1023 px  24 px gutters, the teacher sidebar sits behind the Menu button; below 768 px the student tab bar is at the bottom
      desktop  1024-1439 px the teacher sidebar is persistent at 264 px
      wide     1440 px up   the teacher sidebar is 280 px; content stays capped at --w-wide
 
@@ -975,7 +976,318 @@ body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher b
   .dialog-actions > button { flex: 1 1 auto; }
 }
 
-/* 5. Responsive and user preferences -------------------------------------------------------------------------- */
+/* 5. Student app v2 (redesign PR 3, app.js). Everything below is used by the student pages only (body.student), apart
+   from the generic helpers it reuses above. Layout: a wider page column for the dashboards (main.app), the top bar's
+   links on tablet and desktop, a bottom tab bar on a phone. Lessons keep their 68-character reading line. */
+:root { --w-app: 1080px; --tabbar-h: 72px; } /* the tab bar is 65 px tall: the page keeps a little more free under it */
+/* viewport-fit=cover (index.html): keep the page out of a notch or rounded corner in landscape. */
+body.student { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+body:has(> main.app) .top { --col: var(--w-app); }
+main.app { max-width: var(--w-app); }
+main.app ~ .foot { max-width: var(--w-app); }
+
+/* The shell: brand, the four places, Sign out. */
+.tabbar { flex: 1 1 auto; justify-content: center; }
+.tabbar a { gap: var(--space-2); }
+.tabbar a .icon { width: 18px; height: 18px; color: var(--muted); }
+.tabbar a:hover .icon, .tabbar a.active .icon { color: currentColor; }
+.top-action {
+  min-height: var(--tap); padding: 0 var(--space-3); border-radius: var(--radius-sm);
+  font-size: var(--text-sm); font-weight: 550;
+}
+.top-action:hover { background: var(--bg-subtle); text-decoration: none; }
+.back-link { display: inline-flex; align-items: center; min-height: var(--tap); font-size: var(--text-sm); font-weight: 600; text-decoration: none; }
+a.back-link:hover { text-decoration: underline; }
+.back-row { margin: calc(-1 * var(--space-3)) 0 var(--space-2); }
+
+/* A lesson and a learning session: a reading column, centred. */
+.reader { max-width: 880px; margin: 0 auto; }
+/* Sign-in, welcome and the goal form: a narrow, centred column. */
+.auth { max-width: 600px; margin: 0 auto; }
+
+/* Shared pieces. */
+body.student .button .icon, body.student button .icon { width: 18px; height: 18px; margin-right: var(--space-2); }
+body.student .badge .icon { width: 14px; height: 14px; }
+.chip {
+  display: inline-flex; align-items: center; gap: var(--space-1); min-height: 28px; padding: 2px var(--space-3);
+  border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--line);
+  font-size: var(--text-xs); font-weight: 600; color: var(--muted);
+}
+.chip .icon { width: 14px; height: 14px; }
+.chips { list-style: none; margin: var(--space-3) 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.chips .chip { background: var(--bg-subtle); color: var(--text); font-weight: 550; }
+.chips .chip.more { color: var(--muted); }
+.group-label {
+  display: block; margin: 0 0 var(--space-2);
+  font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted);
+}
+.lead { font-size: var(--text-lg); line-height: 1.55; color: var(--text-strong); }
+body.student section > .section-head:first-child { margin-top: var(--space-8); min-height: var(--tap); }
+body.student .section-head > a { font-size: var(--text-sm); font-weight: 600; display: inline-flex; align-items: center; min-height: var(--tap); }
+.card-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); margin: 0 0 var(--space-4); }
+.card-grid > .card { margin: 0; min-width: 0; }
+.badges { gap: var(--space-1); flex-wrap: wrap; justify-content: flex-end; }
+.item-list, .task-list, .goal-list, .class-list, .pick-list, .skill-list, .change-list, .check-list, .example-list {
+  list-style: none; margin: 0; padding: 0;
+}
+.item-list > li, .goal-list > li, .class-list > li {
+  padding: var(--space-4) 0; border-bottom: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere;
+}
+.item-list > li:first-child, .goal-list > li:first-child, .class-list > li:first-child { padding-top: 0; }
+.item-list > li:last-child, .goal-list > li:last-child, .class-list > li:last-child { padding-bottom: 0; border-bottom: none; }
+.item-list p { margin: var(--space-1) 0 0; }
+.item-list .meter, .goal-list .meter { margin: var(--space-2) 0 var(--space-1); }
+.class-list { margin-bottom: var(--space-5); }
+.class-list > li { font-weight: 600; color: var(--text-strong); }
+.pick-list li + li { margin-top: var(--space-2); }
+.pick-list button { width: 100%; justify-content: flex-start; }
+.inline-field { display: flex; gap: var(--space-2); align-items: stretch; max-width: 560px; }
+.inline-field > input { flex: 1 1 auto; min-width: 0; }
+.inline-field > button { flex: none; }
+.hint.attention { color: var(--warning); font-weight: 600; }
+.state-icon {
+  display: inline-grid; place-items: center; width: 44px; height: 44px; margin: 0 0 var(--space-3);
+  border-radius: var(--radius); background: var(--primary-soft); color: var(--primary);
+}
+.state-card h2 { margin-top: 0; }
+
+/* Today. */
+.hero details > summary { min-height: var(--tap); }
+.hero h2 { font-size: var(--text-2xl); line-height: 1.33; margin: var(--space-3) 0 var(--space-2); }
+.hero > .row:first-child { gap: var(--space-2) var(--space-3); }
+.hero .steps.compact { margin: var(--space-3) 0 var(--space-4); }
+.hero > .row:last-of-type { margin-top: var(--space-4); }
+/* A session waiting for the learner: a solid badge on the hero card; more of them in a card right under it. */
+.badge.pending-badge { background: var(--primary); color: var(--on-primary); }
+.card.pending { border-color: var(--primary-line); border-left: 4px solid var(--primary); box-shadow: var(--shadow-md); }
+.card.pending h2 { margin: 0; font-size: var(--text-lg); }
+.card.pending .task-list { margin-top: var(--space-3); }
+.card.pending .task { align-items: center; }
+.card.pending .task > .button { flex: none; }
+.tiles.stats { margin: 0 0 var(--space-2); grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tile.stat .tile-icon { width: 32px; height: 32px; }
+.tile.stat .tile-value { font-size: var(--text-2xl); }
+.dash-grid { display: grid; gap: 0 var(--space-6); grid-template-columns: minmax(0, 1fr); }
+.task { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+.task:first-child { padding-top: 0; }
+.task:last-child { padding-bottom: 0; border-bottom: none; }
+.task-icon, .timeline-icon {
+  display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px;
+  border-radius: var(--radius); background: var(--primary-soft); color: var(--primary);
+}
+.task-body, .timeline-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.task-body > a { font-weight: 600; align-self: flex-start; display: inline-flex; align-items: center; min-height: var(--tap); }
+.dash-grid .empty-state { margin: 0; padding: var(--space-6) var(--space-4); }
+.goal-list > li > .row strong { min-width: 0; overflow-wrap: anywhere; }
+
+/* My Learning. */
+.goal-card { display: flex; flex-direction: column; }
+.goal-card.quiet { background: var(--bg-subtle); box-shadow: none; }
+.goal-head { align-items: flex-start; flex-wrap: nowrap; }
+.goal-head h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.goal-card > p { margin: var(--space-2) 0; }
+.goal-card .assigned { color: var(--violet-text); font-weight: 600; }
+.goal-card > .meter { margin-top: auto; }
+.goal-card > .row, .goal-card > div > .row { margin: var(--space-2) 0; }
+.skill-goal + .skill-goal { margin-top: var(--space-6); padding-top: var(--space-6); border-top: 1px solid var(--line); }
+.skill-goal > h3 { margin-top: 0; }
+.skill-group + .skill-group { margin-top: var(--space-5); }
+.skill-list { display: grid; gap: var(--space-2); }
+.skill-list > li {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 180px); gap: var(--space-2) var(--space-5); align-items: center;
+  padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+}
+.skill-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.skill-text strong { color: var(--text-strong); }
+.skill-meter { display: flex; align-items: center; gap: var(--space-2); }
+.skill-meter .meter { flex: 1 1 auto; margin: 0; }
+.skill-meter .small { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.course-card h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* A learning session: the header, an exercise sheet, the practice conversation, the outcome. */
+.session-head { margin: 0 0 var(--space-6); }
+.session-head .back-link { margin: calc(-1 * var(--space-3)) 0 var(--space-1); }
+.session-head h1 { margin: 0 0 var(--space-4); }
+.session-head .steps { margin-bottom: 0; }
+.steps li[aria-current="step"]::after { content: none; }
+.session-foot { margin-top: var(--space-6); font-size: var(--text-sm); }
+.session-foot button.link { min-height: var(--tap); }
+.exercise-head { align-items: flex-start; flex-wrap: nowrap; }
+.exercise-head h2 { margin: 0; }
+.exercise > .meter { margin: var(--space-4) 0; }
+.sheet-count {
+  flex: none; padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill);
+  background: var(--bg-subtle); font-size: var(--text-sm); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums;
+}
+.exercise .question { padding: var(--space-4) var(--space-5); margin: 0 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
+.exercise .question:last-of-type { border-bottom: 1px solid var(--line); }
+.exercise .question:has(input:focus-visible) { border-color: var(--primary-line); }
+.q-num { color: var(--primary); font-variant-numeric: tabular-nums; }
+.sheet-submit { margin-top: var(--space-4); }
+.exercise-aside { margin-top: var(--space-4); }
+.practice-card .chat {
+  margin: var(--space-5) 0; padding: var(--space-4); max-height: min(60vh, 560px); overflow-y: auto;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.composer { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.composer > label:first-child, .composer > .choice-row + label { margin-top: 0; }
+.choice-row { margin: 0 0 var(--space-4); }
+.composer-actions { margin-top: var(--space-3); }
+.composer-actions .spacer { flex: 1 1 auto; }
+.composer-actions button.link { min-height: var(--tap); padding: 0 var(--space-2); }
+.change-list { display: grid; gap: var(--space-3); margin: 0 0 var(--space-4); }
+.change-name { font-weight: 600; color: var(--text-strong); min-width: 0; overflow-wrap: anywhere; }
+.change-delta { font-variant-numeric: tabular-nums; font-weight: 650; color: var(--muted); }
+.change-delta.up { color: var(--success); }
+.change .meter { margin: var(--space-1) 0 0; }
+.outcome h2 { margin: var(--space-3) 0 var(--space-4); }
+
+/* A lesson: the header, objectives as a checklist, contents, example cards, the analogy callout and the summary. */
+.lesson-card { padding: var(--space-8) var(--space-10); }
+.lesson-head h1 { margin: var(--space-3) 0 var(--space-4); }
+.lesson-head .row { gap: var(--space-2) var(--space-3); }
+.lesson .lesson-goals { background: var(--primary-soft); border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); margin: 0 0 var(--space-5); }
+.lesson .lesson-goals h2 { border-top: none; padding-top: 0; margin: 0 0 var(--space-2); font-size: var(--text-md); color: var(--primary-hover); }
+@media (prefers-color-scheme: dark) { .lesson .lesson-goals h2 { color: var(--primary); } }
+.check-list li { display: flex; gap: var(--space-2); align-items: flex-start; margin: var(--space-1) 0; font-size: var(--text-md); }
+.check-list .icon { width: 20px; height: 20px; margin-top: 0.2em; color: var(--teal-text); }
+.lesson-intro { font-size: var(--text-lg); color: var(--text-strong); }
+.lesson-toc { display: block; margin: var(--space-5) 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
+.lesson-toc ol { margin: 0; padding-left: var(--space-5); font-size: var(--text-md); }
+.lesson-toc li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lesson-toc button.link { min-height: var(--tap); text-align: left; font-weight: 550; color: var(--primary); }
+.lesson section { scroll-margin-top: calc(var(--header-h) + var(--space-4)); }
+.lesson section:focus { outline: none; }
+.lesson .examples h3 { margin-top: var(--space-4); }
+.example-list { display: grid; gap: var(--space-2); margin: 0 0 var(--space-4); }
+.example-list li {
+  padding: var(--space-3) var(--space-4); background: var(--teal-soft); border-radius: var(--radius);
+  border-left: 3px solid var(--teal); color: var(--text); font-weight: 500;
+}
+.lesson aside.analogy { margin: var(--space-4) 0; }
+.lesson aside.analogy strong { display: block; font-size: var(--text-xs); letter-spacing: 0.05em; text-transform: uppercase; color: var(--violet-text); }
+.lesson aside.analogy p { margin: var(--space-1) 0 0; }
+.lesson figure { margin: var(--space-4) 0; }
+.lesson figure img { margin: 0 0 var(--space-2); }
+.lesson .lesson-summary { margin-top: var(--space-6); padding: var(--space-4) var(--space-5); background: var(--bg-subtle); border-radius: var(--radius-lg); }
+.lesson .lesson-summary h2 { border-top: none; padding-top: 0; margin-top: 0; }
+.lesson .lesson-summary p { margin: 0; }
+
+/* Progress. */
+.summary { display: grid; gap: var(--space-6); grid-template-columns: minmax(0, 1fr); }
+.summary-value { display: block; font-size: var(--text-display); line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.summary .meter { height: 10px; }
+.levels { display: grid; gap: var(--space-4); align-content: start; }
+.level-pair { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.level-pair .badge { font-size: var(--text-sm); min-height: 28px; padding: 2px var(--space-3); }
+.concept-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.concept-grid > .card { margin: 0; }
+.concept-card h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-3); font-size: var(--text-md); }
+.concept-card h3 .icon { color: var(--primary); }
+.concept-card h3 .count { margin-left: auto; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.path { list-style: none; margin: var(--space-5) 0 0; padding: 0; }
+.path-step { position: relative; display: flex; gap: var(--space-4); padding: 0 0 var(--space-4); }
+.path-step:last-child { padding-bottom: 0; }
+.path-step:not(:last-child)::before {
+  content: ""; position: absolute; left: 9px; top: 24px; bottom: 0; width: 2px; background: var(--line);
+}
+.path-dot { flex: none; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--line-strong); background: var(--surface); position: relative; }
+.path-step.mastered .path-dot { border-color: var(--teal); background: var(--teal); }
+.path-step.mastered:not(:last-child)::before { background: var(--teal); }
+.path-step.in_progress .path-dot { border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+.path-step.in_progress .path-dot::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--primary); }
+.path-step.blocked .path-dot { border-style: dashed; }
+.path-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.path-body strong { min-width: 0; }
+.path-body .meter { margin: var(--space-2) 0 0; }
+
+/* History: a timeline grouped by day. */
+body.student .segmented[role="group"] { margin: 0 0 var(--space-5); flex-wrap: wrap; }
+body.student .segmented > button { min-height: var(--tap); }
+.timeline, .timeline-items { list-style: none; margin: 0; padding: 0; }
+.timeline-day + .timeline-day { margin-top: var(--space-6); }
+h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weight: 650; letter-spacing: 0.02em; color: var(--muted); }
+.timeline-items {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
+}
+.timeline-item { display: flex; gap: var(--space-4); align-items: flex-start; padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--line); }
+.timeline-item:last-child { border-bottom: none; }
+.timeline-body > .row > a:not(.button), .timeline-body > .row > strong { font-weight: 600; min-width: 0; flex: 1 1 12em; }
+.timeline-body > .row > a:not(.button) { display: inline-flex; align-items: center; min-height: var(--tap); }
+.timeline-item[data-kind="lesson"] .timeline-icon { background: var(--teal-soft); color: var(--teal-text); }
+.timeline-item[data-kind="check"] .timeline-icon { background: var(--violet-soft); color: var(--violet-text); }
+
+/* Desktop and tablet layouts. */
+@media (min-width: 768px) {
+  .summary:has(.levels) { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .summary .levels { padding-left: var(--space-6); border-left: 1px solid var(--line); }
+}
+@media (min-width: 1024px) {
+  .dash-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+}
+@media (max-width: 1023.98px) {
+  .tiles.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lesson-card { padding: var(--space-6); }
+}
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .tabbar a .icon { display: none; } /* the brand, the four places and Sign out on one line */
+}
+/* Below 768 px (a phone, a small tablet): the four places become a tab bar fixed at the bottom of the screen (icons
+   over labels); the top bar keeps the brand and Sign out. */
+@media (max-width: 767.98px) {
+  body.with-tabs { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); }
+  .tabbar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0;
+    padding: var(--space-1) calc(var(--space-1) + env(safe-area-inset-right, 0px))
+      calc(var(--space-1) + env(safe-area-inset-bottom, 0px)) calc(var(--space-1) + env(safe-area-inset-left, 0px));
+    background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 12px -6px rgba(16, 24, 40, 0.12);
+  }
+  .tabbar[hidden] { display: none !important; }
+  /* while the learner types (an on-screen keyboard is up), the bar steps aside so it cannot cover the field; not for
+     a radio button or a checkbox, which bring up no keyboard */
+  body.with-tabs:has(:is(input:not([type=radio], [type=checkbox], [type=button], [type=submit], [type=range]), textarea):focus) .tabbar {
+    display: none;
+  }
+  .tabbar a {
+    flex-direction: column; justify-content: center; gap: 2px; min-height: 56px; padding: var(--space-1) 2px;
+    font-size: var(--text-xs); font-weight: 600; text-align: center; line-height: 1.2; border-radius: var(--radius);
+  }
+  .tabbar a .icon { width: 22px; height: 22px; }
+  .tabbar a.active { background: var(--primary-soft); }
+  .top { flex-wrap: nowrap; }
+  .top-action { padding: 0 var(--space-2); }
+}
+@media (max-width: 599.98px) {
+  .tiles.stats .tile { padding: var(--space-3) var(--space-4); }
+  .tiles.stats .tile-icon { display: none; }
+  .hero h2 { font-size: var(--text-xl); }
+  .hero .row > .button, .hero .row > button { flex: 1 1 auto; }
+  .skill-list > li { grid-template-columns: minmax(0, 1fr); }
+  .lesson-card { padding: var(--space-5) var(--space-4); }
+  .lesson-toc, .lesson .lesson-goals, .lesson .lesson-summary { padding: var(--space-3) var(--space-4); }
+  .exercise .question { padding: var(--space-3) var(--space-4); }
+  .exercise-head { flex-wrap: wrap; }
+  .timeline-item { padding: var(--space-3) var(--space-4); gap: var(--space-3); }
+  .timeline-icon, .task-icon { width: 32px; height: 32px; }
+  .practice-card .chat { padding: var(--space-3); max-height: 55vh; }
+  .composer-actions > button:not(.link) { flex: 1 1 auto; }
+  .composer-actions .spacer { display: none; }
+  .sheet-submit > button { flex: 1 1 auto; }
+  .inline-field { flex-wrap: wrap; }
+  .inline-field > button { flex: 1 1 100%; }
+  .summary-value { font-size: var(--text-3xl); }
+  .dialog-actions > button { flex: 1 1 auto; }
+  body.student .segmented[role="group"] { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  body.student .segmented > button { padding: 0 var(--space-1); }
+}
+@media (forced-colors: active) {
+  .tabbar a.active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .chip, .sheet-count, .timeline-items, .skill-list > li, .exercise .question { border: 1px solid CanvasText; }
+  .path-dot { forced-color-adjust: none; }
+}
+
+/* 6. Responsive and user preferences -------------------------------------------------------------------------- */
 @media (max-width: 1023.98px) {
   :root { --gutter: var(--space-6); }
 }

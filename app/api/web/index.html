@@ -2,25 +2,44 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Teaching Agent</title>
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
 </head>
-<body>
+<body class="student">
+  <a class="skip-link" id="skip-link" href="#main" data-testid="skip-link">Skip to content</a>
   <header class="top">
     <a class="brand" href="#/">Teaching Agent</a>
-    <nav id="nav" hidden>
-      <a href="#/" data-nav="today">Today</a>
-      <a href="#/progress" data-nav="progress">Progress</a>
-      <a href="#/history" data-nav="history">History</a>
-      <button type="button" id="sign-out" class="link">Sign out</button>
+    <nav id="nav" class="tabbar" aria-label="Main" data-testid="tabbar" hidden>
+      <a href="#/" data-nav="today" data-icon="today" data-testid="nav-today"><span class="nav-text">Today</span></a>
+      <a href="#/learning" data-nav="learning" data-icon="learning" data-testid="nav-learning"><span class="nav-text">My Learning</span></a>
+      <a href="#/progress" data-nav="progress" data-icon="progress" data-testid="nav-progress"><span class="nav-text">Progress</span></a>
+      <a href="#/history" data-nav="history" data-icon="history" data-testid="nav-history"><span class="nav-text">History</span></a>
     </nav>
+    <button type="button" id="sign-out" class="link top-action" hidden>Sign out</button>
   </header>
-  <main id="main" aria-live="polite">
+  <main id="main" class="app" tabindex="-1" aria-live="polite">
     <p class="muted">Loading…</p>
   </main>
   <footer class="foot"><a href="privacy.html" data-testid="privacy-link">Privacy notice</a></footer>
+  <!-- Icons for app.js (icon()): inline SVG, as the CSP allows no icon font or image. 24 px grid, drawn with the
+       text colour. -->
+  <template id="icons">
+    <svg data-icon="today" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9v11h13V9"/><path d="M10 20v-5.5h4V20"/></svg>
+    <svg data-icon="learning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20M8 7.5h8M8 11h5"/></svg>
+    <svg data-icon="progress" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M6.5 16v-4M11 16V8M15.5 16v-6M20 16V5"/></svg>
+    <svg data-icon="history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/></svg>
+    <svg data-icon="play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z"/></svg>
+    <svg data-icon="pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
+    <svg data-icon="review" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5A8 8 0 0 0 6.3 6.3L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 12.5a8 8 0 0 0 13.7 5.2l2.3-2.2"/><path d="M20 20v-4.5h-4.5"/></svg>
+    <svg data-icon="flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4.5h11.5l-2 4 2 4H5"/></svg>
+    <svg data-icon="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    <svg data-icon="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg>
+    <svg data-icon="book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10 5 7 4.5 3.5 4.5v14c3.5 0 6.5.5 8.5 2 2-1.5 5-2 8.5-2v-14c-3.5 0-6.5.5-8.5 2z"/><path d="M12 6.5v14"/></svg>
+    <svg data-icon="chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9.5L5 20v-4H4z"/></svg>
+    <svg data-icon="alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>
+  </template>
   <noscript><p class="notice">The Teaching Agent app needs JavaScript.</p></noscript>
 </body>
 </html>

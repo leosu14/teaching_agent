@@ -89,6 +89,8 @@ def test_a_new_learner_onboards_and_sets_a_goal(container, site, page_for) -> No
         raise
     assert page.locator("h1").inner_text() == "Hello, Ana"
     assert page.get_by_test_id("start").is_visible()  # the path was planned with the goal: a LEARN action is next
+    assert "Reach B1 Spanish" in page.get_by_test_id("today-goal").inner_text()
+    page.get_by_test_id("nav-learning").click()  # the goal in full, on My Learning
     assert "Reach B1 Spanish" in page.get_by_test_id("goal").inner_text()
     assert container.learner_service.get("web-new").display_name == "Ana"
     [goal] = container.curriculum_service.goals("web-new")
@@ -146,9 +148,10 @@ def test_a_learning_cycle_from_plan_to_progress(cycle_env_at, site, page_for) ->
     assert page.get_by_test_id("curriculum").count() == 1
 
     page.click("nav a[data-nav=history]")
-    rows = page.get_by_test_id("history").locator("tr")
-    rows.first.wait_for()
-    assert rows.count() == 1 and "completed" in rows.first.inner_text()
+    sessions = page.get_by_test_id("history-session")
+    sessions.first.wait_for()
+    assert sessions.count() == 1 and "Completed" in sessions.first.inner_text()
+    assert page.get_by_test_id("history-lesson").count() == 1  # the lesson, to read again
     assert page.problems == []
 
 

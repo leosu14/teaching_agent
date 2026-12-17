@@ -2,7 +2,11 @@
 
 Everything shown comes from the API; text is always set with textContent, never parsed as HTML. Identity comes from
 the deployment: behind the auth gateway the browser's session is enough, and the gateway signs each request; in local
-development (TA_AUTH_MODE=static) the learner pastes a development token, kept for this tab only (sessionStorage). */
+development (TA_AUTH_MODE=static) the learner pastes a development token, kept for this tab only (sessionStorage).
+
+Pages (hash routes): Today (#/), My Learning (#/learning), Progress (#/progress), History (#/history), a new goal
+(#/goal/new), a learning session (#/cycle/{id}) and a lesson's reading (#/lesson/{id}). Only what the API serves to
+learners is shown: lessons as learner-safe readings, never narration, slides or video (not served to learners). */
 "use strict";
 
 const TOKEN_KEY = "ta.token";
@@ -24,6 +28,23 @@ const RESULT_LABELS = {
   GOAL_COMPLETED: "You reached your goal!",
   NOTHING_DUE: "Nothing was due.",
 };
+// Learner-facing words for the API's statuses (never the raw enum).
+const CYCLE_LABELS = {
+  RUNNING: "In progress", WAITING: "Waiting for you", BLOCKED: "Paused", COMPLETED: "Completed",
+  FAILED: "Did not finish", CANCELLED: "Stopped",
+};
+const GOAL_LABELS = { ACTIVE: "Active", PAUSED: "Paused", COMPLETED: "Completed", CANCELLED: "Cancelled" };
+const OBJECTIVE_LABELS = { NOT_STARTED: "Not started", IN_PROGRESS: "Learning", MASTERED: "Mastered", BLOCKED: "Needs a step first" };
+const ASSIGNMENT_LABELS = {
+  NOT_STARTED: "Not started", IN_PROGRESS: "In progress", COMPLETED: "Completed", OVERDUE: "Overdue",
+  NOT_ASSIGNED: "Not set up",
+};
+const CHECK_LABELS = { diagnostic: "Quick check", evaluation: "Check", assessment: "Check" };
+const WAITING_LABELS = {
+  diagnostic_answers: "A quick check is waiting for your answers",
+  session_answer: "Your teacher is waiting for your answer",
+  assessment_answers: "Your check is ready",
+};
 const ERROR_MESSAGES = {
   401: "Your sign-in has expired. Reload the page to sign in again.",
   404: "That could not be found.",
@@ -32,11 +53,13 @@ const ERROR_MESSAGES = {
   429: "The spending limit for now has been reached. Try again later or ask your teacher.",
   503: "The teacher is not available right now. Try again in a moment.",
 };
+const DUE_SOON_DAYS = 7; // an assignment due within this many days is on Today's list
 
 const app = {
   me: null, learnerId: null, profile: null, urls: [], pending: {}, polling: null, view: 0,
   follow: null, // the progress stream the page follows (one at a time)
   seen: {}, cursors: {}, // per cycle: the event ids already shown, and the last stream cursor received
+  routes: 0, focusHeading: false, refocus: null,
 };
 const STREAM_RETRIES = 3; // consecutive stream failures before the page falls back to polling
 const POLL_ONLY_MS = 60000; // after a fallback, how long the tab polls before it tries the stream again
@@ -52,11 +75,24 @@ function h(tag, attrs, ...children) {
     else if (k === "text") el.textContent = v;
     else el.setAttribute(k, v === true ? "" : String(v));
   }
-  for (const c of children.flat()) {
+  for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
   return el;
+}
+
+// An icon from index.html's <template id="icons"> (inline SVG: no icon font or image under the CSP). Decorative.
+function icon(name) {
+  const tpl = document.getElementById("icons");
+  const src = tpl && tpl.content.querySelector(`[data-icon="${name}"]`);
+  if (!src) return null;
+  const svg = src.cloneNode(true);
+  svg.removeAttribute("data-icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("class", "icon");
+  return svg;
 }
 
 function show(...nodes) {
@@ -64,8 +100,26 @@ function show(...nodes) {
   for (const url of app.urls) URL.revokeObjectURL(url);
   app.urls = [];
   const main = document.getElementById("main");
-  main.replaceChildren(...nodes.flat().filter(Boolean));
+  main.replaceChildren(...nodes.flat(Infinity).filter(Boolean));
   window.scrollTo(0, 0);
+  // After the learner moved to another page: focus its heading once it is painted (not a loading line), so a screen
+  // reader announces where they are. Not on the first load, nor on a repaint of the same page.
+  // A repaint after a change on the page (repaintFocus, for that route only): focus goes back to the control instead.
+  if (app.repaintFocus && app.repaintFocus.view === app.view && main.querySelector("h1")) { // not its loading line
+    const control = main.querySelector(app.repaintFocus.selector);
+    app.repaintFocus = null;
+    app.focusHeading = !control; // the control is gone (an error page): the heading, as after a move
+    if (control) {
+      control.focus(); // and scrolled back into view
+      return;
+    }
+  }
+  const heading = app.focusHeading && main.querySelector("h1");
+  if (heading) {
+    app.focusHeading = false;
+    heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+  }
 }
 
 // A page's renderer paints through `painter()`: once the learner has moved to another page (a newer route), a slow
@@ -84,21 +138,45 @@ function busy(text) {
   return h("p", { class: "muted", "data-testid": "busy" }, h("span", { class: "spinner" }), text);
 }
 
+// Placeholder blocks while a page loads (decorative: the busy line says what is happening).
+function loading(text) {
+  return [busy(text || "Loading…"), h("div", { class: "skeleton-page", "aria-hidden": "true" },
+    h("span", { class: "skeleton title" }),
+    h("div", { class: "skeleton-row" }, [1, 2, 3].map(() => h("span", { class: "skeleton block" }))))];
+}
+
 function errorBox(err) {
   const status = err && err.status;
   const text = ERROR_MESSAGES[status] || (status ? `Something went wrong (${status}).` : "The service could not be reached.");
   return h("div", { class: "error", role: "alert", "data-testid": "error" }, text);
 }
 
+// A page's title row: an eyebrow, the title and a line under it, beside the page's actions.
+function pageHeader(eyebrow, title, line, ...actions) {
+  return h("div", { class: "page-header" },
+    h("div", {}, eyebrow ? h("span", { class: "eyebrow" }, eyebrow) : null, h("h1", { text: title }),
+      line ? h("p", {}, line) : null),
+    actions.filter(Boolean).length ? h("div", { class: "row page-actions" }, actions) : null);
+}
+
+// A section's title row inside a page, with an optional link or control beside it.
+function sectionHead(title, id, ...extra) {
+  return h("div", { class: "row spread section-head" }, h("h2", { id, text: title }), extra);
+}
+
+function emptyState(title, text, action, testid) {
+  return h("div", { class: "empty-state", "data-testid": testid || null }, h("strong", {}, title), text ? h("p", {}, text) : null, action);
+}
+
 function percent(x) {
   return `${Math.round((Number(x) || 0) * 100)}%`;
 }
 
-function meter(fraction, good) {
+function meter(fraction, good, label) {
   const pct = Math.max(0, Math.min(100, Math.round((Number(fraction) || 0) * 100)));
   const bar = h("span");
   bar.style.width = `${pct}%`; // through the CSSOM: the page's CSP allows no inline style attribute
-  return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": `${pct}%` }, bar);
+  return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": label ? `${label}: ${pct}%` : `${pct}%` }, bar);
 }
 
 function plural(n, word) {
@@ -109,6 +187,77 @@ function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   return isNaN(d) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function fmtDay(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleDateString(undefined, { dateStyle: "medium" });
+}
+
+const RTF = typeof Intl === "object" && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }) : null;
+
+// "2 hours ago", "in 3 days": faster to scan than a full date. The full date is the <time>'s tooltip.
+function relative(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return "";
+  if (!RTF) return fmtDate(iso);
+  const s = (d.getTime() - Date.now()) / 1000;
+  const a = Math.abs(s);
+  if (a < 45) return "just now";
+  const [n, unit] = a < 3600 ? [s / 60, "minute"] : a < 86400 ? [s / 3600, "hour"] : a < 86400 * 30 ? [s / 86400, "day"]
+    : a < 86400 * 365 ? [s / (86400 * 30), "month"] : [s / (86400 * 365), "year"];
+  return RTF.format(Math.round(n), unit);
+}
+
+function when(iso, prefix = "") {
+  if (!iso) return "";
+  return h("time", { datetime: iso, title: fmtDate(iso) }, `${prefix}${relative(iso)}`);
+}
+
+function label(map, value) {
+  return map[value] || String(value || "").replace(/_/g, " ").toLowerCase();
+}
+
+function cycleBadge(status) {
+  const cls = status === "COMPLETED" ? "badge good" : status === "FAILED" ? "badge bad"
+    : status === "BLOCKED" ? "badge warn" : status === "CANCELLED" ? "badge neutral" : "badge info";
+  return h("span", { class: cls, "data-testid": "status" }, label(CYCLE_LABELS, status));
+}
+
+function objectiveBadge(status) {
+  const cls = status === "MASTERED" ? "badge good" : status === "IN_PROGRESS" ? "badge info"
+    : status === "BLOCKED" ? "badge warn" : "badge neutral";
+  return h("span", { class: cls }, label(OBJECTIVE_LABELS, status));
+}
+
+function conceptName(id, profile) {
+  const concepts = ((profile || app.profile) && (profile || app.profile).concepts) || {};
+  return (concepts[id] && concepts[id].name) || id;
+}
+
+// A styled confirmation (no window.confirm): a modal <dialog> that traps focus, closes on Escape and gives focus back
+// to the control that opened it. Resolves true when confirmed.
+function confirmDialog({ title, text, confirm, cancel = "Cancel", danger = false }) {
+  return new Promise((resolve) => {
+    const opener = document.activeElement;
+    const dialog = h("dialog", { class: "dialog", "aria-labelledby": "dialog-title", "aria-describedby": "dialog-text", "data-testid": "dialog" });
+    dialog.append(h("form", { method: "dialog" },
+      h("h2", { id: "dialog-title", text: title }),
+      h("p", { id: "dialog-text", text }),
+      h("div", { class: "row dialog-actions" },
+        // focus starts on the safe choice; Tab moves to the confirmation, Escape cancels
+        h("button", { type: "button", class: "secondary", autofocus: true, "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, cancel),
+        h("button", { type: "submit", value: "ok", class: danger ? "danger" : null, "data-testid": "dialog-confirm" }, confirm))));
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "ok";
+      dialog.remove();
+      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+      resolve(ok);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
 
 function newId(prefix) {
@@ -366,14 +515,31 @@ function watchWhile(cycle, slot, title) {
 
 // --- start: who is this, and for which learner ---------------------------------------------------------------------
 
-async function boot() {
+// The tab bar and Sign out: shown once the page acts for a learner, hidden when signed out or after a deletion.
+function setShell(on) {
+  document.getElementById("nav").hidden = !on;
+  document.getElementById("sign-out").hidden = !on;
+  document.body.classList.toggle("with-tabs", on);
+}
+
+function wireShell() {
+  for (const a of document.querySelectorAll("#nav a[data-icon]")) a.prepend(icon(a.dataset.icon));
   document.getElementById("sign-out").addEventListener("click", () => {
     store("sessionStorage", TOKEN_KEY, null);
     store("sessionStorage", LEARNER_KEY, null);
     location.hash = "#/";
     location.reload();
   });
+  // The skip link moves focus without touching the hash: the hash is the page's route.
+  document.getElementById("skip-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    document.getElementById("main").focus();
+  });
   window.addEventListener("hashchange", () => route());
+}
+
+async function boot() {
+  wireShell();
   let me;
   try {
     me = await api("GET", "/me", undefined, { allow: [401] });
@@ -394,14 +560,14 @@ async function useLearner(learnerId) {
   store("sessionStorage", LEARNER_KEY, learnerId);
   const found = await api("GET", L(), undefined, { allow: [404] }).catch((err) => ({ error: err }));
   if (found.error) return show(errorBox(found.error));
-  document.getElementById("nav").hidden = false;
+  setShell(true);
   if (found.status === 404) return renderOnboarding();
   app.profile = found.data;
   route();
 }
 
 function renderSignIn(expired) {
-  document.getElementById("nav").hidden = true;
+  setShell(false);
   const input = h("input", { type: "password", id: "token", autocomplete: "off", "data-testid": "token" });
   const form = h("form", {
     on: {
@@ -413,19 +579,19 @@ function renderSignIn(expired) {
       },
     },
   }, h("label", { for: "token", text: "Development access token" }), input,
-  h("p", { class: "muted small" }, "Kept for this browser tab only."),
+  h("p", { class: "hint" }, "Kept for this browser tab only."),
   h("button", { type: "submit", "data-testid": "sign-in" }, "Sign in"));
-  show(
-    h("h1", { text: "Sign in" }),
+  show(h("div", { class: "auth" },
+    pageHeader("Welcome back", "Sign in"),
     expired ? h("div", { class: "error", role: "alert" }, ERROR_MESSAGES[401]) : null,
     h("div", { class: "card" },
       h("p", {}, "This app signs you in through your school's sign-in page. If you reached this screen there, reload the page."),
       h("p", { class: "muted small" }, "Running the app locally? Paste a token from the development token file."),
-      form));
+      form)));
 }
 
 function renderNoLearner() {
-  show(h("h1", { text: "No learner profile" }), h("div", { class: "card" },
+  show(pageHeader(null, "No learner profile"), h("div", { class: "card" },
     h("p", {}, "This account is not linked to a learner, so there is nothing to study here."),
     (app.me.roles || []).includes("teacher")
       ? h("p", {}, "You are signed in as a teacher. ", h("a", { href: "/app/teacher.html", "data-testid": "teacher-link" },
@@ -433,12 +599,13 @@ function renderNoLearner() {
 }
 
 function renderLearnerPicker(ids) {
-  show(h("h1", { text: "Who is learning today?" }), h("div", { class: "card" },
-    ids.map((id) => h("p", {}, h("button", { type: "button", class: "secondary", on: { click: () => useLearner(id) } }, id)))));
+  show(pageHeader(null, "Who is learning today?"), h("div", { class: "card" },
+    h("ul", { class: "pick-list" }, ids.map((id) => h("li", {},
+      h("button", { type: "button", class: "secondary", on: { click: () => useLearner(id) } }, id))))));
 }
 
 function renderOnboarding() {
-  const name = h("input", { type: "text", id: "display-name", maxlength: 80, required: true, "data-testid": "display-name" });
+  const name = h("input", { type: "text", id: "display-name", maxlength: 80, required: true, autocomplete: "given-name", "data-testid": "display-name" });
   const minutes = h("select", { id: "minutes" }, [15, 30, 45, 60].map((m) =>
     h("option", { value: m, selected: m === 30 }, `${m} minutes`)));
   const feedback = h("div");
@@ -463,65 +630,181 @@ function renderOnboarding() {
   }, feedback, h("label", { for: "display-name", text: "What should we call you?" }), name,
   h("label", { for: "minutes", text: "How long is a usual study session?" }), minutes,
   h("p", {}), h("button", { type: "submit", "data-testid": "save-profile" }, "Continue"));
-  show(h("h1", { text: "Welcome" }),
-    h("p", { class: "muted" }, "A few details first. Your level is found with a short check in your first lesson."),
+  show(h("div", { class: "auth" },
+    pageHeader("Step 1 of 2", "Welcome", "A few details first. Your level is found with a short check in your first lesson."),
+    h("div", { class: "card" }, form),
     h("p", { class: "muted small" }, "What is kept about you and who can see it: ",
-      h("a", { href: "privacy.html", "data-testid": "onboarding-privacy" }, "privacy notice"), "."),
-    h("div", { class: "card" }, form));
+      h("a", { href: "privacy.html", "data-testid": "onboarding-privacy" }, "privacy notice"), ".")));
 }
 
 // --- routing -------------------------------------------------------------------------------------------------------
 
+const TAB_OF = { "": "today", learning: "learning", goal: "learning", progress: "progress", history: "history" };
+
 function route() {
   if (!app.learnerId) return;
+  // A confirmation open on the page the learner left (the Back button while it was open) is cancelled: it belongs to
+  // that page and must not act on the next one.
+  for (const d of document.querySelectorAll("dialog[open]")) d.close("cancel");
   app.view += 1;
+  app.routes += 1;
+  if (app.repaintFocus && app.repaintFocus.view !== app.view) app.repaintFocus = null; // meant for an earlier route
+  // the first page of the load keeps focus where the browser put it; a repaint after a change keeps it on the control
+  app.focusHeading = app.routes > 1 && !app.repaintFocus;
   const parts = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
   const [page, id] = parts;
-  for (const a of document.querySelectorAll("nav a")) {
-    a.classList.toggle("active", a.dataset.nav === (page || "today"));
+  const tab = TAB_OF[page || ""] || null;
+  for (const a of document.querySelectorAll("#nav a[data-nav]")) {
+    const current = a.dataset.nav === tab;
+    a.classList.toggle("active", current);
+    if (current) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   }
   const pages = {
-    "": renderToday, progress: renderProgress, history: renderHistory,
+    "": renderToday, learning: renderLearning, progress: renderProgress, history: renderHistory,
     goal: renderGoalForm, cycle: () => renderCycle(id), lesson: () => renderLesson(id),
   };
   (pages[page] || renderToday)();
 }
 
-// --- today: the next action, the active cycle, the goals -----------------------------------------------------------
+// --- reads shared by the pages -------------------------------------------------------------------------------------
+
+function curriculumOf(goal) {
+  return get(`/goals/${encodeURIComponent(goal.goal_id)}/curriculum`, { allow: [404] })
+    .then((r) => (r.status === 404 ? null : r.data)).catch(() => null);
+}
+
+function activeCycles(cycles) {
+  return cycles.filter((c) => ACTIVE.has(c.status)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+}
+
+function dueSoon(assignments, now = Date.now()) {
+  return assignments.filter((a) => a.assignment_status === "ACTIVE" && a.progress.status !== "COMPLETED"
+    && a.progress.status !== "NOT_ASSIGNED" && new Date(a.due_at).getTime() - now < DUE_SOON_DAYS * 86400000)
+    .sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
+}
+
+// --- today: the next thing to do, what waits, the goals at a glance -------------------------------------------------
 
 async function renderToday() {
   const show = painter();
-  show(busy("Loading…"));
-  let goals, cycles, next, assignments;
+  show(loading("Loading your day…"));
+  let goals, cycles, next, assignments, progress;
   try {
-    [goals, cycles, next, assignments] = await Promise.all([get(`${L()}/goals`), get(`${L()}/learning-cycles`),
-      get(`${L()}/next-action`), get(`${L()}/assignments`).catch(() => [])]);
+    [goals, cycles, next, assignments, progress] = await Promise.all([get(`${L()}/goals`), get(`${L()}/learning-cycles`),
+      get(`${L()}/next-action`), get(`${L()}/assignments`).catch(() => []), get(`${L()}/progress`).catch(() => null)]);
   } catch (err) {
-    return show(h("h1", { text: "Today" }), errorBox(err));
+    return show(pageHeader(null, "Today"), errorBox(err));
   }
   const name = app.profile && app.profile.display_name;
-  const heading = h("h1", { text: name ? `Hello, ${name}` : "Today" });
+  const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   const activeGoals = goals.filter((g) => g.status === "ACTIVE");
   if (goals.length === 0) {
-    return show(heading, h("div", { class: "card highlight", "data-testid": "no-goal" },
-      h("h2", { text: "Set your first goal" }),
-      h("p", {}, "Tell us what you want to reach. We plan a path of lessons for it."),
-      h("a", { class: "button", href: "#/goal/new" }, "Set a goal")));
+    return show(pageHeader(today, name ? `Hello, ${name}` : "Today", "Let's set up what you want to learn."),
+      h("div", { class: "card highlight hero", "data-testid": "no-goal" },
+        h("span", { class: "eyebrow" }, "Get started"),
+        h("h2", { text: "Set your first goal" }),
+        h("p", {}, "Tell us what you want to reach. We plan a path of lessons for it."),
+        h("a", { class: "button", href: "#/goal/new" }, "Set a goal")));
   }
-  const curricula = await Promise.all(activeGoals.map((g) =>
-    get(`/goals/${encodeURIComponent(g.goal_id)}/curriculum`, { allow: [404] }).then((r) => (r.status === 404 ? null : r.data))
-      .catch(() => null)));
-  const active = cycles.find((c) => ACTIVE.has(c.status));
-  const nodes = [heading];
-  if (active) nodes.push(activeCard(active));
-  else nodes.push(nextActionCard(next, activeGoals, curricula));
-  nodes.push(h("div", { class: "row spread" }, h("h2", { text: "Your goals" }), h("a", { href: "#/goal/new" }, "Add a goal")));
-  goals.forEach((g) => {
-    const i = activeGoals.indexOf(g);
-    const assigned = assignments.find((a) => a.progress.goal_id === g.goal_id) || null;
-    nodes.push(goalCard(g, i >= 0 ? curricula[i] : null, assigned));
-  });
-  show(nodes);
+  const curricula = await Promise.all(activeGoals.map(curriculumOf));
+  const active = activeCycles(cycles);
+  // Pending exercises first: a session waiting for the learner's answers. The newest is the hero card and any others
+  // are listed right under it, before anything else on the page. Sessions being prepared or paused are not exercises
+  // to do: they take the hero card only when nothing waits, and are otherwise listed among today's tasks.
+  const pending = active.filter((c) => c.status === "WAITING");
+  const first = pending[0] || active[0] || null;
+  const hero = first ? activeCard(first) : nextActionCard(next, activeGoals, curricula);
+  const line = pending.length > 1 ? `You have ${pending.length} pending exercises. Pick up where you left off.`
+    : pending.length ? "You have a pending exercise. Pick up where you left off."
+      : first ? "Pick up where you left off." : "Here is your plan for today.";
+  show(pageHeader(today, name ? `Hello, ${name}` : "Today", line),
+    hero,
+    pending.length > 1 ? pendingList(pending.slice(1)) : null,
+    progress ? todayStats(progress) : null,
+    h("div", { class: "dash-grid" },
+      h("section", { "aria-labelledby": "tasks-title" }, sectionHead("Today's tasks", "tasks-title"),
+        todayTasks(active.filter((c) => c !== first && c.status !== "WAITING"), progress, dueSoon(assignments))),
+      h("section", { "aria-labelledby": "goals-title" },
+        sectionHead("Your goals", "goals-title", h("a", { href: "#/learning", "data-testid": "manage-goals" }, "Manage goals")),
+        todayGoals(goals, activeGoals, curricula))));
+}
+
+function todayStats(p) {
+  const tile = (value, text, testid, iconName) => h("div", { class: "tile stat", "data-testid": testid },
+    h("span", { class: "tile-icon" }, icon(iconName)), h("span", { class: "tile-value" }, value), h("span", { class: "tile-label" }, text));
+  return h("div", { class: "tiles stats", "data-testid": "today-stats" },
+    tile(percent(p.average_mastery), "Average mastery", "stat-mastery", "progress"),
+    tile(String(p.lessons_completed), p.lessons_completed === 1 ? "Lesson completed" : "Lessons completed", "stat-lessons", "book"),
+    tile(String(p.mastered.length), p.mastered.length === 1 ? "Skill mastered" : "Skills mastered", "stat-mastered", "check"),
+    tile(String(p.assessments_taken), p.assessments_taken === 1 ? "Check taken" : "Checks taken", "stat-checks", "pencil"));
+}
+
+// What else waits today: sessions waiting for the learner beyond the one in the hero card, reviews that are due and
+// assignments due within a week. Each with its link when there is a page to go to; none is a button that does nothing.
+// The other sessions in progress, each with its own Continue: shown right under the hero card.
+function pendingList(cycles) {
+  return h("section", { class: "card pending", "aria-labelledby": "pending-title", "data-testid": "pending" },
+    h("div", { class: "row spread" }, h("h2", { id: "pending-title" }, "More pending exercises"),
+      h("span", { class: "badge pending-badge", "data-testid": "pending-count" }, String(cycles.length))),
+    h("ul", { class: "task-list" }, cycles.map((c) => h("li", { class: "task", "data-testid": "task-session" },
+      h("span", { class: "task-icon" }, icon("pencil")),
+      h("div", { class: "task-body" }, h("strong", { text: c.action.objective_description || ACTION_LABELS[c.action.action] }),
+        h("span", { class: "muted small" }, (c.waiting && WAITING_LABELS[c.waiting.kind]) || label(CYCLE_LABELS, c.status))),
+      h("a", { class: "button secondary", href: `#/cycle/${encodeURIComponent(c.cycle_id)}` }, "Continue")))));
+}
+
+// What else is on today's list: other sessions in progress, assignments due within a week and reviews that are due. Each with its link when there
+// is a page to go to; none is a button that does nothing.
+function todayTasks(otherActive, progress, assignments) {
+  const items = [];
+  for (const c of otherActive) { // being prepared, or paused: shown, but not as an exercise to do
+    items.push(h("li", { class: "task", "data-testid": "task-active" },
+      h("span", { class: "task-icon" }, icon(c.status === "BLOCKED" ? "clock" : "play")),
+      h("div", { class: "task-body" }, h("a", { href: `#/cycle/${encodeURIComponent(c.cycle_id)}` },
+        c.action.objective_description || ACTION_LABELS[c.action.action]),
+      h("span", { class: "muted small" }, c.status === "BLOCKED" ? (awaitingTeacher(c) ? "Waiting for your teacher" : "Paused by a problem")
+        : "Being prepared"))));
+  }
+  for (const a of assignments) {
+    const overdue = a.progress.status === "OVERDUE";
+    items.push(h("li", { class: "task", "data-testid": "task-assignment" },
+      h("span", { class: "task-icon" }, icon("flag")),
+      h("div", { class: "task-body" }, h("a", { href: "#/learning" }, a.title),
+        h("span", { class: "muted small" }, `${a.class_name} · `, when(a.due_at, overdue ? "was due " : "due "))),
+      overdue ? h("span", { class: "badge bad" }, "Overdue") : null));
+  }
+  const due = (progress && progress.due_for_review) || [];
+  if (due.length) {
+    const names = due.slice(0, 3).map((id) => conceptName(id)).join(", ");
+    items.push(h("li", { class: "task", "data-testid": "task-review" },
+      h("span", { class: "task-icon" }, icon("review")),
+      h("div", { class: "task-body" }, h("strong", {}, `${plural(due.length, "skill")} due for review`),
+        h("span", { class: "muted small" }, `${names}${due.length > 3 ? "…" : ""}. Your next sessions bring them back.`))));
+  }
+  if (!items.length) {
+    return h("div", { "data-testid": "today-tasks" },
+      emptyState("You're all caught up", "Nothing else is waiting for you today. Your next step is above.", null, "caught-up"));
+  }
+  return h("div", { class: "card", "data-testid": "today-tasks" }, h("ul", { class: "task-list" }, items));
+}
+
+function todayGoals(goals, activeGoals, curricula) {
+  const shown = goals.filter((g) => g.status === "ACTIVE" || g.status === "PAUSED").slice(0, 4);
+  if (!shown.length) {
+    return h("div", {}, emptyState("No active goal", "Your goals are finished or paused. Add a new one when you are ready.",
+      h("a", { class: "button secondary", href: "#/goal/new" }, "Add a goal")));
+  }
+  return h("div", { class: "card" }, h("ul", { class: "goal-list" }, shown.map((g) => {
+    const cur = curricula[activeGoals.indexOf(g)] || null;
+    const p = cur && cur.progress;
+    return h("li", { "data-testid": "today-goal" },
+      h("div", { class: "row spread" }, h("strong", { text: g.title }),
+        g.status === "PAUSED" ? h("span", { class: "badge neutral" }, "Paused") : g.target_level ? h("span", { class: "badge" }, g.target_level) : null),
+      p ? [meter(p.percent_complete / 100, p.goal_complete, g.title),
+        h("span", { class: "muted small" }, `${p.mastered} of ${p.required} skills mastered`)]
+        : h("span", { class: "muted small" }, g.status === "PAUSED" ? "Paused" : "No path planned yet"));
+  })));
 }
 
 function awaitingTeacher(cycle) {
@@ -530,16 +813,23 @@ function awaitingTeacher(cycle) {
 
 function activeCard(cycle) {
   const what = cycle.action.objective_description || ACTION_LABELS[cycle.action.action];
-  return h("div", { class: "card highlight", "data-testid": "active-cycle" },
-    h("span", { class: "badge" }, cycle.status !== "BLOCKED" ? "In progress"
-      : awaitingTeacher(cycle) ? "Waiting for your teacher" : "Paused by a problem"),
-    h("h2", { text: ACTION_LABELS[cycle.action.action] || cycle.action.action }),
-    h("p", { text: what }),
-    h("a", { class: "button", href: `#/cycle/${encodeURIComponent(cycle.cycle_id)}`, "data-testid": "continue" }, "Continue"));
+  const status = cycle.status === "BLOCKED" ? (awaitingTeacher(cycle) ? "Waiting for your teacher" : "Paused by a problem")
+    : cycle.status === "RUNNING" ? "Being prepared" : "Pending exercise";
+  const line = cycle.status === "WAITING" && cycle.waiting ? WAITING_LABELS[cycle.waiting.kind]
+    : cycle.status === "RUNNING" ? "Your lesson is being prepared. You can open it to follow along."
+      : awaitingTeacher(cycle) ? "Your teacher reviews this lesson before you see it." : null;
+  return h("div", { class: "card highlight hero", "data-testid": "active-cycle" },
+    h("div", { class: "row" }, h("span", { class: cycle.status === "BLOCKED" ? "badge warn" : cycle.status === "WAITING" ? "badge pending-badge" : "badge", "data-testid": "active-status" }, status),
+      h("span", { class: "muted small" }, ACTION_LABELS[cycle.action.action] || cycle.action.action)),
+    h("h2", { text: what }),
+    line ? h("p", { class: "muted" }, line) : null,
+    stepper(cycle, true),
+    h("div", { class: "row" }, h("a", { class: "button", href: `#/cycle/${encodeURIComponent(cycle.cycle_id)}`, "data-testid": "continue" },
+      icon("play"), "Continue")));
 }
 
 function nextActionCard(next, goals, curricula) {
-  const card = h("div", { class: "card highlight", "data-testid": "next-action" });
+  const card = h("div", { class: "card highlight hero", "data-testid": "next-action" });
   const unplanned = goals.filter((_, i) => !curricula[i]);
   if (next.action === "WAIT" && unplanned.length) {
     const g = unplanned[0];
@@ -560,12 +850,17 @@ function nextActionCard(next, goals, curricula) {
         },
       },
     }, "Plan my path");
-    card.append(h("h2", { text: `Plan the path to "${g.title}"` }),
+    card.append(h("span", { class: "eyebrow" }, "Next step"), h("h2", { text: `Plan the path to "${g.title}"` }),
       h("p", {}, "We turn your goal into a sequence of lessons, prerequisites first."), feedback, button);
     return card;
   }
-  card.append(h("span", { class: "badge" }, "Next"), h("h2", { text: ACTION_LABELS[next.action] || next.action }));
-  if (next.objective_description) card.append(h("p", { "data-testid": "objective", text: next.objective_description }));
+  const minutes = app.profile && app.profile.preferences && app.profile.preferences.session_minutes;
+  card.append(h("div", { class: "row" }, h("span", { class: next.action === "COMPLETE" ? "badge good" : "badge" },
+    next.action === "COMPLETE" ? "Done" : "Up next"),
+  minutes && next.action !== "WAIT" && next.action !== "COMPLETE"
+    ? h("span", { class: "chip", "data-testid": "session-length" }, icon("clock"), `Your usual session: ${minutes} minutes`) : null),
+  h("h2", { text: ACTION_LABELS[next.action] || next.action }));
+  if (next.objective_description) card.append(h("p", { class: "lead", "data-testid": "objective", text: next.objective_description }));
   if (next.action === "WAIT") {
     card.append(h("p", { class: "muted" }, next.next_review_at
       ? `Your next review is due ${fmtDate(next.next_review_at)}.` : "Come back later, or add another goal."));
@@ -573,8 +868,8 @@ function nextActionCard(next, goals, curricula) {
     card.append(h("p", {}, "You have reached every objective of this goal. Well done!"));
   } else {
     const feedback = h("div");
-    const button = h("button", { type: "button", "data-testid": "start", on: { click: () => startCycle(button, feedback) } }, "Start");
-    card.append(feedback, button);
+    const button = h("button", { type: "button", "data-testid": "start", on: { click: () => startCycle(button, feedback) } }, icon("play"), "Start");
+    card.append(feedback, h("div", { class: "row" }, button));
   }
   card.append(h("details", {}, h("summary", {}, "Why this?"), h("p", { class: "muted small", text: next.reason })));
   return card;
@@ -618,23 +913,62 @@ async function startCycle(button, feedback) {
   }
 }
 
+// --- my learning: goals, assignments, vocabulary and grammar, courses, classes ---------------------------------------
+
+async function renderLearning() {
+  const show = painter();
+  show(loading());
+  let goals, assignments, courses;
+  try {
+    [goals, assignments, courses] = await Promise.all([get(`${L()}/goals`), get(`${L()}/assignments`).catch(() => []),
+      get("/courses").catch(() => [])]);
+  } catch (err) {
+    return show(pageHeader(null, "My Learning"), errorBox(err));
+  }
+  const live = goals.filter((g) => g.status !== "CANCELLED");
+  const curricula = await Promise.all(live.map(curriculumOf));
+  const ordered = goals.slice().sort((a, b) => goalRank(a) - goalRank(b));
+  show(pageHeader("Your plan", "My Learning", "Your goals, what your classes assigned, and the vocabulary and grammar on your path.",
+    h("a", { class: "button", href: "#/goal/new", "data-testid": "add-goal" }, "Add a goal")),
+  h("section", { "aria-labelledby": "goals-title" }, sectionHead("Goals", "goals-title"),
+    ordered.length ? h("div", { class: "card-grid" }, ordered.map((g) => {
+      const i = live.indexOf(g);
+      const assigned = assignments.find((a) => a.progress.goal_id === g.goal_id) || null;
+      return goalCard(g, i >= 0 ? curricula[i] : null, assigned);
+    })) : h("div", {}, emptyState("No goals yet", "Set a goal and we plan a path of lessons for it.",
+      h("a", { class: "button", href: "#/goal/new" }, "Set a goal")))),
+  h("section", { "aria-labelledby": "assignments-title" }, sectionHead("Assignments", "assignments-title"), assignmentsCard(assignments)),
+  h("section", { "aria-labelledby": "skills-title" }, sectionHead("Vocabulary and grammar", "skills-title"),
+    skillsCard(live, curricula)),
+  courses.length ? h("section", { "aria-labelledby": "courses-title" }, sectionHead("Courses", "courses-title"),
+    h("div", { class: "card-grid" }, courses.map((c) => courseCard(c, live)))) : null,
+  h("section", { "aria-labelledby": "classes-title" }, sectionHead("Classes", "classes-title"), classesCard()));
+}
+
+function goalRank(g) {
+  return { ACTIVE: 0, PAUSED: 1, COMPLETED: 2, CANCELLED: 3 }[g.status] ?? 4;
+}
+
 // A goal the learner's teacher assigned to their class (Important item 3): the class and the due date are shown, and
 // the learner may change only its priority, or pause and resume it.
 function assignmentBadges(assigned) {
   const p = assigned.progress;
-  if (p.status === "OVERDUE") return h("span", { class: "badge bad", "data-testid": "overdue" }, "overdue");
-  if (p.status === "COMPLETED" && p.completed_late) return h("span", { class: "badge warn", "data-testid": "completed-late" }, "completed late");
+  if (p.status === "OVERDUE") return h("span", { class: "badge bad", "data-testid": "overdue" }, "Overdue");
+  if (p.status === "COMPLETED" && p.completed_late) return h("span", { class: "badge warn", "data-testid": "completed-late" }, "Completed late");
   return null;
 }
 
 function goalCard(goal, curriculum, assigned) {
-  const card = h("div", { class: "card", "data-testid": "goal", "data-goal": goal.goal_id },
-    h("div", { class: "row spread" }, h("h3", { text: goal.title }),
-      h("span", { class: "row" }, assigned ? assignmentBadges(assigned) : null,
-        h("span", { class: goal.status === "COMPLETED" ? "badge good" : "badge" }, goal.status.toLowerCase()))),
-    h("p", { class: "muted small" }, [goal.domain, goal.target_level].filter(Boolean).join(" · ")));
+  const statusClass = goal.status === "COMPLETED" ? "badge good" : goal.status === "ACTIVE" ? "badge" : "badge neutral";
+  const card = h("div", { class: `card goal-card${goal.status === "ACTIVE" ? "" : " quiet"}`, "data-testid": "goal", "data-goal": goal.goal_id },
+    h("div", { class: "row spread goal-head" }, h("h3", { text: goal.title }),
+      h("span", { class: "row badges" }, assigned ? assignmentBadges(assigned) : null,
+        h("span", { class: statusClass, "data-testid": "goal-status" }, label(GOAL_LABELS, goal.status)))),
+    h("p", { class: "muted small" }, [goal.domain ? goal.domain.charAt(0).toUpperCase() + goal.domain.slice(1) : null,
+      goal.target_level ? `Target ${goal.target_level}` : null, goal.target_date ? `by ${fmtDay(goal.target_date)}` : null]
+      .filter(Boolean).join(" · ")));
   if (assigned) {
-    card.append(h("p", { class: "small", "data-testid": "assigned-by" },
+    card.append(h("p", { class: "small assigned", "data-testid": "assigned-by" },
       `Assigned by your teacher in ${assigned.class_name} · due ${fmtDate(assigned.due_at)}`));
     if (assigned.description) card.append(h("p", { class: "small", text: assigned.description }));
     if (assigned.assignment_status === "ACTIVE" && (goal.status === "ACTIVE" || goal.status === "PAUSED")) {
@@ -643,10 +977,10 @@ function goalCard(goal, curriculum, assigned) {
   }
   if (curriculum) {
     const p = curriculum.progress;
-    card.append(meter(p.percent_complete / 100, p.goal_complete),
-      h("p", { class: "small muted" }, `${p.mastered} of ${p.required} objectives mastered`));
+    card.append(meter(p.percent_complete / 100, p.goal_complete, goal.title),
+      h("p", { class: "small muted" }, `${p.mastered} of ${p.required} skills mastered`));
   } else if (goal.status === "ACTIVE") {
-    card.append(h("p", { class: "small muted" }, "No path planned yet."));
+    card.append(h("p", { class: "small muted" }, "No path planned yet. Today offers to plan it."));
   }
   return card;
 }
@@ -654,8 +988,15 @@ function goalCard(goal, curriculum, assigned) {
 function assignedControls(goal) {
   const feedback = h("div");
   const change = (body) => async () => {
+    // a repaint of the same page, not a move: focus goes back to the control in the same goal's card (read before the
+    // request: by its end focus may be elsewhere). Only if the learner is still on this page when it returns.
+    const gen = app.view;
+    const control = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.testid : null;
     try {
       await patch(`/goals/${encodeURIComponent(goal.goal_id)}`, body);
+      if (gen !== app.view) return;
+      const next = control === "pause-goal" ? "resume-goal" : control === "resume-goal" ? "pause-goal" : control;
+      app.repaintFocus = next ? { view: app.view + 1, selector: `[data-goal="${CSS.escape(goal.goal_id)}"] [data-testid="${next}"]` } : null;
       route();
     } catch (err) {
       feedback.replaceChildren(errorBox(err));
@@ -677,6 +1018,106 @@ async function planCurriculum(goalId) {
   return r.data;
 }
 
+function assignmentsCard(items) {
+  if (!items.length) {
+    return h("div", { "data-testid": "assignments" },
+      emptyState("No assignments", "When a teacher of your class assigns a topic, it shows here with its due date."));
+  }
+  const sorted = items.slice().sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
+  return h("div", { class: "card", "data-testid": "assignments" }, h("ul", { class: "item-list" }, sorted.map((a) => {
+    const p = a.progress;
+    const status = a.assignment_status === "CANCELLED" ? "Cancelled" : label(ASSIGNMENT_LABELS, p.status);
+    return h("li", { "data-testid": "assignment" },
+      h("div", { class: "row spread" }, h("strong", { text: a.title }),
+        h("span", { class: "row badges" }, assignmentBadges(a),
+          p.status === "OVERDUE" ? null : h("span", { class: p.status === "COMPLETED" ? "badge good" : a.assignment_status === "CANCELLED" ? "badge neutral" : "badge" }, status))),
+      h("p", { class: "muted small" }, `${a.class_name} · due ${fmtDate(a.due_at)}` +
+        (p.planned ? ` · ${p.objectives_mastered} of ${p.objectives_required} skills` : "")),
+      p.planned && p.objectives_required ? meter(p.objectives_mastered / p.objectives_required, p.status === "COMPLETED", a.title) : null);
+  })));
+}
+
+// The vocabulary and grammar points of the learner's paths: each goal's objectives with their status and mastery.
+// The API does not tell a word list from a grammar point, so they are listed together under the path's own names.
+function skillsCard(goals, curricula) {
+  const planned = goals.map((g, i) => [g, curricula[i]]).filter(([, c]) => c && c.objectives.length);
+  if (!planned.length) {
+    return h("div", { "data-testid": "skills" },
+      emptyState("Nothing planned yet", "Plan the path to a goal and the words and structures it covers appear here."));
+  }
+  const groups = [["IN_PROGRESS", "Learning now"], ["NOT_STARTED", "Up next"], ["BLOCKED", "After an earlier step"], ["MASTERED", "Mastered"]];
+  return h("div", { class: "card", "data-testid": "skills" }, planned.map(([g, cur]) => {
+    const byStatus = {};
+    for (const o of cur.objectives) (byStatus[o.status] = byStatus[o.status] || []).push(o);
+    return h("div", { class: "skill-goal" },
+      planned.length > 1 ? h("h3", { text: g.title }) : null,
+      groups.filter(([s]) => byStatus[s]).map(([s, title]) => h("div", { class: "skill-group" },
+        h("p", { class: "group-label" }, `${title} · ${byStatus[s].length}`),
+        h("ul", { class: "skill-list" }, byStatus[s].sort((a, b) => a.order - b.order).map((o) => h("li", { "data-testid": "skill" },
+          h("div", { class: "skill-text" }, h("strong", { text: o.name }), h("span", { class: "muted small", text: o.description })),
+          h("div", { class: "skill-meter" }, meter(o.current_mastery / (o.target_mastery || 1), o.status === "MASTERED", o.name),
+            h("span", { class: "muted small" }, percent(o.current_mastery)))))))));
+  }));
+}
+
+function courseCard(course, goals) {
+  const mine = goals.filter((g) => g.domain === course.subject);
+  const levels = course.levels.length > 1 ? `${course.levels[0]}–${course.levels[course.levels.length - 1]}` : course.levels.join("");
+  const topics = course.topics.slice(0, 6);
+  return h("div", { class: "card course-card", "data-testid": "course" },
+    h("div", { class: "row spread" }, h("h3", { text: course.title }), mine.length ? h("span", { class: "badge good" }, "Your course") : null),
+    h("p", { class: "muted small" }, `Levels ${levels} · ${plural(course.units, "unit")} · ${plural(course.concepts, "skill")}`),
+    topics.length ? h("ul", { class: "chips", "aria-label": "Topics" }, topics.map((t) => h("li", { class: "chip" }, t)),
+      course.topics.length > topics.length ? h("li", { class: "chip more" }, `+${course.topics.length - topics.length} more`) : null) : null,
+    mine.length ? h("p", { class: "small" }, `Your goal: ${mine.map((g) => g.title).join(", ")}`) : null);
+}
+
+// A teacher's class: the learner joins with the code the teacher gave them, which lets that teacher see (never change)
+// their progress on the teacher dashboard.
+function classesCard() {
+  const card = h("div", { class: "card", "data-testid": "classes" }, busy("Loading…"));
+  const code = h("input", { type: "text", id: "join-code", maxlength: 64, autocomplete: "off", "data-testid": "join-code" });
+  const feedback = h("div");
+  const fill = async () => {
+    let classes;
+    try {
+      classes = await get(`${L()}/classes`);
+    } catch (err) {
+      return card.replaceChildren(errorBox(err));
+    }
+    const form = h("form", {
+      class: "join-form",
+      on: {
+        submit: async (e) => {
+          e.preventDefault();
+          if (!code.value.trim()) return;
+          const button = form.querySelector("button");
+          button.disabled = true;
+          try {
+            await post(`${L()}/classes`, { join_code: code.value.trim() });
+            code.value = "";
+            feedback.replaceChildren();
+            fill();
+          } catch (err) {
+            feedback.replaceChildren(err.status === 404
+              ? h("div", { class: "error", role: "alert", "data-testid": "error" }, "That code was not recognised. Check it with your teacher.")
+              : errorBox(err));
+            button.disabled = false;
+          }
+        },
+      },
+    }, feedback, h("label", { for: "join-code", text: "Join a class with your teacher's code" }),
+    h("div", { class: "inline-field" }, code, h("button", { type: "submit", class: "secondary", "data-testid": "join-class" }, "Join")),
+    h("p", { class: "hint" }, "Your teacher will see your progress. They cannot change anything."));
+    card.replaceChildren(
+      classes.length ? h("ul", { class: "class-list" }, classes.map((c) => h("li", { "data-testid": "enrollment", text: c.name })))
+        : h("p", { class: "muted small" }, "You are not in a class."),
+      form);
+  };
+  fill();
+  return card;
+}
+
 // --- goal form -----------------------------------------------------------------------------------------------------
 
 async function renderGoalForm() {
@@ -686,7 +1127,7 @@ async function renderGoalForm() {
   try {
     courses = await get("/courses");
   } catch (err) {
-    return show(h("h1", { text: "New goal" }), errorBox(err));
+    return show(pageHeader(null, "New goal"), errorBox(err));
   }
   const subject = courses.length
     ? h("select", { id: "subject", "data-testid": "subject" }, courses.map((c) => h("option", { value: c.course_id }, c.title)))
@@ -746,18 +1187,20 @@ async function renderGoalForm() {
       },
     },
   }, feedback,
-  h("label", { for: "subject", text: courses.length ? "Course" : "Subject" }), subject,
-  h("label", { for: "level", text: "Level you want to reach" }), level,
+  h("div", { class: "form-grid" },
+    h("div", {}, h("label", { for: "subject", text: courses.length ? "Course" : "Subject" }), subject),
+    h("div", {}, h("label", { for: "level", text: "Level you want to reach" }), level)),
   h("label", { for: "title", text: "Goal" }), title,
   h("label", { for: "date", text: "Target date (optional)" }), date,
   h("p", {}), h("button", { type: "submit", "data-testid": "save-goal" }, "Save goal"));
-  show(h("h1", { text: "New goal" }), h("div", { class: "card" }, form));
+  show(h("div", { class: "auth" }, pageHeader("My Learning", "New goal", "Pick what you want to reach. We plan the lessons to get there."),
+    h("div", { class: "card" }, form)));
 }
 
 // --- a learning cycle: lesson, diagnostic, session, evaluation -----------------------------------------------------
 
 async function renderCycle(cycleId, view) {
-  if (!location.hash.startsWith(`#/cycle/${encodeURIComponent(cycleId)}`)) return; // the learner moved on
+  if (!location.hash.startsWith(`#/cycle/${encodeURIComponent(cycleId)}`)) { app.refocus = null; return; } // the learner moved on
   const generation = app.view;
   const show = painter();
   if (!view) show(busy("Loading…"));
@@ -765,28 +1208,37 @@ async function renderCycle(cycleId, view) {
   try {
     cycle = cycle || await get(`/learning-cycles/${encodeURIComponent(cycleId)}`);
   } catch (err) {
-    return show(h("h1", { text: "Learning session" }), errorBox(err));
+    return show(h("div", { class: "reader" }, h("h1", { text: "Learning session" }), errorBox(err)));
   }
-  const header = [
-    h("p", { class: "muted small" }, ACTION_LABELS[cycle.action.action] || cycle.action.action),
+  const header = h("div", { class: "session-head" },
+    h("a", { class: "back-link", href: "#/", "data-testid": "back-today" }, "← Today"),
+    h("span", { class: "eyebrow" }, ACTION_LABELS[cycle.action.action] || cycle.action.action),
     h("h1", { text: cycle.action.objective_description || "Learning session" }),
-    stepper(cycle),
-  ];
+    stepper(cycle));
   const lesson = cycle.steps.find((s) => s.kind === "LESSON" && s.status === "COMPLETED" && s.child_id);
   const lessonLink = lesson
-    ? h("a", { class: "button secondary", href: `#/lesson/${encodeURIComponent(lesson.child_id)}`, "data-testid": "read-lesson" }, "Read the lesson")
+    ? h("a", { class: "button secondary", href: `#/lesson/${encodeURIComponent(lesson.child_id)}`, "data-testid": "read-lesson" }, icon("book"), "Read the lesson")
     : null;
   const body = await cycleBody(cycle, lessonLink);
-  const footer = ACTIVE.has(cycle.status) ? h("p", { class: "small" }, h("button", {
+  const footer = ACTIVE.has(cycle.status) ? h("p", { class: "session-foot" }, h("button", {
     type: "button", class: "link", "data-testid": "cancel",
     on: {
       click: async () => {
-        if (!window.confirm("Stop this learning session? Your answers so far are kept.")) return;
-        try { renderCycle(cycleId, await post(`/learning-cycles/${encodeURIComponent(cycleId)}/cancel`)); } catch (err) { show(header, errorBox(err)); }
+        const gen = app.view;
+        const ok = await confirmDialog({ title: "Stop this learning session?", text: "Your answers so far are kept. You can start a new session from Today.",
+          confirm: "Stop the session", cancel: "Keep going", danger: true });
+        if (!ok || gen !== app.view) return;
+        try { renderCycle(cycleId, await post(`/learning-cycles/${encodeURIComponent(cycleId)}/cancel`)); } catch (err) { show(h("div", { class: "reader" }, header, errorBox(err))); }
       },
     },
   }, "Stop this session")) : null;
-  show(header, body, footer);
+  show(h("div", { class: "reader" }, header, body, footer));
+  const refocus = app.refocus;
+  app.refocus = null; // for this rendering only, painted or not
+  if (refocus && generation === app.view) {
+    const target = document.querySelector(refocus);
+    if (target) target.focus({ preventScroll: true });
+  }
   // A newer rendering (two routes in a row, e.g. the start's own and a hash change) owns the page and its stream:
   // this one painted nothing, so it must not take the stream over (its progress would go to a panel never shown).
   if (generation !== app.view) return;
@@ -804,7 +1256,7 @@ async function renderCycle(cycleId, view) {
     resuming = true;
     post(`/learning-cycles/${encodeURIComponent(cycleId)}/resume`)
       .then((v) => { if (app.cyclePage === page) renderCycle(cycleId, v); })
-      .catch((err) => { if (app.cyclePage === page) show(header, errorBox(err)); });
+      .catch((err) => { if (app.cyclePage === page) show(h("div", { class: "reader" }, header, errorBox(err))); });
   };
   const poll = () => {
     app.polling = setTimeout(() => (cycle.busy_until ? renderCycle(cycleId) : resume()), cycle.busy_until ? 2000 : 300);
@@ -820,15 +1272,18 @@ async function renderCycle(cycleId, view) {
     },
     progress: (d) => panel.add(d),
     end: (v) => renderCycle(cycleId, v),
-    lost: () => show(header, errorBox({ status: 404 })),
+    lost: () => show(h("div", { class: "reader" }, header, errorBox({ status: 404 }))),
     fallback: () => { if (!resuming) poll(); },
   });
 }
 
-function stepper(cycle) {
+function stepper(cycle, compact) {
   const current = cycle.steps.find((s) => s.status !== "COMPLETED");
-  return h("ol", { class: "steps", "aria-label": "Steps" }, cycle.steps.map((s) =>
-    h("li", { class: s.status === "COMPLETED" ? "done" : s === current ? "current" : "" }, STEP_LABELS[s.kind] || s.kind)));
+  return h("ol", { class: compact ? "steps compact" : "steps", "aria-label": "Steps" }, cycle.steps.map((s) => {
+    const state = s.status === "COMPLETED" ? "done" : s === current ? "current" : "";
+    return h("li", { class: state, "aria-current": state === "current" ? "step" : null },
+      STEP_LABELS[s.kind] || s.kind, state === "done" ? h("span", { class: "visually-hidden" }, " (done)") : null);
+  }));
 }
 
 async function cycleBody(cycle, lessonLink) {
@@ -854,15 +1309,20 @@ async function cycleBody(cycle, lessonLink) {
     }, teacher ? "Check again" : "Try again");
     const message = teacher ? "Your teacher reviews this lesson before you see it. Check again later."
       : (cycle.failure && cycle.failure.message) || "Something went wrong.";
-    return h("div", { class: "card", "data-testid": teacher ? "awaiting-teacher" : "blocked" },
-      h("p", { class: "notice", text: message }), feedback, button);
+    return h("div", { class: "card state-card", "data-testid": teacher ? "awaiting-teacher" : "blocked" },
+      h("span", { class: "state-icon" }, icon(teacher ? "clock" : "alert")),
+      h("h2", { text: teacher ? "Waiting for your teacher" : "This session is paused" }),
+      h("p", { class: teacher ? "notice info" : "notice", text: message }),
+      teacher ? h("p", { class: "muted small" }, "Meanwhile, look back at your progress or earlier lessons in History.") : null,
+      feedback, h("div", { class: "row" }, button, teacher ? h("a", { class: "button secondary", href: "#/history" }, "Open History") : null));
   }
   if (cycle.status === "FAILED") {
-    return h("div", { class: "card" }, h("div", { class: "error", text: (cycle.failure && cycle.failure.message) || "This session could not be completed." }),
+    return h("div", { class: "card state-card" }, h("div", { class: "error", text: (cycle.failure && cycle.failure.message) || "This session could not be completed." }),
       h("a", { class: "button", href: "#/" }, "Back to today"));
   }
   if (cycle.status === "CANCELLED") {
-    return h("div", { class: "card" }, h("p", {}, "This session was stopped."), h("a", { class: "button", href: "#/" }, "Back to today"));
+    return h("div", { class: "card state-card", "data-testid": "cancelled" }, h("h2", { text: "Session stopped" }),
+      h("p", {}, "This session was stopped. Your answers so far are kept."), h("a", { class: "button", href: "#/" }, "Back to today"));
   }
   if (cycle.status === "COMPLETED") return outcomeCard(cycle, lessonLink);
   const prompt = cycle.prompt;
@@ -877,7 +1337,7 @@ function respondKey(cycle) {
   return ref;
 }
 
-async function respond(cycle, payload, feedback, controls) {
+async function respond(cycle, payload, feedback, controls, refocus) {
   const ref = respondKey(cycle);
   controls.forEach((c) => { c.disabled = true; });
   feedback.replaceChildren(busy("Sending…"));
@@ -886,6 +1346,7 @@ async function respond(cycle, payload, feedback, controls) {
     const view = await post(`/learning-cycles/${encodeURIComponent(cycle.cycle_id)}/responses`,
       { client_response_id: app.pending[ref], ...payload }).finally(watch.stop); // a refused POST closes it too
     delete app.pending[ref];
+    app.refocus = refocus || null;
     renderCycle(cycle.cycle_id, view);
   } catch (err) {
     if (err.status === 409) { delete app.pending[ref]; return renderCycle(cycle.cycle_id); }
@@ -898,19 +1359,31 @@ async function respond(cycle, payload, feedback, controls) {
 function sheetForm(cycle, prompt, lessonLink) {
   const diagnostic = prompt.kind === "DIAGNOSTIC_QUESTIONS";
   const fields = [];
+  const total = prompt.questions.length;
+  const counter = h("span", { class: "sheet-count", "data-testid": "answered", "aria-live": "polite" });
+  const bar = h("span");
+  const track = h("div", { class: "meter", "aria-hidden": "true" }, bar);
+  const recount = () => {
+    const done = fields.filter((f) => f.read()).length;
+    counter.textContent = `${done} of ${total} answered`;
+    bar.style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+  };
   const questions = prompt.questions.map((q, i) => {
     const name = `q${i}`;
     let input;
     if (Array.isArray(q.choices) && q.choices.length) {
-      input = h("div", { role: "radiogroup" }, q.choices.map((choice, j) =>
+      input = h("div", { role: "radiogroup", "aria-labelledby": `${name}-label` }, q.choices.map((choice, j) =>
         h("label", { class: "choice" }, h("input", { type: "radio", name, value: choice, id: `${name}-${j}` }), choice)));
       fields.push({ q, read: () => (input.querySelector("input:checked") || {}).value || "" });
     } else {
-      input = h("input", { type: "text", id: name, autocomplete: "off", "data-testid": "sheet-answer" });
+      input = h("input", { type: "text", id: name, autocomplete: "off", "aria-labelledby": `${name}-label`, "data-testid": "sheet-answer" });
       fields.push({ q, read: () => input.value.trim() });
     }
-    return h("div", { class: "question" }, h("p", {}, `${i + 1}. `, q.prompt), input);
+    input.addEventListener("input", recount);
+    input.addEventListener("change", recount);
+    return h("div", { class: "question" }, h("p", { id: `${name}-label` }, h("span", { class: "q-num" }, `${i + 1}. `), q.prompt), input);
   });
+  recount();
   const feedback = h("div");
   const submit = h("button", { type: "submit", "data-testid": "submit-sheet" }, "Send answers");
   const form = h("form", {
@@ -925,14 +1398,19 @@ function sheetForm(cycle, prompt, lessonLink) {
         respond(cycle, { answers }, feedback, [submit]);
       },
     },
-  }, questions, feedback, submit);
-  return h("div", { class: "card", "data-testid": diagnostic ? "diagnostic" : "evaluation" },
-    h("h2", { text: diagnostic ? "Quick check: where are you starting from?" : "Show what you learned" }),
+  }, questions, feedback, h("div", { class: "row sheet-submit" }, submit));
+  return h("div", { class: "card exercise", "data-testid": diagnostic ? "diagnostic" : "evaluation" },
+    h("div", { class: "row spread exercise-head" },
+      h("div", {}, h("span", { class: "eyebrow" }, diagnostic ? "Quick check" : "Check"),
+        h("h2", { text: diagnostic ? "Where are you starting from?" : "Show what you learned" })),
+      counter),
+    track,
     h("p", { class: "muted" }, diagnostic
       ? "Answer what you can. Your answers decide what the lesson focuses on."
       : "Your answers are graded and update your progress."),
     !diagnostic && lessonLink ? h("p", { class: "muted small" }, "The lesson stays available, but answers you are asked for are hidden while you answer.") : null,
-    form);
+    form,
+    !diagnostic && lessonLink ? h("div", { class: "row exercise-aside" }, lessonLink) : null);
 }
 
 async function sessionView(cycle, lessonLink) {
@@ -942,7 +1420,7 @@ async function sessionView(cycle, lessonLink) {
   if (step && step.child_id) {
     try { turns = (await get(`/teaching-sessions/${encodeURIComponent(step.child_id)}`)).turns; } catch (_) { /* the prompt's turns are enough */ }
   }
-  const chat = h("div", { class: "chat", "data-testid": "chat" }, turns.map((t) =>
+  const chat = h("div", { class: "chat", "data-testid": "chat", role: "log", "aria-label": "Practice conversation" }, turns.map((t) =>
     h("div", { class: t.speaker === "LEARNER" ? "bubble learner" : "bubble teacher" },
       h("span", { class: "who" }, t.speaker === "LEARNER" ? "You" : "Teacher"), t.content)));
   const q = prompt.question;
@@ -951,42 +1429,60 @@ async function sessionView(cycle, lessonLink) {
   const send = h("button", { type: "submit", "data-testid": "send" }, "Send answer");
   const ask = h("button", { type: "button", class: "secondary", "data-testid": "ask" }, "Ask the teacher");
   const stop = h("button", { type: "button", class: "link", "data-testid": "stop" }, "I want to stop here");
-  const choices = q && q.choices && q.choices.length ? h("div", { class: "row" }, q.choices.map((c) =>
-    h("button", { type: "button", class: "secondary", "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls) } }, c))) : null;
+  const choices = q && q.choices && q.choices.length ? h("div", { class: "row choice-row", role: "group", "aria-label": "Answer choices" }, q.choices.map((c) =>
+    h("button", { type: "button", class: "secondary", "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls, "#reply") } }, c))) : null;
   const controls = [send, ask, stop, ...(choices ? [...choices.children] : [])];
+  const hint = h("p", { class: "hint", id: "reply-hint", "data-testid": "reply-hint" }, "Type your answer and press Send, or type a question and press Ask the teacher.");
+  text.setAttribute("aria-describedby", "reply-hint");
   ask.addEventListener("click", () => {
-    if (!text.value.trim()) { text.focus(); text.placeholder = "Type your question for the teacher"; return; }
-    respond(cycle, { answer: text.value.trim(), kind: "question" }, feedback, controls);
+    if (!text.value.trim()) {
+      hint.textContent = "Type your question for the teacher first, then press Ask the teacher.";
+      hint.classList.add("attention");
+      text.focus();
+      return;
+    }
+    respond(cycle, { answer: text.value.trim(), kind: "question" }, feedback, controls, "#reply");
   });
-  stop.addEventListener("click", () => {
-    if (window.confirm("End the practice now? It counts what you answered so far.")) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
+  stop.addEventListener("click", async () => {
+    const gen = app.view;
+    const ok = await confirmDialog({ title: "End the practice now?", text: "It counts what you answered so far.",
+      confirm: "End the practice", cancel: "Keep practising" });
+    if (ok && gen === app.view && stop.isConnected) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
   });
   const form = h("form", {
+    class: "composer",
     on: {
       submit: (e) => {
         e.preventDefault();
-        if (!text.value.trim()) return;
-        respond(cycle, { answer: text.value.trim(), kind: "answer" }, feedback, controls);
+        if (!text.value.trim()) { text.focus(); return; }
+        respond(cycle, { answer: text.value.trim(), kind: "answer" }, feedback, controls, "#reply");
       },
     },
-  }, choices, h("label", { for: "reply", text: choices ? "Or type your answer, or a question" : "Your answer, or a question for the teacher" }), text,
-  h("p", {}), h("div", { class: "row" }, send, ask, stop));
-  return h("div", {},
-    h("div", { class: "card" }, chat, q ? h("p", { class: "muted small", "data-testid": "question" },
-      `Question at difficulty ${q.difficulty}${q.hint_level ? `, hint ${q.hint_level}` : ""}`) : null, feedback, form),
-    lessonLink ? h("p", {}, lessonLink) : null);
+  }, choices, h("label", { for: "reply", text: choices ? "Or type your answer, or a question" : "Your answer, or a question for the teacher" }), text, hint,
+  h("div", { class: "row composer-actions" }, send, ask, h("span", { class: "spacer" }), stop));
+  return h("div", { class: "practice" },
+    h("div", { class: "card practice-card" },
+      h("div", { class: "row spread exercise-head" }, h("div", {}, h("span", { class: "eyebrow" }, "Practice"),
+        h("h2", { text: "Practise with your teacher" })),
+      q && q.hint_level ? h("span", { class: "badge info", "data-testid": "question" }, "With a hint") : null),
+      chat, feedback, form),
+    lessonLink ? h("p", { class: "row exercise-aside" }, lessonLink) : null);
 }
 
 function outcomeCard(cycle, lessonLink) {
   const outcome = cycle.outcome || {};
-  const names = (app.profile && app.profile.concepts) || {};
-  const changes = (outcome.mastery_changes || []).map((c) => h("li", {},
-    `${(names[c.concept_id] && names[c.concept_id].name) || c.concept_id}: ${percent(c.before)} → ${percent(c.after)}`));
+  const changes = (outcome.mastery_changes || []).map((c) => {
+    const up = c.after >= c.before;
+    return h("li", { class: "change" },
+      h("div", { class: "row spread" }, h("span", { class: "change-name" }, conceptName(c.concept_id)),
+        h("span", { class: up ? "change-delta up" : "change-delta" }, `${percent(c.before)} → ${percent(c.after)}`)),
+      meter(c.after, false, conceptName(c.concept_id)));
+  });
   const next = outcome.next_action;
-  return h("div", { class: "card highlight", "data-testid": "outcome" },
-    h("span", { class: "badge good" }, "Done"),
+  return h("div", { class: "card highlight hero outcome", "data-testid": "outcome" },
+    h("span", { class: "badge good" }, icon("check"), "Done"),
     h("h2", { text: RESULT_LABELS[outcome.result] || "Finished" }),
-    changes.length ? [h("h3", { text: "Your mastery" }), h("ul", { class: "plain" }, changes)] : null,
+    changes.length ? [h("h3", { text: "Your mastery" }), h("ul", { class: "change-list" }, changes)] : null,
     next ? h("p", { class: "muted" }, "Next up: ", next.objective_description || ACTION_LABELS[next.action]) : null,
     h("div", { class: "row" }, h("a", { class: "button", href: "#/", "data-testid": "home" }, "Back to today"), lessonLink));
 }
@@ -997,75 +1493,126 @@ async function renderLesson(lessonId) {
   const show = painter();
   show(busy("Loading the lesson…"));
   const r = await api("GET", `/lessons/${encodeURIComponent(lessonId)}/reading`, undefined, { allow: [409] }).catch((err) => ({ error: err }));
-  if (r.error) return show(h("h1", { text: "Lesson" }), errorBox(r.error));
-  if (r.status === 409) return show(h("h1", { text: "Lesson" }), h("p", { class: "notice" }, "This lesson is still being prepared."));
+  const back = h("p", { class: "back-row" }, h("button", { type: "button", class: "link back-link", "data-testid": "back", on: { click: () => history.back() } }, "← Back"));
+  if (r.error) return show(back, h("h1", { text: "Lesson" }), errorBox(r.error));
+  if (r.status === 409) return show(back, h("h1", { text: "Lesson" }), h("p", { class: "notice info" }, "This lesson is still being prepared."));
   const d = r.data;
+  const titled = d.sections.filter((s) => s.heading);
+  const sectionId = (i) => `lesson-section-${i}`;
+  // A table of contents for longer lessons: buttons that scroll to the section (an in-page link would change the
+  // hash, which is the page's route).
+  const toc = titled.length >= 3 ? h("nav", { class: "lesson-toc", "aria-label": "In this lesson", "data-testid": "lesson-toc" },
+    h("p", { class: "group-label" }, "In this lesson"),
+    h("ol", {}, d.sections.map((s, i) => (s.heading ? h("li", {}, h("button", {
+      type: "button", class: "link",
+      on: { click: () => { const el = document.getElementById(sectionId(i)); if (el) { el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); } } },
+    }, s.heading)) : null)))) : null;
   const article = h("article", { class: "lesson", "data-testid": "lesson" },
-    h("p", { class: "muted small" }, d.level ? `Level ${d.level}` : ""),
-    h("h1", { text: d.title || "Lesson" }),
+    h("header", { class: "lesson-head" },
+      h("div", { class: "row" }, d.level ? h("span", { class: "badge", "data-testid": "lesson-level" }, `Level ${d.level}`) : null,
+        h("span", { class: "muted small" }, plural(d.sections.length, "section"))),
+      h("h1", { text: d.title || "Lesson" })),
     d.withheld ? h("p", { class: "notice small", "data-testid": "withheld" }, d.question_open
       ? "Some lines are hidden while you answer a question. Come back after answering to read them."
       : "A few lines are hidden because they give away answers you will be asked for.") : null,
-    d.objectives.length ? [h("h2", { text: "You will learn to" }), h("ul", { class: "plain" }, d.objectives.map((o) => h("li", { text: o })))] : null,
-    d.introduction.length ? h("p", { text: d.introduction.join(" ") }) : null);
-  for (const s of d.sections) {
-    const section = h("section", { "data-testid": "section" }, s.heading ? h("h2", { text: s.heading }) : null,
+    d.objectives.length ? h("div", { class: "lesson-goals" }, h("h2", { text: "You will learn to" }),
+      h("ul", { class: "check-list" }, d.objectives.map((o) => h("li", {}, icon("check"), h("span", { text: o }))))) : null,
+    d.introduction.length ? h("p", { class: "lesson-intro", text: d.introduction.join(" ") }) : null,
+    toc);
+  d.sections.forEach((s, i) => {
+    const section = h("section", { "data-testid": "section", id: sectionId(i), tabindex: "-1" }, s.heading ? h("h2", { text: s.heading }) : null,
       s.paragraphs.length ? h("p", { text: s.paragraphs.join(" ") }) : null,
-      s.examples.length ? [h("h3", { text: "Examples" }), h("ul", { class: "plain" }, s.examples.map((x) => h("li", { text: x })))] : null,
-      s.analogy ? h("p", { class: "analogy", text: s.analogy }) : null);
+      s.examples.length ? h("div", { class: "examples" }, h("h3", { text: "Examples" }),
+        h("ul", { class: "example-list" }, s.examples.map((x) => h("li", { text: x })))) : null,
+      s.analogy ? h("aside", { class: "analogy", "aria-label": "Think of it like this" }, h("strong", {}, "Think of it like this"), h("p", { text: s.analogy })) : null);
     for (const img of s.images) {
       const el = h("img", { alt: img.description || "", "data-testid": "image" });
-      section.append(el);
-      blobUrl(`/artifacts/${encodeURIComponent(img.artifact_id)}/content`).then((url) => { el.src = url; }).catch(() => el.remove());
+      section.append(h("figure", {}, el, img.description ? h("figcaption", { class: "muted small", text: img.description }) : null));
+      blobUrl(`/artifacts/${encodeURIComponent(img.artifact_id)}/content`).then((url) => { el.src = url; }).catch(() => el.closest("figure").remove());
     }
     article.append(section);
-  }
-  if (d.summary.length) article.append(h("h2", { text: "Summary" }), h("p", { text: d.summary.join(" ") }));
+  });
+  if (d.summary.length) article.append(h("section", { class: "lesson-summary", "data-testid": "lesson-summary" }, h("h2", { text: "Summary" }), h("p", { text: d.summary.join(" ") })));
   if (d.references.length) {
     article.append(h("h2", { text: "Sources" }), h("ul", { class: "plain small" }, d.references.map((ref) => h("li", {},
       ref.url ? h("a", { href: ref.url, target: "_blank", rel: "noopener noreferrer" }, ref.title) : ref.title,
       ref.publisher ? ` · ${ref.publisher}` : ""))));
   }
-  show(h("p", {}, h("button", { type: "button", class: "link small", on: { click: () => history.back() } }, "← Back")),
-    h("div", { class: "card" }, article));
+  show(h("div", { class: "reader" }, back, h("div", { class: "card lesson-card" }, article)));
 }
 
-// --- progress and history ------------------------------------------------------------------------------------------
+// --- progress ------------------------------------------------------------------------------------------------------
 
 async function renderProgress() {
   const show = painter();
-  show(busy("Loading…"));
+  show(loading());
   let progress, profile, goals;
   try {
     [progress, profile, goals] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`)]);
   } catch (err) {
-    return show(h("h1", { text: "Progress" }), errorBox(err));
+    return show(pageHeader(null, "Progress"), errorBox(err));
   }
   app.profile = profile;
-  const name = (id) => (profile.concepts[id] && profile.concepts[id].name) || id;
-  const list = (title, ids, testid) => h("div", { class: "card", "data-testid": testid }, h("h3", { text: title }),
-    ids.length ? h("ul", { class: "plain" }, ids.map((id) => h("li", { text: name(id) }))) : h("p", { class: "muted small" }, "None yet."));
-  const curricula = await Promise.all(goals.filter((g) => g.status !== "CANCELLED").map((g) =>
-    get(`/goals/${encodeURIComponent(g.goal_id)}/curriculum`, { allow: [404] }).then((r) => [g, r.status === 404 ? null : r.data]).catch(() => [g, null])));
-  const nodes = [h("h1", { text: "Progress" }),
-    h("div", { class: "card", "data-testid": "summary" },
-      h("div", { class: "row spread" }, h("strong", {}, "Average mastery"), h("span", {}, percent(progress.average_mastery))),
-      meter(progress.average_mastery),
-      h("p", { class: "muted small" }, `${plural(progress.lessons_completed, "lesson")} completed · ${plural(progress.assessments_taken, "check")} taken`)),
-    list("Mastered", progress.mastered, "mastered"), list("Needs work", progress.weak, "weak"),
-    list("Due for review", progress.due_for_review, "due")];
-  for (const [g, cur] of curricula) {
-    if (!cur) continue;
-    const statusClass = (s) => (s === "MASTERED" ? "badge good" : s === "IN_PROGRESS" ? "badge warn" : s === "BLOCKED" ? "badge bad" : "badge");
-    nodes.push(h("h2", { text: g.title }), h("div", { class: "card", "data-testid": "curriculum" }, h("table", {},
-      h("tbody", {}, cur.objectives.map((o) => h("tr", {},
-        h("td", {}, h("div", { text: o.name }), meter(o.current_mastery / (o.target_mastery || 1), o.status === "MASTERED")),
-        h("td", {}, h("span", { class: statusClass(o.status) }, o.status.replace(/_/g, " ").toLowerCase()))))))));
+  const name = (id) => conceptName(id, profile);
+  const list = (title, ids, testid, empty, iconName) => h("div", { class: "card concept-card", "data-testid": testid },
+    h("h3", {}, icon(iconName), h("span", {}, title), h("span", { class: "count" }, String(ids.length))),
+    ids.length ? h("ul", { class: "plain" }, ids.map((id) => h("li", { text: name(id) }))) : h("p", { class: "muted small" }, empty));
+  const curricula = await Promise.all(goals.filter((g) => g.status !== "CANCELLED").map((g) => curriculumOf(g).then((c) => [g, c])));
+  const subjects = (progress.subjects || []).filter((s) => s.estimated_level || s.target_level);
+  show(pageHeader("How you're doing", "Progress", "Your mastery, your path through each goal and how your checks went."),
+    h("div", { class: "card summary", "data-testid": "summary" },
+      h("div", { class: "summary-main" },
+        h("span", { class: "group-label" }, "Average mastery"),
+        h("span", { class: "summary-value" }, percent(progress.average_mastery)),
+        meter(progress.average_mastery, false, "Average mastery"),
+        h("p", { class: "muted small" }, `${plural(progress.lessons_completed, "lesson")} completed · ${plural(progress.assessments_taken, "check")} taken`)),
+      subjects.length ? h("div", { class: "levels", "data-testid": "levels" }, subjects.map((s) => h("div", { class: "level" },
+        h("span", { class: "group-label" }, s.subject.charAt(0).toUpperCase() + s.subject.slice(1)),
+        h("span", { class: "level-pair" }, h("span", { class: "muted small" }, "Now"),
+          h("span", { class: "badge", "data-testid": "level-now" }, s.estimated_level || "not placed yet"),
+          s.target_level ? [h("span", { class: "muted", "aria-hidden": "true" }, "→"), h("span", { class: "muted small" }, "Target"),
+            h("span", { class: "badge violet", "data-testid": "level-target" }, s.target_level)] : null)))) : null),
+    h("div", { class: "concept-grid" },
+      list("Mastered", progress.mastered, "mastered", "None yet. Keep going!", "check"),
+      list("Needs work", progress.weak, "weak", "Nothing stands out.", "alert"),
+      list("Due for review", progress.due_for_review, "due", "Nothing is due.", "review")),
+    curricula.filter(([, c]) => c).map(([g, cur]) => h("section", { "aria-label": g.title }, sectionHead(g.title, null), pathCard(cur))),
+    h("section", { "aria-labelledby": "feedback-title" }, sectionHead("Check results", "feedback-title"), checksCard(profile)),
+    h("section", { "aria-labelledby": "data-title" }, sectionHead("Your data", "data-title"), dataCard()));
+}
+
+// A goal's path: its objectives in order, as steps done, current and still to come.
+function pathCard(cur) {
+  const p = cur.progress;
+  return h("div", { class: "card", "data-testid": "curriculum" },
+    h("div", { class: "row spread" }, h("span", { class: "muted small" }, `${p.mastered} of ${p.required} skills mastered`),
+      p.goal_complete ? h("span", { class: "badge good" }, "Goal complete") : h("span", { class: "badge" }, `${Math.round(p.percent_complete)}%`)),
+    meter(p.percent_complete / 100, p.goal_complete, "Goal progress"),
+    h("ol", { class: "path" }, cur.objectives.slice().sort((a, b) => a.order - b.order).map((o) =>
+      h("li", { class: `path-step ${o.status.toLowerCase()}`, "data-testid": "objective-step" },
+        h("span", { class: "path-dot", "aria-hidden": "true" }),
+        h("div", { class: "path-body" },
+          h("div", { class: "row spread" }, h("strong", { text: o.name }), objectiveBadge(o.status)),
+          meter(o.current_mastery / (o.target_mastery || 1), o.status === "MASTERED", o.name))))));
+}
+
+// Past checks as the learner may see them (AnswerOutcomeView: right or wrong, never the expected answer).
+function checksCard(profile) {
+  const checks = (profile.assessments || []).filter((a) => a.evaluations.length).slice().sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (!checks.length) {
+    return h("div", { "data-testid": "checks" }, emptyState("No checks yet", "When you answer a quick check or a check, how it went shows here."));
   }
-  nodes.push(h("h2", { text: "Your assignments" }), assignmentsCard());
-  nodes.push(h("h2", { text: "Your classes" }), classesCard());
-  nodes.push(h("h2", { text: "Your data" }), dataCard());
-  show(nodes);
+  return h("div", { class: "card", "data-testid": "checks" }, h("ul", { class: "item-list" }, checks.slice(0, 8).map((a) => {
+    const right = a.evaluations.filter((e) => e.correct).length;
+    const total = a.evaluations.length;
+    const up = a.mastery_changes.filter((c) => c.after > c.before).length;
+    return h("li", { "data-testid": "check-result" },
+      h("div", { class: "row spread" }, h("strong", {}, label(CHECK_LABELS, a.kind)),
+        h("span", { class: right === total ? "badge good" : right * 2 >= total ? "badge" : "badge warn", "data-testid": "score" }, `${right} of ${total} correct`)),
+      meter(total ? right / total : 0, right === total, "Score"),
+      h("p", { class: "muted small" }, when(a.at), a.estimated_level ? ` · level ${a.estimated_level}` : "",
+        up ? ` · ${plural(up, "skill")} improved` : ""));
+  })));
 }
 
 // MVP item 9: the learner deletes everything stored about them. Two steps (open, then type DELETE), because it cannot
@@ -1099,7 +1646,7 @@ function dataCard() {
   feedback, h("label", { for: "confirm-delete", text: "Type DELETE to confirm" }), confirm, h("p", {}),
   h("div", { class: "row" },
     h("button", { type: "submit", class: "danger", "data-testid": "delete-data" }, "Delete everything"),
-    h("button", { type: "button", class: "secondary", on: { click: () => { form.hidden = true; open.hidden = false; } } }, "Keep my data")));
+    h("button", { type: "button", class: "secondary", on: { click: () => { form.hidden = true; open.hidden = false; open.focus(); } } }, "Keep my data")));
   const open = h("button", {
     type: "button", class: "secondary", "data-testid": "open-delete",
     on: { click: () => { form.hidden = false; open.hidden = true; confirm.focus(); } },
@@ -1114,87 +1661,114 @@ function renderDeleted() {
   store("sessionStorage", LEARNER_KEY, null);
   app.learnerId = null;
   app.profile = null;
-  document.getElementById("nav").hidden = true;
-  show(h("h1", { text: "Your data has been deleted" }), h("div", { class: "card", "data-testid": "deleted" },
+  setShell(false);
+  show(pageHeader(null, "Your data has been deleted"), h("div", { class: "card", "data-testid": "deleted" },
     h("p", {}, "Everything the Teaching Agent kept about your learning is gone. If you come back, you start from the beginning."),
     h("button", { type: "button", on: { click: () => { location.hash = "#/"; location.reload(); } } }, "Start again")));
 }
 
-// A teacher's class: the learner joins with the code the teacher gave them, which lets that teacher see (never change)
-// their progress on the teacher dashboard.
-function assignmentsCard() {
-  const card = h("div", { class: "card", "data-testid": "assignments" }, busy("Loading…"));
-  get(`${L()}/assignments`).then((items) => {
-    card.replaceChildren(items.length ? h("ul", { class: "plain" }, items.map((a) => h("li", { "data-testid": "assignment" },
-      h("div", { class: "row spread" }, h("strong", { text: a.title }),
-        h("span", { class: "row" }, assignmentBadges(a),
-          h("span", { class: a.progress.status === "COMPLETED" ? "badge good" : "badge" },
-            a.assignment_status === "CANCELLED" ? "cancelled" : a.progress.status.replace(/_/g, " ").toLowerCase()))),
-      h("p", { class: "muted small" }, `${a.class_name} · due ${fmtDate(a.due_at)}` +
-        (a.progress.planned ? ` · ${a.progress.objectives_mastered} of ${a.progress.objectives_required} objectives` : "")))))
-      : h("p", { class: "muted small" }, "No assignments from your classes."));
-  }).catch((err) => card.replaceChildren(errorBox(err)));
-  return card;
-}
+// --- history: one timeline of sessions, lessons and checks ----------------------------------------------------------
 
-function classesCard() {
-  const card = h("div", { class: "card", "data-testid": "classes" }, busy("Loading…"));
-  const code = h("input", { type: "text", id: "join-code", maxlength: 64, autocomplete: "off", "data-testid": "join-code" });
-  const feedback = h("div");
-  const fill = async () => {
-    let classes;
-    try {
-      classes = await get(`${L()}/classes`);
-    } catch (err) {
-      return card.replaceChildren(errorBox(err));
-    }
-    const form = h("form", {
-      on: {
-        submit: async (e) => {
-          e.preventDefault();
-          if (!code.value.trim()) return;
-          const button = form.querySelector("button");
-          button.disabled = true;
-          try {
-            await post(`${L()}/classes`, { join_code: code.value.trim() });
-            code.value = "";
-            feedback.replaceChildren();
-            fill();
-          } catch (err) {
-            feedback.replaceChildren(err.status === 404
-              ? h("div", { class: "error", role: "alert", "data-testid": "error" }, "That code was not recognised. Check it with your teacher.")
-              : errorBox(err));
-            button.disabled = false;
-          }
-        },
-      },
-    }, feedback, h("label", { for: "join-code", text: "Join a class with your teacher's code" }), code,
-    h("p", { class: "muted small" }, "Your teacher will see your progress. They cannot change anything."),
-    h("button", { type: "submit", class: "secondary", "data-testid": "join-class" }, "Join"));
-    card.replaceChildren(
-      classes.length ? h("ul", { class: "plain" }, classes.map((c) => h("li", { "data-testid": "enrollment", text: c.name })))
-        : h("p", { class: "muted small" }, "You are not in a class."),
-      form);
-  };
-  fill();
-  return card;
-}
+const HISTORY_FILTERS = [["all", "All"], ["session", "Sessions"], ["lesson", "Lessons"], ["check", "Checks"]];
 
 async function renderHistory() {
   const show = painter();
-  show(busy("Loading…"));
-  let cycles;
+  show(loading());
+  let cycles, profile;
   try {
-    cycles = await get(`${L()}/learning-cycles`);
+    [cycles, profile] = await Promise.all([get(`${L()}/learning-cycles`), get(L())]);
   } catch (err) {
-    return show(h("h1", { text: "History" }), errorBox(err));
+    return show(pageHeader(null, "History"), errorBox(err));
   }
-  const rows = cycles.slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).map((c) => h("tr", {},
-    h("td", { class: "small muted", text: fmtDate(c.created_at) }),
-    h("td", {}, h("a", { href: `#/cycle/${encodeURIComponent(c.cycle_id)}` }, c.action.objective_description || ACTION_LABELS[c.action.action])),
-    h("td", {}, h("span", { class: c.status === "COMPLETED" ? "badge good" : ACTIVE.has(c.status) ? "badge" : "badge bad" }, c.status.toLowerCase()))));
-  show(h("h1", { text: "History" }), h("div", { class: "card", "data-testid": "history" }, rows.length
-    ? h("table", {}, h("tbody", {}, rows)) : h("p", { class: "muted" }, "No learning sessions yet.")));
+  app.profile = profile;
+  const entries = [
+    ...cycles.map((c) => ({ kind: "session", at: c.created_at, cycle: c })),
+    ...(profile.lessons || []).map((l) => ({ kind: "lesson", at: l.at, lesson: l })),
+    ...(profile.assessments || []).filter((a) => a.evaluations.length).map((a) => ({ kind: "check", at: a.at, check: a })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const list = h("ol", { class: "timeline", "data-testid": "history" });
+  const EMPTY = {
+    all: ["No learning sessions yet", "Your sessions, lessons and checks show here once you start learning."],
+    session: ["No sessions yet", "A session starts when you press Start on Today."],
+    lesson: ["No lessons yet", "Each lesson you finish is kept here, to read again."],
+    check: ["No checks yet", "Your checks show here with how many you got right."],
+  };
+  const empty = h("div", { hidden: true });
+  let filter = "all";
+  const buttons = HISTORY_FILTERS.map(([key, text]) => h("button", {
+    type: "button", class: key === filter ? null : "secondary", "aria-pressed": key === filter ? "true" : "false",
+    "data-testid": `filter-${key}`, on: { click: () => { filter = key; paint(); } },
+  }, text));
+  const paint = () => {
+    buttons.forEach((b, i) => {
+      const on = HISTORY_FILTERS[i][0] === filter;
+      b.className = on ? "" : "secondary";
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    const shown = entries.filter((e) => filter === "all" || e.kind === filter);
+    list.replaceChildren(...groupByDay(shown).map(([day, items]) => h("li", { class: "timeline-day" },
+      h("h2", { class: "day-label" }, day),
+      h("ol", { class: "timeline-items" }, items.map(timelineItem)))));
+    list.hidden = !shown.length;
+    empty.hidden = shown.length > 0;
+    const [title, text] = EMPTY[filter];
+    if (shown.length) return empty.replaceChildren();
+    empty.replaceChildren(emptyState(title, text, filter !== "all"
+      ? h("button", { type: "button", class: "secondary", "data-testid": "clear-filter",
+        on: { click: () => { filter = "all"; paint(); buttons[0].focus(); } } }, "Show everything")
+      : h("a", { class: "button", href: "#/" }, "Go to Today"), "history-empty"));
+  };
+  paint();
+  show(pageHeader("Your record", "History", "Every session, lesson and check, newest first."),
+    entries.length ? h("div", { class: "segmented", role: "group", "aria-label": "Show", "data-testid": "history-filter" }, buttons) : null,
+    list, empty);
+}
+
+function groupByDay(entries) {
+  const groups = [];
+  const todayKey = new Date().toDateString();
+  const yesterdayKey = new Date(Date.now() - 86400000).toDateString();
+  for (const e of entries) {
+    const d = new Date(e.at);
+    const key = d.toDateString();
+    const text = key === todayKey ? "Today" : key === yesterdayKey ? "Yesterday"
+      : d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+    const last = groups[groups.length - 1];
+    if (last && last[2] === key) last[1].push(e);
+    else groups.push([text, [e], key]);
+  }
+  return groups.map(([text, items]) => [text, items]);
+}
+
+function timelineItem(e) {
+  const time = h("time", { datetime: e.at, class: "muted small", title: fmtDate(e.at) },
+    new Date(e.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  if (e.kind === "session") {
+    const c = e.cycle;
+    return h("li", { class: "timeline-item", "data-testid": "history-session", "data-kind": "session" },
+      h("span", { class: "timeline-icon" }, icon("play")),
+      h("div", { class: "timeline-body" },
+        h("div", { class: "row spread" }, h("a", { href: `#/cycle/${encodeURIComponent(c.cycle_id)}` },
+          c.action.objective_description || ACTION_LABELS[c.action.action]), cycleBadge(c.status)),
+        h("span", { class: "muted small" }, `${ACTION_LABELS[c.action.action] || "Session"} · `, time)));
+  }
+  if (e.kind === "lesson") {
+    const l = e.lesson;
+    return h("li", { class: "timeline-item", "data-testid": "history-lesson", "data-kind": "lesson" },
+      h("span", { class: "timeline-icon" }, icon("book")),
+      h("div", { class: "timeline-body" },
+        h("div", { class: "row spread" }, h("strong", { text: l.title || l.topic || "Lesson" }),
+          h("a", { class: "button secondary", href: `#/lesson/${encodeURIComponent(l.task_id)}`, "data-testid": "read-again" }, "Read again")),
+        h("span", { class: "muted small" }, `Lesson${l.topic ? ` · ${l.topic}` : ""} · `, time)));
+  }
+  const a = e.check;
+  const right = a.evaluations.filter((x) => x.correct).length;
+  return h("li", { class: "timeline-item", "data-testid": "history-check", "data-kind": "check" },
+    h("span", { class: "timeline-icon" }, icon("pencil")),
+    h("div", { class: "timeline-body" },
+      h("div", { class: "row spread" }, h("strong", {}, label(CHECK_LABELS, a.kind)),
+        h("span", { class: right === a.evaluations.length ? "badge good" : "badge" }, `${right} of ${a.evaluations.length} correct`)),
+      h("span", { class: "muted small" }, a.estimated_level ? `Level ${a.estimated_level} · ` : "", time)));
 }
 
 document.addEventListener("DOMContentLoaded", boot);

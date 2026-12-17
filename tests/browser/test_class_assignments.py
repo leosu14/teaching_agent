@@ -109,7 +109,7 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     teacher.get_by_test_id("error").wait_for()
     assert "no topics" in teacher.get_by_test_id("error").inner_text()
 
-    student = open_page(world.url, "/app/", world.student)
+    student = open_page(world.url, "/app/#/learning", world.student)  # goals in full are on My Learning
     card = assigned_card(student)
     card.wait_for()
     text = card.inner_text()
@@ -117,7 +117,9 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     assert "Finished actions in the past." in text
     card.get_by_test_id("pause-goal").click()
     assigned_card(student).get_by_test_id("resume-goal").wait_for()
-    assert "paused" in assigned_card(student).inner_text()
+    # a repaint of the same page: focus is back on the control (now Resume), not on the page heading
+    assert student.evaluate("document.activeElement.dataset.testid") == "resume-goal"
+    assert "Paused" in assigned_card(student).get_by_test_id("goal-status").inner_text()
     assigned_card(student).get_by_test_id("resume-goal").click()
     assigned_card(student).get_by_test_id("pause-goal").wait_for()
     assigned_card(student).get_by_test_id("goal-priority").select_option("1")
@@ -143,9 +145,9 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     assert teacher.get_by_test_id("cancel-assignment").count() == 0
     student.reload()
     assigned_card(student).wait_for()
-    assert "cancelled" in assigned_card(student).inner_text()
+    assert "Cancelled" in assigned_card(student).inner_text()
     assert assigned_card(student).get_by_test_id("pause-goal").count() == 0
-    student.goto(f"{world.url}/app/#/progress")
+    student.goto(f"{world.url}/app/#/learning")
     student.get_by_test_id("assignment").wait_for()
     assert "The preterite" in student.get_by_test_id("assignments").inner_text()
     assert teacher.problems == [] and student.problems == []  # no script error, no CSP violation
@@ -162,6 +164,6 @@ def test_the_assignment_pages_fit_a_phone(world, open_page) -> None:
         page.get_by_test_id(ready).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), path
         assert page.problems == []
-    student = open_page(world.url, "/app/", world.student, viewport=PHONE)
+    student = open_page(world.url, "/app/#/learning", world.student, viewport=PHONE)
     assigned_card(student).wait_for()
     assert student.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
