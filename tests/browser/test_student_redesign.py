@@ -16,9 +16,12 @@ from app.services.container import build_container
 from tests.browser.test_student_app import TIMEOUT, site, token_for  # noqa: F401
 from tests.learning_cycle_fixtures import LEARNER
 
-PHONE = {"width": 390, "height": 844}
+PHONE = {"width": 375, "height": 812}
 TABLET = {"width": 768, "height": 1024}
+LAPTOP = {"width": 1024, "height": 768}
 DESKTOP = {"width": 1440, "height": 900}
+WIDTHS = [PHONE, TABLET, LAPTOP, DESKTOP]
+WIDTH_IDS = ["375", "768", "1024", "1440"]
 
 
 @pytest.fixture
@@ -117,7 +120,7 @@ def test_on_a_phone_the_places_are_a_tab_bar_at_the_bottom(done, open_page, sche
 
 def test_on_a_desktop_the_places_are_in_the_top_bar(done, open_page) -> None:
     url, token, _ = done
-    for viewport in (TABLET, DESKTOP):
+    for viewport in (TABLET, LAPTOP, DESKTOP):
         page = open_page(url, token, viewport=viewport)
         page.get_by_test_id("next-action").wait_for()
         bar = box(page.get_by_test_id("tabbar"))
@@ -135,7 +138,7 @@ def test_signed_out_there_is_no_tab_bar(container, site, open_page) -> None:  # 
     assert page.get_by_test_id("tabbar").is_hidden() and page.locator("#sign-out").is_hidden()
 
 
-@pytest.mark.parametrize("viewport", [PHONE, TABLET, DESKTOP], ids=["phone", "tablet", "desktop"])
+@pytest.mark.parametrize("viewport", WIDTHS, ids=WIDTH_IDS)
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_every_page_fits_the_screen(done, open_page, viewport, scheme) -> None:
     url, token, cycle = done
@@ -424,3 +427,119 @@ def test_phone_targets_on_today_and_in_a_check(cycle_env_at, done, site, open_pa
     page.get_by_test_id("diagnostic").wait_for()
     send, form = box(page.get_by_test_id("submit-sheet")), box(page.locator("[data-testid=diagnostic] form"))
     assert send["width"] == pytest.approx(form["width"], abs=1)  # full width under the thumb
+
+
+# --- acceptance criteria of the approved plan -----------------------------------------------------------------------
+
+TARGETS = ("button:visible, a.button:visible, #nav a:visible, summary:visible, select:visible, "
+           "input[type=text]:visible, input[type=password]:visible, input[type=date]:visible, "
+           "[data-testid=manage-goals]:visible, [data-testid=back-today]:visible, .timeline-body a:visible, .task-body a:visible")
+
+
+@pytest.mark.parametrize("viewport", WIDTHS, ids=WIDTH_IDS)
+def test_every_control_is_a_44px_target(done, open_page, viewport) -> None:
+    url, token, cycle = done
+    lesson = cycle.steps[0].child_id
+    for route, ready in (("#/", "today-stats"), ("#/learning", "join-code"), ("#/progress", "your-data"),
+                         ("#/history", "history-session"), (f"#/lesson/{lesson}", "lesson"),
+                         (f"#/cycle/{cycle.cycle_id}", "outcome"), ("#/goal/new", "save-goal")):
+        page = open_page(url, token, route, viewport=viewport)
+        page.get_by_test_id(ready).first.wait_for()
+        small = [(c.evaluate("e => e.dataset.testid || e.textContent.trim().slice(0, 30)"), round(box(c)["height"]))
+                 for c in page.locator(TARGETS).all() if box(c)["height"] < 44]
+        assert small == [], (route, small)
+
+
+def test_pending_exercises_lead_today(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """Acceptance 1: a session waiting for the learner is the first thing on Today, marked as a pending exercise, and
+    any others are listed right under it (here a second one is added to the list the page reads)."""
+    env = cycle_env_at("diagnostic")
+    url, token = site(env.container, LEARNER)
+    page = open_page(url, token, "#/learning")  # any page: the route is set up before Today is opened
+    page.get_by_test_id("skills").wait_for()
+
+    def two(route):
+        cycles = route.fetch().json()
+        cycles.append(dict(cycles[0], cycle_id="second-cycle", created_at="2020-01-01T00:00:00+00:00"))
+        route.fulfill(json=cycles)
+
+    page.route(f"**/learners/{LEARNER}/learning-cycles", two)
+    page.get_by_test_id("nav-today").click()
+    hero = page.get_by_test_id("active-cycle")
+    hero.wait_for()
+    assert page.get_by_test_id("active-status").inner_text() == "Pending exercise"
+    assert "2 pending exercises" in page.locator(".page-header").inner_text()
+    pending = page.get_by_test_id("pending")
+    assert page.get_by_test_id("pending-count").inner_text() == "1"
+    assert box(hero)["y"] < box(pending)["y"] < box(page.get_by_test_id("today-stats"))["y"]  # above everything else
+    assert pending.locator("a.button").get_attribute("href") == "#/cycle/second-cycle"
+    assert page.get_by_test_id("task-session").count() == 1  # listed once, not also among today's tasks
+    assert page.problems == []
+
+
+def test_history_filters_with_nothing_to_show_offer_to_clear(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """Acceptance 3: a filter with nothing in it says what will show there, and Show everything clears it."""
+    env = cycle_env_at("diagnostic")  # one session, no finished lesson and no check yet
+    url, token = site(env.container, LEARNER)
+    page = open_page(url, token, "#/history")
+    page.get_by_test_id("history-session").wait_for()
+    for key, text in (("lesson", "No lessons yet"), ("check", "No checks yet")):
+        page.get_by_test_id(f"filter-{key}").click()
+        empty = page.get_by_test_id("history-empty")
+        empty.wait_for()
+        assert text in empty.inner_text()
+        assert page.get_by_test_id("history-session").count() == 0
+    page.get_by_test_id("clear-filter").click()
+    page.get_by_test_id("history-session").wait_for()
+    assert page.get_by_test_id("filter-all").get_attribute("aria-pressed") == "true"
+    assert page.evaluate("document.activeElement.dataset.testid") == "filter-all"
+    assert page.get_by_test_id("history-empty").count() == 0
+    assert page.problems == []
+
+
+def test_the_tab_bar_never_covers_actions(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """Acceptance 4: the last action of a page scrolls clear of the bar, and the bar steps aside while typing."""
+    env = cycle_env_at("diagnostic")
+    url, token = site(env.container, LEARNER)
+    [cycle] = env.container.learning_cycle_service.repository.for_learner(LEARNER)
+    page = open_page(url, token, f"#/cycle/{cycle.cycle_id}", viewport=PHONE)
+    page.get_by_test_id("diagnostic").wait_for()
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    stop = box(page.get_by_test_id("cancel"))
+    assert stop["y"] + stop["height"] <= box(page.get_by_test_id("tabbar"))["y"]
+    assert page.get_by_test_id("tabbar").evaluate("e => getComputedStyle(e).paddingBottom") == "4px"  # + the inset
+    page.locator(".question input[type=text]").first.focus()
+    assert page.get_by_test_id("tabbar").is_hidden()  # an on-screen keyboard is up: nothing between it and the field
+    page.locator(".question input[type=text]").first.blur()
+    page.get_by_test_id("tabbar").wait_for()
+
+
+def test_dialogs_are_keyboard_operable(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """Acceptance 5: focus starts on Cancel, Tab reaches the confirmation, Shift+Tab goes back, Escape cancels and
+    focus returns to the button that opened it; Enter on the confirmation acts."""
+    env = cycle_env_at("session")
+    url, token = site(env.container, LEARNER)
+    [cycle] = env.container.learning_cycle_service.repository.for_learner(LEARNER)
+    page = open_page(url, token, f"#/cycle/{cycle.cycle_id}")
+    page.get_by_test_id("chat").wait_for()
+    page.get_by_test_id("stop").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_test_id("dialog")
+    dialog.wait_for()
+    assert dialog.get_attribute("aria-labelledby") == "dialog-title"
+    focused = lambda: page.evaluate("document.activeElement.dataset.testid")  # noqa: E731
+    assert focused() == "dialog-cancel"
+    page.keyboard.press("Tab")
+    assert focused() == "dialog-confirm"
+    page.keyboard.press("Shift+Tab")
+    assert focused() == "dialog-cancel"
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached")
+    assert focused() == "stop"
+    assert env.container.learning_cycle_service.repository.for_learner(LEARNER)[0].status.value == "WAITING"
+    page.keyboard.press("Enter")  # open again, and confirm by keyboard
+    dialog.wait_for()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    page.get_by_test_id("outcome").or_(page.get_by_test_id("evaluation")).first.wait_for()  # the practice ended
+    assert page.problems == []

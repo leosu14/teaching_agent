@@ -979,7 +979,9 @@ body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher b
 /* 5. Student app v2 (redesign PR 3, app.js). Everything below is used by the student pages only (body.student), apart
    from the generic helpers it reuses above. Layout: a wider page column for the dashboards (main.app), the top bar's
    links on tablet and desktop, a bottom tab bar on a phone. Lessons keep their 68-character reading line. */
-:root { --w-app: 1080px; --tabbar-h: 64px; }
+:root { --w-app: 1080px; --tabbar-h: 72px; } /* the tab bar is 65 px tall: the page keeps a little more free under it */
+/* viewport-fit=cover (index.html): keep the page out of a notch or rounded corner in landscape. */
+body.student { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 body:has(> main.app) .top { --col: var(--w-app); }
 main.app { max-width: var(--w-app); }
 main.app ~ .foot { max-width: var(--w-app); }
@@ -1055,6 +1057,13 @@ body.student .section-head > a { font-size: var(--text-sm); font-weight: 600; di
 .hero > .row:first-child { gap: var(--space-2) var(--space-3); }
 .hero .steps.compact { margin: var(--space-3) 0 var(--space-4); }
 .hero > .row:last-of-type { margin-top: var(--space-4); }
+/* A session waiting for the learner: a solid badge on the hero card; more of them in a card right under it. */
+.badge.pending-badge { background: var(--primary); color: var(--on-primary); }
+.card.pending { border-color: var(--primary-line); border-left: 4px solid var(--primary); box-shadow: var(--shadow-md); }
+.card.pending h2 { margin: 0; font-size: var(--text-lg); }
+.card.pending .task-list { margin-top: var(--space-3); }
+.card.pending .task { align-items: center; }
+.card.pending .task > .button { flex: none; }
 .tiles.stats { margin: 0 0 var(--space-2); grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .tile.stat .tile-icon { width: 32px; height: 32px; }
 .tile.stat .tile-value { font-size: var(--text-2xl); }
@@ -1230,10 +1239,13 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .tabbar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0;
-    padding: var(--space-1) var(--space-1) calc(var(--space-1) + env(safe-area-inset-bottom, 0px));
+    padding: var(--space-1) calc(var(--space-1) + env(safe-area-inset-right, 0px))
+      calc(var(--space-1) + env(safe-area-inset-bottom, 0px)) calc(var(--space-1) + env(safe-area-inset-left, 0px));
     background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 12px -6px rgba(16, 24, 40, 0.12);
   }
   .tabbar[hidden] { display: none !important; }
+  /* while the learner types (an on-screen keyboard is up), the bar steps aside so it cannot cover the field */
+  body.with-tabs:has(:is(input, textarea, select):focus) .tabbar { display: none; }
   .tabbar a {
     flex-direction: column; justify-content: center; gap: 2px; min-height: 56px; padding: var(--space-1) 2px;
     font-size: var(--text-xs); font-weight: 600; text-align: center; line-height: 1.2; border-radius: var(--radius);

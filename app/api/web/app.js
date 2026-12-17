@@ -246,7 +246,8 @@ function confirmDialog({ title, text, confirm, cancel = "Cancel", danger = false
       h("h2", { id: "dialog-title", text: title }),
       h("p", { id: "dialog-text", text }),
       h("div", { class: "row dialog-actions" },
-        h("button", { type: "button", class: "secondary", "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, cancel),
+        // focus starts on the safe choice; Tab moves to the confirmation, Escape cancels
+        h("button", { type: "button", class: "secondary", autofocus: true, "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, cancel),
         h("button", { type: "submit", value: "ok", class: danger ? "danger" : null, "data-testid": "dialog-confirm" }, confirm))));
     dialog.addEventListener("close", () => {
       const ok = dialog.returnValue === "ok";
@@ -708,13 +709,18 @@ async function renderToday() {
   }
   const curricula = await Promise.all(activeGoals.map(curriculumOf));
   const active = activeCycles(cycles);
+  // Pending exercises first: the newest session waiting for the learner is the hero card, any others are listed right
+  // under it, before anything else on the page.
   const hero = active.length ? activeCard(active[0]) : nextActionCard(next, activeGoals, curricula);
-  show(pageHeader(today, name ? `Hello, ${name}` : "Today", active.length ? "Pick up where you left off." : "Here is your plan for today."),
+  const line = active.length > 1 ? `You have ${active.length} pending exercises. Pick up where you left off.`
+    : active.length ? "You have a pending exercise. Pick up where you left off." : "Here is your plan for today.";
+  show(pageHeader(today, name ? `Hello, ${name}` : "Today", line),
     hero,
+    active.length > 1 ? pendingList(active.slice(1)) : null,
     progress ? todayStats(progress) : null,
     h("div", { class: "dash-grid" },
       h("section", { "aria-labelledby": "tasks-title" }, sectionHead("Today's tasks", "tasks-title"),
-        todayTasks(active.slice(1), progress, dueSoon(assignments))),
+        todayTasks(progress, dueSoon(assignments))),
       h("section", { "aria-labelledby": "goals-title" },
         sectionHead("Your goals", "goals-title", h("a", { href: "#/learning", "data-testid": "manage-goals" }, "Manage goals")),
         todayGoals(goals, activeGoals, curricula))));
@@ -732,15 +738,22 @@ function todayStats(p) {
 
 // What else waits today: sessions waiting for the learner beyond the one in the hero card, reviews that are due and
 // assignments due within a week. Each with its link when there is a page to go to; none is a button that does nothing.
-function todayTasks(otherActive, progress, assignments) {
-  const items = [];
-  for (const c of otherActive) {
-    items.push(h("li", { class: "task", "data-testid": "task-session" },
+// The other sessions in progress, each with its own Continue: shown right under the hero card.
+function pendingList(cycles) {
+  return h("section", { class: "card pending", "aria-labelledby": "pending-title", "data-testid": "pending" },
+    h("div", { class: "row spread" }, h("h2", { id: "pending-title" }, "More pending exercises"),
+      h("span", { class: "badge warn", "data-testid": "pending-count" }, String(cycles.length))),
+    h("ul", { class: "task-list" }, cycles.map((c) => h("li", { class: "task", "data-testid": "task-session" },
       h("span", { class: "task-icon" }, icon("pencil")),
-      h("div", { class: "task-body" }, h("a", { href: `#/cycle/${encodeURIComponent(c.cycle_id)}` },
-        c.action.objective_description || ACTION_LABELS[c.action.action]),
-      h("span", { class: "muted small" }, (c.waiting && WAITING_LABELS[c.waiting.kind]) || label(CYCLE_LABELS, c.status)))));
-  }
+      h("div", { class: "task-body" }, h("strong", { text: c.action.objective_description || ACTION_LABELS[c.action.action] }),
+        h("span", { class: "muted small" }, (c.waiting && WAITING_LABELS[c.waiting.kind]) || label(CYCLE_LABELS, c.status))),
+      h("a", { class: "button secondary", href: `#/cycle/${encodeURIComponent(c.cycle_id)}` }, "Continue")))));
+}
+
+// What else is on today's list: assignments due within a week and reviews that are due. Each with its link when there
+// is a page to go to; none is a button that does nothing.
+function todayTasks(progress, assignments) {
+  const items = [];
   for (const a of assignments) {
     const overdue = a.progress.status === "OVERDUE";
     items.push(h("li", { class: "task", "data-testid": "task-assignment" },
@@ -789,12 +802,12 @@ function awaitingTeacher(cycle) {
 function activeCard(cycle) {
   const what = cycle.action.objective_description || ACTION_LABELS[cycle.action.action];
   const status = cycle.status === "BLOCKED" ? (awaitingTeacher(cycle) ? "Waiting for your teacher" : "Paused by a problem")
-    : cycle.status === "RUNNING" ? "Being prepared" : "In progress";
+    : cycle.status === "RUNNING" ? "Being prepared" : "Pending exercise";
   const line = cycle.status === "WAITING" && cycle.waiting ? WAITING_LABELS[cycle.waiting.kind]
     : cycle.status === "RUNNING" ? "Your lesson is being prepared. You can open it to follow along."
       : awaitingTeacher(cycle) ? "Your teacher reviews this lesson before you see it." : null;
   return h("div", { class: "card highlight hero", "data-testid": "active-cycle" },
-    h("div", { class: "row" }, h("span", { class: cycle.status === "BLOCKED" ? "badge warn" : "badge" }, status),
+    h("div", { class: "row" }, h("span", { class: cycle.status === "BLOCKED" ? "badge warn" : cycle.status === "WAITING" ? "badge pending-badge" : "badge", "data-testid": "active-status" }, status),
       h("span", { class: "muted small" }, ACTION_LABELS[cycle.action.action] || cycle.action.action)),
     h("h2", { text: what }),
     line ? h("p", { class: "muted" }, line) : null,
@@ -1451,7 +1464,7 @@ function outcomeCard(cycle, lessonLink) {
     return h("li", { class: "change" },
       h("div", { class: "row spread" }, h("span", { class: "change-name" }, conceptName(c.concept_id)),
         h("span", { class: up ? "change-delta up" : "change-delta" }, `${percent(c.before)} → ${percent(c.after)}`)),
-      meter(c.after, c.after >= 0.8, conceptName(c.concept_id)));
+      meter(c.after, false, conceptName(c.concept_id)));
   });
   const next = outcome.next_action;
   return h("div", { class: "card highlight hero outcome", "data-testid": "outcome" },
@@ -1662,7 +1675,13 @@ async function renderHistory() {
     ...(profile.assessments || []).filter((a) => a.evaluations.length).map((a) => ({ kind: "check", at: a.at, check: a })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const list = h("ol", { class: "timeline", "data-testid": "history" });
-  const empty = h("div", { class: "card", hidden: true }, emptyState("Nothing here yet", null, null, "history-empty"));
+  const EMPTY = {
+    all: ["No learning sessions yet", "Your sessions, lessons and checks show here once you start learning."],
+    session: ["No sessions yet", "A session starts when you press Start on Today."],
+    lesson: ["No lessons yet", "Each lesson you finish is kept here, to read again."],
+    check: ["No checks yet", "Your quick checks and checks show here with how many you got right."],
+  };
+  const empty = h("div", { hidden: true });
   let filter = "all";
   const buttons = HISTORY_FILTERS.map(([key, text]) => h("button", {
     type: "button", class: key === filter ? null : "secondary", "aria-pressed": key === filter ? "true" : "false",
@@ -1680,7 +1699,12 @@ async function renderHistory() {
       h("ol", { class: "timeline-items" }, items.map(timelineItem)))));
     list.hidden = !shown.length;
     empty.hidden = shown.length > 0;
-    empty.querySelector("p, strong").textContent = entries.length ? "Nothing of this kind yet" : "No learning sessions yet";
+    const [title, text] = EMPTY[filter];
+    if (shown.length) return empty.replaceChildren();
+    empty.replaceChildren(emptyState(title, text, filter !== "all"
+      ? h("button", { type: "button", class: "secondary", "data-testid": "clear-filter",
+        on: { click: () => { filter = "all"; paint(); buttons[0].focus(); } } }, "Show everything")
+      : h("a", { class: "button", href: "#/" }, "Go to Today"), "history-empty"));
   };
   paint();
   show(pageHeader("Your record", "History", "Every session, lesson and check, newest first."),
@@ -1722,7 +1746,7 @@ function timelineItem(e) {
       h("span", { class: "timeline-icon" }, icon("book")),
       h("div", { class: "timeline-body" },
         h("div", { class: "row spread" }, h("strong", { text: l.title || l.topic || "Lesson" }),
-          h("a", { class: "button secondary sm", href: `#/lesson/${encodeURIComponent(l.task_id)}`, "data-testid": "read-again" }, "Read again")),
+          h("a", { class: "button secondary", href: `#/lesson/${encodeURIComponent(l.task_id)}`, "data-testid": "read-again" }, "Read again")),
         h("span", { class: "muted small" }, `Lesson${l.topic ? ` · ${l.topic}` : ""} · `, time)));
   }
   const a = e.check;
