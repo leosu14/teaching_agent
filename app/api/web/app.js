@@ -104,9 +104,11 @@ function show(...nodes) {
   window.scrollTo(0, 0);
   // After the learner moved to another page: focus its heading once it is painted (not a loading line), so a screen
   // reader announces where they are. Not on the first load, nor on a repaint of the same page.
-  if (app.repaintFocus && main.querySelector("h1")) { // the page itself, not its loading line
-    const control = main.querySelector(app.repaintFocus);
+  // A repaint after a change on the page (repaintFocus, for that route only): focus goes back to the control instead.
+  if (app.repaintFocus && app.repaintFocus.view === app.view && main.querySelector("h1")) { // not its loading line
+    const control = main.querySelector(app.repaintFocus.selector);
     app.repaintFocus = null;
+    app.focusHeading = !control; // the control is gone (an error page): the heading, as after a move
     if (control) {
       control.focus(); // and scrolled back into view
       return;
@@ -645,7 +647,9 @@ function route() {
   for (const d of document.querySelectorAll("dialog[open]")) d.close("cancel");
   app.view += 1;
   app.routes += 1;
-  app.focusHeading = app.routes > 1 && !app.repaintFocus; // the first page of the load keeps focus where the browser put it
+  if (app.repaintFocus && app.repaintFocus.view !== app.view) app.repaintFocus = null; // meant for an earlier route
+  // the first page of the load keeps focus where the browser put it; a repaint after a change keeps it on the control
+  app.focusHeading = app.routes > 1 && !app.repaintFocus;
   const parts = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
   const [page, id] = parts;
   const tab = TAB_OF[page || ""] || null;
@@ -670,13 +674,13 @@ function curriculumOf(goal) {
 }
 
 function activeCycles(cycles) {
-  return cycles.filter((c) => ACTIVE.has(c.status)).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  return cycles.filter((c) => ACTIVE.has(c.status)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
 function dueSoon(assignments, now = Date.now()) {
   return assignments.filter((a) => a.assignment_status === "ACTIVE" && a.progress.status !== "COMPLETED"
     && a.progress.status !== "NOT_ASSIGNED" && new Date(a.due_at).getTime() - now < DUE_SOON_DAYS * 86400000)
-    .sort((a, b) => (a.due_at < b.due_at ? -1 : 1));
+    .sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
 }
 
 // --- today: the next thing to do, what waits, the goals at a glance -------------------------------------------------
@@ -959,11 +963,15 @@ function goalCard(goal, curriculum, assigned) {
 function assignedControls(goal) {
   const feedback = h("div");
   const change = (body) => async () => {
+    // a repaint of the same page, not a move: focus goes back to the control in the same goal's card (read before the
+    // request: by its end focus may be elsewhere). Only if the learner is still on this page when it returns.
+    const gen = app.view;
+    const control = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.testid : null;
     try {
       await patch(`/goals/${encodeURIComponent(goal.goal_id)}`, body);
-      // a repaint of the same page, not a move: focus goes back to the control in the same goal's card
-      const control = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.testid : null;
-      app.repaintFocus = control ? `[data-goal="${CSS.escape(goal.goal_id)}"] [data-testid="${control === "pause-goal" ? "resume-goal" : control === "resume-goal" ? "pause-goal" : control}"]` : null;
+      if (gen !== app.view) return;
+      const next = control === "pause-goal" ? "resume-goal" : control === "resume-goal" ? "pause-goal" : control;
+      app.repaintFocus = next ? { view: app.view + 1, selector: `[data-goal="${CSS.escape(goal.goal_id)}"] [data-testid="${next}"]` } : null;
       route();
     } catch (err) {
       feedback.replaceChildren(errorBox(err));
@@ -990,7 +998,7 @@ function assignmentsCard(items) {
     return h("div", { "data-testid": "assignments" },
       emptyState("No assignments", "When a teacher of your class assigns a topic, it shows here with its due date."));
   }
-  const sorted = items.slice().sort((a, b) => (a.due_at < b.due_at ? -1 : 1));
+  const sorted = items.slice().sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
   return h("div", { class: "card", "data-testid": "assignments" }, h("ul", { class: "item-list" }, sorted.map((a) => {
     const p = a.progress;
     const status = a.assignment_status === "CANCELLED" ? "Cancelled" : label(ASSIGNMENT_LABELS, p.status);
@@ -1175,7 +1183,7 @@ async function renderCycle(cycleId, view) {
   try {
     cycle = cycle || await get(`/learning-cycles/${encodeURIComponent(cycleId)}`);
   } catch (err) {
-    return show(h("h1", { text: "Learning session" }), errorBox(err));
+    return show(h("div", { class: "reader" }, h("h1", { text: "Learning session" }), errorBox(err)));
   }
   const header = h("div", { class: "session-head" },
     h("a", { class: "back-link", href: "#/", "data-testid": "back-today" }, "← Today"),
@@ -1200,9 +1208,10 @@ async function renderCycle(cycleId, view) {
     },
   }, "Stop this session")) : null;
   show(h("div", { class: "reader" }, header, body, footer));
-  if (app.refocus && generation === app.view) {
-    const target = document.querySelector(app.refocus);
-    app.refocus = null;
+  const refocus = app.refocus;
+  app.refocus = null; // for this rendering only, painted or not
+  if (refocus && generation === app.view) {
+    const target = document.querySelector(refocus);
     if (target) target.focus({ preventScroll: true });
   }
   // A newer rendering (two routes in a row, e.g. the start's own and a hash change) owns the page and its stream:
@@ -1413,7 +1422,7 @@ async function sessionView(cycle, lessonLink) {
     const gen = app.view;
     const ok = await confirmDialog({ title: "End the practice now?", text: "It counts what you answered so far.",
       confirm: "End the practice", cancel: "Keep practising" });
-    if (ok && gen === app.view) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
+    if (ok && gen === app.view && stop.isConnected) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
   });
   const form = h("form", {
     class: "composer",
@@ -1564,7 +1573,7 @@ function pathCard(cur) {
 
 // Past checks as the learner may see them (AnswerOutcomeView: right or wrong, never the expected answer).
 function checksCard(profile) {
-  const checks = (profile.assessments || []).filter((a) => a.evaluations.length).slice().sort((a, b) => (a.at < b.at ? 1 : -1));
+  const checks = (profile.assessments || []).filter((a) => a.evaluations.length).slice().sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   if (!checks.length) {
     return h("div", { "data-testid": "checks" }, emptyState("No checks yet", "When you answer a quick check or a check, how it went shows here."));
   }
@@ -1651,7 +1660,7 @@ async function renderHistory() {
     ...cycles.map((c) => ({ kind: "session", at: c.created_at, cycle: c })),
     ...(profile.lessons || []).map((l) => ({ kind: "lesson", at: l.at, lesson: l })),
     ...(profile.assessments || []).filter((a) => a.evaluations.length).map((a) => ({ kind: "check", at: a.at, check: a })),
-  ].sort((a, b) => (a.at < b.at ? 1 : -1));
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const list = h("ol", { class: "timeline", "data-testid": "history" });
   const empty = h("div", { class: "card", hidden: true }, emptyState("Nothing here yet", null, null, "history-empty"));
   let filter = "all";
