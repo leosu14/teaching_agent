@@ -85,8 +85,8 @@ def assigned_card(page):
 
 
 def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page) -> None:
-    teacher = open_page(world.url, f"/app/teacher.html#/class/{world.class_id}", world.teacher)
-    teacher.get_by_text("No assignments yet").wait_for()
+    teacher = open_page(world.url, f"/app/teacher.html#/class/{world.class_id}/assignments", world.teacher)
+    teacher.get_by_text("No assignments yet").wait_for()  # and the New assignment form open: the next step
     teacher.get_by_test_id("assignment-title").fill("The preterite")
     teacher.get_by_test_id("assignment-description").fill("Finished actions in the past.")
     teacher.get_by_test_id("assignment-subject").fill("spanish")  # the fixture knowledge base lists no courses
@@ -99,7 +99,9 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     assert "The preterite" in row.inner_text() and "preterite" in row.inner_text()
     assert teacher.get_by_test_id("assignment-totals").inner_text() == "0 of 1 learner completed"
 
-    # a topic the course does not have is refused with the API's reason
+    # a topic the course does not have is refused with the API's reason (the form folds away once one exists)
+    assert teacher.get_by_test_id("assignment-title").is_hidden()
+    teacher.get_by_test_id("new-assignment-toggle").click()
     teacher.get_by_test_id("assignment-title").fill("Klingon")
     teacher.get_by_test_id("assignment-subject").fill("spanish")
     teacher.get_by_test_id("assignment-topics").fill("no such topic")
@@ -135,8 +137,8 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     assigned_card(student).get_by_test_id("overdue").wait_for()
     assert assigned_card(student).get_by_test_id("pause-goal").is_visible()  # still the learner's to work on
 
-    teacher.once("dialog", lambda d: d.accept())
     teacher.get_by_test_id("cancel-assignment").click()
+    teacher.get_by_test_id("dialog-confirm").click()  # the page's own confirmation, not window.confirm
     teacher.get_by_test_id("assignment-learner").get_by_text("cancelled").wait_for()
     assert teacher.get_by_test_id("cancel-assignment").count() == 0
     student.reload()
@@ -152,7 +154,8 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
 def test_the_assignment_pages_fit_a_phone(world, open_page) -> None:
     made = world.assign({"title": "The preterite", "domain": "spanish", "topics": ["preterite"],
                          "due_at": "2099-01-01T12:00:00Z"})
-    for path, ready in ((f"/app/teacher.html#/class/{world.class_id}", "assignment-row"),
+    for path, ready in ((f"/app/teacher.html#/class/{world.class_id}/assignments", "assignment-row"),
+                        ("/app/teacher.html#/assignments", "assignment-row"),
                         (f"/app/teacher.html#/class/{world.class_id}/assignment/{made['assignment_id']}",
                          "assignment-learner")):
         page = open_page(world.url, path, world.teacher, viewport=PHONE)

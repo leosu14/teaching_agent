@@ -2,7 +2,8 @@
 
 It reads only what the class pages already read (GET /classes, and per class its dashboard, pending lessons,
 assignments and open UNCERTAIN grades) and shows the totals, what needs attention (each linking to its section of the
-class page), a card per class, the class list and the New class form, and the most recently active learners. A
+class page), a card per class (the class list and the New class form are on the Classes page since #90), and the most
+recently active learners. A
 learner in two of the teacher's classes, and their one undecided answer, count once. A class that cannot be loaded
 shows its own error and the rest still loads; a slow Overview never paints over the page the teacher moved on to. It
 sends no change of any kind. Every click goes through the page's own script against the real API."""
@@ -93,8 +94,9 @@ def test_a_teacher_with_no_classes_is_welcomed_and_creates_one(world, open_page)
     page.get_by_test_id("create-class").click()
     page.get_by_test_id("join-code").wait_for()
     assert page.locator("main h1").inner_text() == "First class"
-    page.get_by_role("link", name="← Overview").click()
-    page.get_by_test_id("class-row").wait_for()
+    assert page.get_by_test_id("crumbs").inner_text().startswith("Classes")
+    page.get_by_test_id("nav-classes").click()  # the sidebar's Overview
+    page.get_by_test_id("class-card").wait_for()
     assert page.locator("main h1").inner_text() == "Overview" and page.problems == []
 
 
@@ -127,7 +129,8 @@ def test_the_overview_counts_once_and_links_to_each_class_section(world, open_pa
     assert row(page, c).count() == 0
 
     # the class cards and the class list; C says how learners join
-    assert page.get_by_test_id("class-card").count() == 3 and page.get_by_test_id("class-row").count() == 3
+    assert page.get_by_test_id("class-card").count() == 3 and page.get_by_test_id("class-row").count() == 0  # list: Classes
+    assert tile(page, "tile-mastery").endswith("%")  # each learner once
     assert card(page, c).get_by_test_id("class-card-empty").is_visible()
     assert "1 learner" in card(page, a).inner_text()
     recent = page.get_by_test_id("recent-learner")  # the learner's latest activity, once, though on two rosters
@@ -140,8 +143,12 @@ def test_the_overview_counts_once_and_links_to_each_class_section(world, open_pa
 
     # quick actions: the busiest class's waiting lessons, and the New class form
     assert page.get_by_test_id("quick-busiest").get_attribute("href") == f"#/class/{a}/lessons"
-    page.get_by_test_id("quick-new-class").click()
+    page.get_by_test_id("quick-new-class").click()  # the New class form is on the Classes page
     expect(page.get_by_test_id("class-name")).to_be_focused()
+    assert page.evaluate("location.hash") == "#/classes"
+    page.go_back()
+    page.get_by_test_id("tiles").wait_for()
+    lessons = row(page, a).get_by_test_id("attention-lessons")
 
     # each link lands on its class section, focus on its heading
     lessons.click()
@@ -173,7 +180,7 @@ def test_a_class_that_fails_to_load_does_not_hide_the_others(world, open_page) -
     # B still counts: its own copy of the undecided answer and its assignment
     assert tile(page, "tile-review") == "1" and tile(page, "tile-lessons") == "0"
     assert row(page, b).count() == 1 and row(page, a).count() == 0
-    assert page.get_by_test_id("class-row").count() == 3
+    assert page.get_by_test_id("class-card").count() == 3
     assert "boom" not in page.locator("main").inner_text()
 
 
@@ -293,7 +300,7 @@ def test_the_overview_reads_in_order_for_the_keyboard_and_a_screen_reader(world,
     page.get_by_test_id("tiles").wait_for()
     assert page.locator("main h1").count() == 1
     headings = page.locator("main h2").all_inner_texts()
-    assert headings == ["At a glance", "Needs attention", "Recently active learners", "Your classes", "New class"]
+    assert headings == ["At a glance", "Needs attention", "Recently active learners", "Your classes"]
     assert page.get_by_role("group", name="Quick actions").count() == 1
     # after the skip link, the page starts at its quick actions
     page.keyboard.press("Tab")
@@ -302,6 +309,9 @@ def test_the_overview_reads_in_order_for_the_keyboard_and_a_screen_reader(world,
     expect(page.get_by_test_id("quick-busiest")).to_be_focused()
     page.keyboard.press("Tab")
     expect(page.get_by_test_id("quick-new-class")).to_be_focused()
+    for testid in ("tile-lessons", "tile-review", "tile-assignments"):  # the action tiles, each a link to its page
+        page.keyboard.press("Tab")
+        expect(page.get_by_test_id(testid).locator("a")).to_be_focused()
     page.keyboard.press("Tab")
     expect(page.locator("[data-testid=attention-row] a").first).to_be_focused()
     assert page.problems == []
