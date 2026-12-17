@@ -104,6 +104,14 @@ function show(...nodes) {
   window.scrollTo(0, 0);
   // After the learner moved to another page: focus its heading once it is painted (not a loading line), so a screen
   // reader announces where they are. Not on the first load, nor on a repaint of the same page.
+  if (app.repaintFocus && main.querySelector("h1")) { // the page itself, not its loading line
+    const control = main.querySelector(app.repaintFocus);
+    app.repaintFocus = null;
+    if (control) {
+      control.focus(); // and scrolled back into view
+      return;
+    }
+  }
   const heading = app.focusHeading && main.querySelector("h1");
   if (heading) {
     app.focusHeading = false;
@@ -632,9 +640,12 @@ const TAB_OF = { "": "today", learning: "learning", goal: "learning", progress: 
 
 function route() {
   if (!app.learnerId) return;
+  // A confirmation open on the page the learner left (the Back button while it was open) is cancelled: it belongs to
+  // that page and must not act on the next one.
+  for (const d of document.querySelectorAll("dialog[open]")) d.close("cancel");
   app.view += 1;
   app.routes += 1;
-  app.focusHeading = app.routes > 1; // the first page of the load keeps focus where the browser put it
+  app.focusHeading = app.routes > 1 && !app.repaintFocus; // the first page of the load keeps focus where the browser put it
   const parts = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
   const [page, id] = parts;
   const tab = TAB_OF[page || ""] || null;
@@ -818,7 +829,7 @@ function nextActionCard(next, goals, curricula) {
   card.append(h("div", { class: "row" }, h("span", { class: next.action === "COMPLETE" ? "badge good" : "badge" },
     next.action === "COMPLETE" ? "Done" : "Up next"),
   minutes && next.action !== "WAIT" && next.action !== "COMPLETE"
-    ? h("span", { class: "chip", "data-testid": "session-length" }, icon("clock"), `Planned for your ${minutes}-minute session`) : null),
+    ? h("span", { class: "chip", "data-testid": "session-length" }, icon("clock"), `Your usual session: ${minutes} minutes`) : null),
   h("h2", { text: ACTION_LABELS[next.action] || next.action }));
   if (next.objective_description) card.append(h("p", { class: "lead", "data-testid": "objective", text: next.objective_description }));
   if (next.action === "WAIT") {
@@ -950,6 +961,9 @@ function assignedControls(goal) {
   const change = (body) => async () => {
     try {
       await patch(`/goals/${encodeURIComponent(goal.goal_id)}`, body);
+      // a repaint of the same page, not a move: focus goes back to the control in the same goal's card
+      const control = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.testid : null;
+      app.repaintFocus = control ? `[data-goal="${CSS.escape(goal.goal_id)}"] [data-testid="${control === "pause-goal" ? "resume-goal" : control === "resume-goal" ? "pause-goal" : control}"]` : null;
       route();
     } catch (err) {
       feedback.replaceChildren(errorBox(err));
@@ -1153,7 +1167,7 @@ async function renderGoalForm() {
 // --- a learning cycle: lesson, diagnostic, session, evaluation -----------------------------------------------------
 
 async function renderCycle(cycleId, view) {
-  if (!location.hash.startsWith(`#/cycle/${encodeURIComponent(cycleId)}`)) return; // the learner moved on
+  if (!location.hash.startsWith(`#/cycle/${encodeURIComponent(cycleId)}`)) { app.refocus = null; return; } // the learner moved on
   const generation = app.view;
   const show = painter();
   if (!view) show(busy("Loading…"));
@@ -1177,10 +1191,11 @@ async function renderCycle(cycleId, view) {
     type: "button", class: "link", "data-testid": "cancel",
     on: {
       click: async () => {
+        const gen = app.view;
         const ok = await confirmDialog({ title: "Stop this learning session?", text: "Your answers so far are kept. You can start a new session from Today.",
           confirm: "Stop the session", cancel: "Keep going", danger: true });
-        if (!ok) return;
-        try { renderCycle(cycleId, await post(`/learning-cycles/${encodeURIComponent(cycleId)}/cancel`)); } catch (err) { show(header, errorBox(err)); }
+        if (!ok || gen !== app.view) return;
+        try { renderCycle(cycleId, await post(`/learning-cycles/${encodeURIComponent(cycleId)}/cancel`)); } catch (err) { show(h("div", { class: "reader" }, header, errorBox(err))); }
       },
     },
   }, "Stop this session")) : null;
@@ -1207,7 +1222,7 @@ async function renderCycle(cycleId, view) {
     resuming = true;
     post(`/learning-cycles/${encodeURIComponent(cycleId)}/resume`)
       .then((v) => { if (app.cyclePage === page) renderCycle(cycleId, v); })
-      .catch((err) => { if (app.cyclePage === page) show(header, errorBox(err)); });
+      .catch((err) => { if (app.cyclePage === page) show(h("div", { class: "reader" }, header, errorBox(err))); });
   };
   const poll = () => {
     app.polling = setTimeout(() => (cycle.busy_until ? renderCycle(cycleId) : resume()), cycle.busy_until ? 2000 : 300);
@@ -1223,7 +1238,7 @@ async function renderCycle(cycleId, view) {
     },
     progress: (d) => panel.add(d),
     end: (v) => renderCycle(cycleId, v),
-    lost: () => show(header, errorBox({ status: 404 })),
+    lost: () => show(h("div", { class: "reader" }, header, errorBox({ status: 404 }))),
     fallback: () => { if (!resuming) poll(); },
   });
 }
@@ -1395,9 +1410,10 @@ async function sessionView(cycle, lessonLink) {
     respond(cycle, { answer: text.value.trim(), kind: "question" }, feedback, controls, "#reply");
   });
   stop.addEventListener("click", async () => {
+    const gen = app.view;
     const ok = await confirmDialog({ title: "End the practice now?", text: "It counts what you answered so far.",
       confirm: "End the practice", cancel: "Keep practising" });
-    if (ok) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
+    if (ok && gen === app.view) respond(cycle, { answer: "stop", kind: "stop" }, feedback, controls);
   });
   const form = h("form", {
     class: "composer",

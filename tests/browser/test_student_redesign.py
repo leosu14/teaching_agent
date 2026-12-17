@@ -156,7 +156,7 @@ def test_today_shows_the_next_step_the_tasks_and_the_goals(done, open_page) -> N
     page = open_page(url, token)
     page.get_by_test_id("next-action").wait_for()
     assert page.get_by_test_id("start").is_visible()
-    assert "30-minute session" in page.get_by_test_id("session-length").inner_text()  # the learner's own preference
+    assert "Your usual session: 30 minutes" in page.get_by_test_id("session-length").inner_text()  # their preference
     assert page.get_by_test_id("stat-lessons").inner_text().startswith("1")
     assert page.get_by_test_id("stat-checks").inner_text().startswith("1")
     review = page.get_by_test_id("task-review")
@@ -363,3 +363,64 @@ def test_practice_speaks_to_the_learner_not_in_engine_terms(cycle_env_at, site, 
     if page.get_by_test_id("reply").count():  # the next question: focus is back in the answer box
         assert page.evaluate("document.activeElement.id") == "reply"
     assert page.problems == []
+
+
+def test_a_confirmation_left_open_does_not_act_on_the_next_page(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """The Back button while "Stop this session?" is open: the dialog closes with the page it belongs to."""
+    env = cycle_env_at("diagnostic")
+    url, token = site(env.container, LEARNER)
+    page = open_page(url, token)
+    page.get_by_test_id("continue").click()
+    page.get_by_test_id("diagnostic").wait_for()
+    page.get_by_test_id("cancel").click()
+    page.get_by_test_id("dialog").wait_for()
+    page.go_back()
+    page.get_by_test_id("active-cycle").wait_for()
+    assert page.get_by_test_id("dialog").count() == 0
+    page.wait_for_timeout(500)
+    assert env.container.learning_cycle_service.repository.for_learner(LEARNER)[0].status.value == "WAITING"
+    assert page.problems == []
+
+
+def test_the_lesson_contents_list(done, open_page) -> None:
+    """A lesson with three or more titled sections gets a contents list (the fixture lesson has one section, so the
+    reading is extended in the response: the page only lays it out)."""
+    url, token, cycle = done
+    lesson = cycle.steps[0].child_id
+
+    def longer(route):
+        body = route.fetch().json()
+        first = body["sections"][0]
+        body["sections"] = [dict(first, section_id=f"s{i}", heading=f"Part {i}") for i in range(1, 5)]
+        route.fulfill(json=body)
+
+    for viewport in (PHONE, DESKTOP):
+        page = open_page(url, token, "#/", viewport=viewport)
+        page.route(f"**/lessons/{lesson}/reading", longer)
+        page.goto(f"{url}/app/#/lesson/{lesson}")
+        toc = page.get_by_test_id("lesson-toc")
+        toc.wait_for()
+        assert toc.evaluate("e => getComputedStyle(e).display") == "block"
+        label, items = box(toc.locator(".group-label")), box(toc.locator("ol"))
+        assert label["y"] + label["height"] <= items["y"]  # the label above the list, not beside it
+        buttons = toc.locator("button")
+        assert buttons.count() == 4
+        assert all(box(b)["height"] >= 44 for b in buttons.all())
+        buttons.nth(3).click()
+        assert page.evaluate("document.activeElement.id") == "lesson-section-3"
+        assert fits(page)
+        assert page.problems == []
+
+
+def test_phone_targets_on_today_and_in_a_check(cycle_env_at, done, site, open_page) -> None:  # noqa: F811
+    url, token, _ = done
+    page = open_page(url, token, viewport=PHONE)
+    page.get_by_test_id("next-action").wait_for()
+    assert box(page.locator("[data-testid=next-action] summary"))["height"] >= 44  # "Why this?"
+    env = cycle_env_at("diagnostic")
+    url2, token2 = site(env.container, LEARNER)
+    [cycle] = env.container.learning_cycle_service.repository.for_learner(LEARNER)
+    page = open_page(url2, token2, f"#/cycle/{cycle.cycle_id}", viewport=PHONE)
+    page.get_by_test_id("diagnostic").wait_for()
+    send, form = box(page.get_by_test_id("submit-sheet")), box(page.locator("[data-testid=diagnostic] form"))
+    assert send["width"] == pytest.approx(form["width"], abs=1)  # full width under the thumb

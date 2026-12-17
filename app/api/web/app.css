@@ -1050,6 +1050,7 @@ body.student .section-head > a { font-size: var(--text-sm); font-weight: 600; di
 .state-card h2 { margin-top: 0; }
 
 /* Today. */
+.hero details > summary { min-height: var(--tap); }
 .hero h2 { font-size: var(--text-2xl); line-height: 1.33; margin: var(--space-3) 0 var(--space-2); }
 .hero > .row:first-child { gap: var(--space-2) var(--space-3); }
 .hero .steps.compact { margin: var(--space-3) 0 var(--space-4); }
@@ -1142,10 +1143,10 @@ body.student .section-head > a { font-size: var(--text-sm); font-weight: 600; di
 .check-list li { display: flex; gap: var(--space-2); align-items: flex-start; margin: var(--space-1) 0; font-size: var(--text-md); }
 .check-list .icon { width: 20px; height: 20px; margin-top: 0.2em; color: var(--teal-text); }
 .lesson-intro { font-size: var(--text-lg); color: var(--text-strong); }
-.lesson-toc { margin: var(--space-5) 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
+.lesson-toc { display: block; margin: var(--space-5) 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
 .lesson-toc ol { margin: 0; padding-left: var(--space-5); font-size: var(--text-md); }
 .lesson-toc li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
-.lesson-toc button.link { min-height: 36px; text-align: left; font-weight: 550; color: var(--primary); }
+.lesson-toc button.link { min-height: var(--tap); text-align: left; font-weight: 550; color: var(--primary); }
 .lesson section { scroll-margin-top: calc(var(--header-h) + var(--space-4)); }
 .lesson section:focus { outline: none; }
 .lesson .examples h3 { margin-top: var(--space-4); }
@@ -1257,6 +1258,7 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .practice-card .chat { padding: var(--space-3); max-height: 55vh; }
   .composer-actions > button:not(.link) { flex: 1 1 auto; }
   .composer-actions .spacer { display: none; }
+  .sheet-submit > button { flex: 1 1 auto; }
   .inline-field { flex-wrap: wrap; }
   .inline-field > button { flex: 1 1 100%; }
   .summary-value { font-size: var(--text-3xl); }

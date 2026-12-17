@@ -117,6 +117,8 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     assert "Finished actions in the past." in text
     card.get_by_test_id("pause-goal").click()
     assigned_card(student).get_by_test_id("resume-goal").wait_for()
+    # a repaint of the same page: focus is back on the control (now Resume), not on the page heading
+    assert student.evaluate("document.activeElement.dataset.testid") == "resume-goal"
     assert "Paused" in assigned_card(student).get_by_test_id("goal-status").inner_text()
     assigned_card(student).get_by_test_id("resume-goal").click()
     assigned_card(student).get_by_test_id("pause-goal").wait_for()
