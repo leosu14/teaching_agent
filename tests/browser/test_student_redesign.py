@@ -477,6 +477,34 @@ def test_pending_exercises_lead_today(cycle_env_at, site, open_page) -> None:  #
     assert page.problems == []
 
 
+def test_only_sessions_waiting_for_the_learner_count_as_pending(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """A session still being prepared, or paused, is not an exercise to do: the waiting one stays the hero even when
+    they are newer, and they are listed among today's tasks instead."""
+    env = cycle_env_at("diagnostic")
+    url, token = site(env.container, LEARNER)
+    page = open_page(url, token, "#/learning")
+    page.get_by_test_id("skills").wait_for()
+
+    def mixed(route):
+        cycles = route.fetch().json()
+        waiting = cycles[0]
+        cycles += [dict(waiting, cycle_id="paused-cycle", status="BLOCKED", waiting=None, created_at="2099-01-02T00:00:00+00:00",
+                        failure={"kind": "TASK_FAILED", "retryable": True, "message": "x", "at": "2099-01-02T00:00:00+00:00"}),
+                   dict(waiting, cycle_id="preparing-cycle", status="RUNNING", waiting=None, created_at="2099-01-03T00:00:00+00:00")]
+        route.fulfill(json=cycles)
+
+    page.route(f"**/learners/{LEARNER}/learning-cycles", mixed)
+    page.get_by_test_id("nav-today").click()
+    page.get_by_test_id("active-cycle").wait_for()
+    assert page.get_by_test_id("active-status").inner_text() == "Pending exercise"
+    assert "You have a pending exercise" in page.locator(".page-header").inner_text()
+    assert page.get_by_test_id("pending").count() == 0
+    others = page.get_by_test_id("task-active")
+    assert others.count() == 2
+    assert "Being prepared" in others.nth(0).inner_text() and "Paused by a problem" in others.nth(1).inner_text()
+    assert page.problems == []
+
+
 def test_history_filters_with_nothing_to_show_offer_to_clear(cycle_env_at, site, open_page) -> None:  # noqa: F811
     """Acceptance 3: a filter with nothing in it says what will show there, and Show everything clears it."""
     env = cycle_env_at("diagnostic")  # one session, no finished lesson and no check yet
@@ -512,6 +540,27 @@ def test_the_tab_bar_never_covers_actions(cycle_env_at, site, open_page) -> None
     assert page.get_by_test_id("tabbar").is_hidden()  # an on-screen keyboard is up: nothing between it and the field
     page.locator(".question input[type=text]").first.blur()
     page.get_by_test_id("tabbar").wait_for()
+
+
+def test_choosing_an_answer_keeps_the_tab_bar(cycle_env_at, site, open_page) -> None:  # noqa: F811
+    """A radio button brings up no keyboard: the bar stays (the fixture's questions are typed, so the first one is
+    given choices in the response; the page only lays them out)."""
+    env = cycle_env_at("diagnostic")
+    url, token = site(env.container, LEARNER)
+    [cycle] = env.container.learning_cycle_service.repository.for_learner(LEARNER)
+
+    def choices(route):
+        view = route.fetch().json()
+        view["prompt"]["questions"][0]["choices"] = ["hablé", "hablo"]
+        route.fulfill(json=view)
+
+    page = open_page(url, token, "#/", viewport=PHONE)
+    page.get_by_test_id("active-cycle").wait_for()
+    page.route(f"**/learning-cycles/{cycle.cycle_id}", choices)
+    page.get_by_test_id("continue").click()
+    page.locator(".question input[type=radio]").first.check()
+    assert page.evaluate("document.activeElement.type") == "radio"
+    assert page.get_by_test_id("tabbar").is_visible()
 
 
 def test_dialogs_are_keyboard_operable(cycle_env_at, site, open_page) -> None:  # noqa: F811

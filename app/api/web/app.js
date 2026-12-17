@@ -709,18 +709,22 @@ async function renderToday() {
   }
   const curricula = await Promise.all(activeGoals.map(curriculumOf));
   const active = activeCycles(cycles);
-  // Pending exercises first: the newest session waiting for the learner is the hero card, any others are listed right
-  // under it, before anything else on the page.
-  const hero = active.length ? activeCard(active[0]) : nextActionCard(next, activeGoals, curricula);
-  const line = active.length > 1 ? `You have ${active.length} pending exercises. Pick up where you left off.`
-    : active.length ? "You have a pending exercise. Pick up where you left off." : "Here is your plan for today.";
+  // Pending exercises first: a session waiting for the learner's answers. The newest is the hero card and any others
+  // are listed right under it, before anything else on the page. Sessions being prepared or paused are not exercises
+  // to do: they take the hero card only when nothing waits, and are otherwise listed among today's tasks.
+  const pending = active.filter((c) => c.status === "WAITING");
+  const first = pending[0] || active[0] || null;
+  const hero = first ? activeCard(first) : nextActionCard(next, activeGoals, curricula);
+  const line = pending.length > 1 ? `You have ${pending.length} pending exercises. Pick up where you left off.`
+    : pending.length ? "You have a pending exercise. Pick up where you left off."
+      : first ? "Pick up where you left off." : "Here is your plan for today.";
   show(pageHeader(today, name ? `Hello, ${name}` : "Today", line),
     hero,
-    active.length > 1 ? pendingList(active.slice(1)) : null,
+    pending.length > 1 ? pendingList(pending.slice(1)) : null,
     progress ? todayStats(progress) : null,
     h("div", { class: "dash-grid" },
       h("section", { "aria-labelledby": "tasks-title" }, sectionHead("Today's tasks", "tasks-title"),
-        todayTasks(progress, dueSoon(assignments))),
+        todayTasks(active.filter((c) => c !== first && c.status !== "WAITING"), progress, dueSoon(assignments))),
       h("section", { "aria-labelledby": "goals-title" },
         sectionHead("Your goals", "goals-title", h("a", { href: "#/learning", "data-testid": "manage-goals" }, "Manage goals")),
         todayGoals(goals, activeGoals, curricula))));
@@ -742,7 +746,7 @@ function todayStats(p) {
 function pendingList(cycles) {
   return h("section", { class: "card pending", "aria-labelledby": "pending-title", "data-testid": "pending" },
     h("div", { class: "row spread" }, h("h2", { id: "pending-title" }, "More pending exercises"),
-      h("span", { class: "badge warn", "data-testid": "pending-count" }, String(cycles.length))),
+      h("span", { class: "badge pending-badge", "data-testid": "pending-count" }, String(cycles.length))),
     h("ul", { class: "task-list" }, cycles.map((c) => h("li", { class: "task", "data-testid": "task-session" },
       h("span", { class: "task-icon" }, icon("pencil")),
       h("div", { class: "task-body" }, h("strong", { text: c.action.objective_description || ACTION_LABELS[c.action.action] }),
@@ -750,10 +754,18 @@ function pendingList(cycles) {
       h("a", { class: "button secondary", href: `#/cycle/${encodeURIComponent(c.cycle_id)}` }, "Continue")))));
 }
 
-// What else is on today's list: assignments due within a week and reviews that are due. Each with its link when there
+// What else is on today's list: other sessions in progress, assignments due within a week and reviews that are due. Each with its link when there
 // is a page to go to; none is a button that does nothing.
-function todayTasks(progress, assignments) {
+function todayTasks(otherActive, progress, assignments) {
   const items = [];
+  for (const c of otherActive) { // being prepared, or paused: shown, but not as an exercise to do
+    items.push(h("li", { class: "task", "data-testid": "task-active" },
+      h("span", { class: "task-icon" }, icon(c.status === "BLOCKED" ? "clock" : "play")),
+      h("div", { class: "task-body" }, h("a", { href: `#/cycle/${encodeURIComponent(c.cycle_id)}` },
+        c.action.objective_description || ACTION_LABELS[c.action.action]),
+      h("span", { class: "muted small" }, c.status === "BLOCKED" ? (awaitingTeacher(c) ? "Waiting for your teacher" : "Paused by a problem")
+        : "Being prepared"))));
+  }
   for (const a of assignments) {
     const overdue = a.progress.status === "OVERDUE";
     items.push(h("li", { class: "task", "data-testid": "task-assignment" },
@@ -1679,7 +1691,7 @@ async function renderHistory() {
     all: ["No learning sessions yet", "Your sessions, lessons and checks show here once you start learning."],
     session: ["No sessions yet", "A session starts when you press Start on Today."],
     lesson: ["No lessons yet", "Each lesson you finish is kept here, to read again."],
-    check: ["No checks yet", "Your quick checks and checks show here with how many you got right."],
+    check: ["No checks yet", "Your checks show here with how many you got right."],
   };
   const empty = h("div", { hidden: true });
   let filter = "all";
