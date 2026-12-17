@@ -25,6 +25,7 @@ const STATUS_LABELS = {
   RUNNING: "in a session", WAITING: "in a session", BLOCKED: "stopped mid-session",
   COMPLETED: "finished a session", FAILED: "session failed", CANCELLED: "ended a session",
 };
+const NOTE_MAX = 500; // a lesson decision's note (app/schemas/review.py NOTE_MAX)
 const ERROR_MESSAGES = {
   401: "Your sign-in has expired. Reload the page to sign in again.",
   403: "This needs a teacher account.",
@@ -82,6 +83,15 @@ function icon(name) {
 function show(...nodes) {
   document.getElementById("main").replaceChildren(...nodes.flat(Infinity).filter(Boolean));
   window.scrollTo(0, 0);
+}
+
+// A repaint after a change (`again`) is for the view the change was made on: if the teacher has moved on to another
+// route meanwhile (a slow POST, the Back button while a dialog was open), it paints nothing.
+function onThisView(fn) {
+  const gen = app.view;
+  return (...args) => {
+    if (gen === app.view) fn(...args);
+  };
 }
 
 // A page paints through `painter()`: once the teacher has moved on (a newer route), a slow response paints nothing.
@@ -197,12 +207,13 @@ function emptyState(title, text, action, testid) {
 function confirmDialog({ title, text, confirm, danger = false, note = null }) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
-    const field = note ? h("textarea", { id: "dialog-note", maxlength: 2000, rows: 3, "data-testid": "dialog-note" }) : null;
+    const field = note ? h("textarea", { id: "dialog-note", maxlength: NOTE_MAX, rows: 3, "data-testid": "dialog-note" }) : null;
     const dialog = h("dialog", { class: "dialog", "aria-labelledby": "dialog-title", "aria-describedby": "dialog-text", "data-testid": "dialog" });
     dialog.append(h("form", { method: "dialog" },
       h("h2", { id: "dialog-title", text: title }),
       h("p", { id: "dialog-text", text }),
-      field ? [h("label", { for: "dialog-note", text: note }), field] : null,
+      field ? [h("label", { for: "dialog-note", text: note }), field,
+        h("span", { class: "hint" }, `Up to ${NOTE_MAX} characters.`)] : null,
       h("div", { class: "row dialog-actions" },
         h("button", { type: "button", class: "secondary", "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, "Cancel"),
         h("button", { type: "submit", value: "ok", class: danger ? "danger" : null, "data-testid": "dialog-confirm" }, confirm))));
@@ -890,7 +901,7 @@ async function renderAllLessons(opts) {
     return show(h("h1", { text: "Lessons" }), errorBox(err));
   }
   if (!all) return;
-  const again = (more) => renderAllLessons({ ...opts, focus: null, ...more });
+  const again = onThisView((more) => renderAllLessons({ ...opts, focus: null, ...more }));
   const ok = all.loaded.filter((r) => !r.error);
   const approvalOn = ok.filter((r) => r.c.lesson_approval || r.pending.length);
   const filter = lessonFilter(decided, all.totals.lessons, (d) => again({ decided: d }));
@@ -925,7 +936,7 @@ async function renderAllReview(opts) {
     return show(h("h1", { text: "Review" }), errorBox(err));
   }
   if (!all) return;
-  const again = (more) => renderAllReview({ ...opts, focus: null, ...more });
+  const again = onThisView((more) => renderAllReview({ ...opts, focus: null, ...more }));
   // a learner in two classes: their answer is listed once, under the first class, with where else it shows
   const where = new Map();
   for (const r of all.loaded) if (!r.error) for (const u of r.uncertain) where.set(u.attempt_id, [...(where.get(u.attempt_id) || []), r.c.name]);
@@ -1031,7 +1042,7 @@ async function renderClass(classId, opts = {}) {
     return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }), errorBox(err));
   }
   // a repaint after a change stays on the view, without moving focus to its heading
-  const again = (more) => renderClass(classId, { ...opts, focus: null, ...more });
+  const again = onThisView((more) => renderClass(classId, { ...opts, focus: null, ...more }));
   const body = section === "assignments" ? assignmentsView(d, courses, again)
     : section === "lessons" ? lessonsView(d, opts, decided, again)
       : section === "review" ? reviewView(d, opts, again)
@@ -1370,7 +1381,7 @@ async function renderAssignment(classId, assignmentId, opts = {}) {
   }
   const a = detail.assignment;
   const open = a.status === "ACTIVE";
-  const again = () => renderAssignment(classId, assignmentId, { focus: null });
+  const again = onThisView(() => renderAssignment(classId, assignmentId, { focus: null }));
   const feedback = h("div");
   const due = h("input", { type: "datetime-local", id: "change-due", value: localInput(a.due_at), "data-testid": "change-due-input" });
   const change = h("form", {
@@ -1488,18 +1499,24 @@ function lessonQueue(groups, done) {
   const pane = h("div", { class: "lesson-pane idle", "data-testid": "lesson-preview", "aria-live": "polite" },
     h("p", { class: "muted small" }, "Choose Preview on a lesson to read it here."));
   const queue = h("div", { class: "lesson-queue" });
+  let showing = null; // the lesson the pane is for: a slower answer for another one is dropped
   const open = async (item, classId, l) => {
+    showing = l.task_id;
     for (const other of queue.querySelectorAll(".pending-lesson.selected")) other.classList.remove("selected");
     item.classList.add("selected");
     if (window.matchMedia(DESKTOP).matches) queue.append(pane);
     else item.after(pane);
     pane.classList.remove("idle");
     pane.replaceChildren(busy("Loading the lesson…"));
+    let node;
     try {
-      pane.replaceChildren(readingNode(await get(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/preview`)));
+      node = readingNode(await get(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/preview`));
     } catch (err) {
-      pane.replaceChildren(errorBox(err));
+      node = errorBox(err);
     }
+    if (showing !== l.task_id) return;
+    pane.dataset.task = l.task_id;
+    pane.replaceChildren(node);
   };
   const list = h("div", { class: "lesson-list", "data-testid": "pending-lessons" }, groups.filter((g) => g.items.length).map((g) => [
     g.name ? h("h2", { class: "group-title" }, h("a", { href: `#/class/${enc(g.classId)}/lessons` }, g.name)) : null,
@@ -1693,7 +1710,7 @@ async function renderLearner(classId, learnerId, opts = {}) {
       h("td", {}, statusBadge(c.status)))))))
     : h("p", { class: "muted" }, "No learning sessions yet.")));
   nodes.push(h("h2", { id: "learner-review", text: "Answers to review" }), uncertainList(mine, true, false, classId,
-    () => renderLearner(classId, learnerId, { focus: null })));
+    onThisView(() => renderLearner(classId, learnerId, { focus: null }))));
   if (show(nodes)) painted(opts);
 }
 

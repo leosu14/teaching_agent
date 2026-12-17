@@ -249,3 +249,75 @@ def test_rendered_teacher_components_meet_wcag_contrast(world, browser, scheme) 
         assert float(opacity) == 1  # a muted palette, not a faded button (#89 review F3)
     finally:
         context.close()
+
+
+# --- review of 5afe49a: late answers never paint over what the teacher moved on to ----------------------------------
+
+def test_a_late_preview_does_not_replace_the_lesson_now_selected(world, open_page) -> None:
+    """Two lessons waiting: the first one's preview answers after the second's, and is dropped."""
+    from fastapi.testclient import TestClient
+
+    from app.api.app import create_app
+    from app.api.auth import TEACHER
+
+    a, _, _ = overview.busy_world(world)
+    headers = world.test_auth.headers(user_id="teacher-web", roles=(TEACHER,))
+    with TestClient(create_app(world.container, authenticator=world.test_auth.authenticator)) as client:
+        [held] = client.get(f"/classes/{a}/lessons?status=PENDING", headers=headers).json()
+        reading = client.get(f"/classes/{a}/lessons/{held['task_id']}/preview", headers=headers).json()
+    second = {**held, "task_id": "task-second", "topic": "second topic"}
+    page = open_page(world.url, "/app/teacher.html#/class/none", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("error").wait_for()
+    page.route(f"**/classes/{a}/lessons?status=PENDING", lambda r: r.fulfill(
+        status=200, content_type="application/json", body=json.dumps([held, second])))
+    slow = []
+    page.route(f"**/classes/{a}/lessons/{held['task_id']}/preview", lambda r: slow.append(r))
+    page.route(f"**/classes/{a}/lessons/task-second/preview", lambda r: r.fulfill(
+        status=200, content_type="application/json", body=json.dumps({**reading, "title": "Second lesson"})))
+    page.goto(f"{world.url}/app/teacher.html#/class/{a}/lessons")
+    page.get_by_test_id("pending-lesson").nth(1).wait_for()
+    with page.expect_request(f"**/lessons/{held['task_id']}/preview"):
+        page.get_by_test_id("preview").nth(0).click()
+    page.get_by_test_id("preview").nth(1).click()
+    pane = page.get_by_test_id("lesson-preview")
+    expect(pane.locator("h3")).to_have_text("Second lesson")
+    with page.expect_response(f"**/lessons/{held['task_id']}/preview"):
+        slow[0].continue_()
+    page.evaluate("new Promise((done) => setTimeout(done, 100))")
+    assert pane.locator("h3").inner_text() == "Second lesson" and pane.get_attribute("data-task") == "task-second"
+    assert page.locator(".pending-lesson.selected").get_attribute("data-task") == "task-second"
+    assert page.problems == []
+
+
+def test_a_change_that_answers_after_the_teacher_moved_on_does_not_repaint_the_old_view(world, open_page) -> None:
+    a, _, _ = overview.busy_world(world)
+    page = open_page(world.url, f"/app/teacher.html#/class/{a}/review", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("uncertain-item").wait_for()
+    held = []
+    page.route("**/attempts/*/override", lambda r: held.append(r))
+    with page.expect_request("**/attempts/*/override"):
+        page.get_by_test_id("override-correct").click()
+        page.get_by_test_id("dialog-confirm").click()
+    page.get_by_test_id("nav-classes").click()  # to the Overview, while the override is in flight
+    page.get_by_test_id("tiles").wait_for()
+    with page.expect_response("**/attempts/*/override"):
+        held[0].continue_()
+    page.evaluate("new Promise((done) => setTimeout(done, 300))")
+    assert page.locator("main h1").inner_text() == "Overview" and page.get_by_test_id("tiles").count() == 1
+    page.get_by_test_id("nav-all-review").click()  # and the sidebar still loads where it points
+    page.get_by_text("Nothing to review. Every answer was graded.").wait_for()
+    assert page.locator("main h1").inner_text() == "Review" and page.problems == []
+
+
+def test_the_rejection_note_is_limited_to_what_the_api_accepts(world, open_page) -> None:
+    overview.busy_world(world)
+    page = open_page(world.url, "/app/teacher.html#/lessons", world.teacher, viewport=DESKTOP)
+    page.get_by_test_id("reject").click()
+    note = page.get_by_test_id("dialog-note")
+    assert note.get_attribute("maxlength") == "500"  # app/schemas/review.py NOTE_MAX
+    note.fill("x" * 600)
+    assert len(note.input_value()) == 500
+    page.get_by_test_id("dialog-confirm").click()
+    page.get_by_text("No lesson is waiting for you.").wait_for()
+    assert world.container.lesson_releases.status(world.lesson_task).value == "REJECTED"
+    assert page.problems == []
