@@ -306,6 +306,8 @@ main.wide ~ .foot { max-width: var(--w-wide); }
 }
 .skip-link:focus { top: var(--space-2); }
 main[tabindex="-1"]:focus { outline: none; } /* focused by the skip link or a menu link: not a control */
+/* A heading teacher.js moves focus to when a view opens: a landmark for screen readers, not a control. */
+:is(h1, h2)[tabindex="-1"]:focus { outline: none; }
 .menu-toggle { flex: none; min-height: var(--tap); padding: 0 var(--space-4); }
 
 .sidebar {
@@ -778,7 +780,7 @@ td a { font-weight: 600; }
 }
 .tile-value { font-size: var(--text-3xl); font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .tile-label { font-size: var(--text-sm); font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
-.tile-note { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.tile-note { font-size: var(--text-sm); line-height: 1.43; overflow-wrap: anywhere; } /* 14 px since PR 2 (#89 review F4) */
 .attention-list, .attention-items, .class-cards { list-style: none; margin: 0; padding: 0; }
 .attention-row {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4);
@@ -800,6 +802,178 @@ td a { font-weight: 600; }
 .welcome-steps li { margin: 0 0 var(--space-2); }
 .welcome-steps li::marker { color: var(--primary); font-weight: 700; }
 caption.visually-hidden { caption-side: top; }
+
+/* Teacher dashboard v2 (issue #90, teacher.js). Everything below is used by the teacher pages only. */
+.icon { width: 20px; height: 20px; flex: none; }
+/* Sidebar links: an icon, the text and, for Lessons and Review, a count of what waits across every class. */
+.sidebar a { align-items: center; gap: var(--space-3); }
+.sidebar a .icon { color: var(--muted); }
+.sidebar a:hover .icon, .sidebar a.active .icon { color: currentColor; }
+.nav-text { min-width: 0; flex: 1 1 auto; }
+.nav-count {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 22px; padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  font-size: var(--text-xs); font-weight: 700; font-variant-numeric: tabular-nums;
+  background: var(--warning-soft); color: var(--warning);
+}
+/* Breadcrumb: where the page sits under Classes. Its links are text links, not nav pills. */
+.crumbs { display: block; margin: 0 0 var(--space-3); }
+.crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); font-size: var(--text-sm); color: var(--muted); }
+.crumbs li { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.crumbs li + li::before { content: "/"; color: var(--line-strong); }
+.crumbs li[aria-current] { color: var(--text); font-weight: 550; }
+.crumbs a { display: inline-flex; min-height: 28px; padding: 0; border-radius: var(--radius-xs); color: var(--muted); font-weight: 500; text-decoration: underline; text-decoration-color: var(--line-strong); }
+.crumbs a:hover { background: none; color: var(--primary-hover); text-decoration-color: currentColor; }
+.page-actions { gap: var(--space-2); }
+/* The Overview's tiles: the three that ask for action first and larger, each a link to its page; then the context. */
+.tiles.primary { margin-bottom: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.tiles.secondary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)); }
+.tiles.secondary .tile { padding: var(--space-4) var(--space-5); box-shadow: var(--shadow-xs); background: var(--bg-subtle); }
+.tiles.secondary .tile-value { font-size: var(--text-2xl); }
+.tile.action { padding: 0; }
+.tile-link {
+  display: flex; flex-direction: column; gap: var(--space-1); height: 100%;
+  padding: var(--space-5); border-radius: inherit; color: inherit; text-decoration: none;
+  transition: box-shadow var(--ease), background-color var(--ease);
+}
+.tile-link:hover { color: inherit; background: var(--primary-soft); box-shadow: var(--shadow-md); }
+.tile-link:hover .tile-label { text-decoration: underline; }
+.tile.action .tile-value { font-size: var(--text-display); line-height: 1.2; }
+.tile-icon {
+  display: inline-grid; place-items: center; width: 36px; height: 36px; margin: 0 0 var(--space-2);
+  border-radius: var(--radius); background: var(--primary-soft); color: var(--primary);
+}
+.attention-items a.badge .icon { width: 16px; height: 16px; }
+.class-card-head { align-items: flex-start; margin: 0 0 var(--space-2); }
+.class-card-head h3 { margin: 0; min-width: 0; }
+/* A class's header: KPIs, then section tabs (below 1024 px only: from there the sidebar has the same links). */
+.kpis {
+  list-style: none; margin: 0 0 var(--space-6); padding: 0;
+  display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+}
+.kpi {
+  display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
+  padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--surface); box-shadow: var(--shadow-xs);
+}
+.kpi-label { font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.kpi-value { font-size: var(--text-2xl); font-weight: 700; line-height: 1.25; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.kpi .badge { align-self: flex-start; }
+.kpi .meter { margin-bottom: 0; }
+.kpis.flat { margin-bottom: var(--space-3); }
+.kpis.flat .kpi { border: none; box-shadow: none; padding: 0; background: none; }
+.tabs { display: block; margin: 0 0 var(--space-2); border-bottom: 1px solid var(--line); }
+.tabs ul { list-style: none; margin: 0; padding: 0 0 var(--space-2); display: flex; gap: var(--space-1); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tabs a { white-space: nowrap; }
+@media (min-width: 1024px) { .tabs { display: none; } }
+/* A section's title row inside a view, with its controls. */
+.section-head { align-items: center; }
+.toolbar { gap: var(--space-2) var(--space-4); }
+.toolbar select { min-height: 36px; padding-top: var(--space-1); padding-bottom: var(--space-1); }
+label.inline { display: inline; margin: 0; }
+.intro { max-width: 72ch; }
+.group + .group { margin-top: var(--space-8); }
+h2.group-title { font-size: var(--text-lg); margin: var(--space-6) 0 var(--space-3); }
+h2.group-title:first-child { margin-top: 0; }
+/* Two buttons that switch a list (Waiting / Decided): the shown one is filled. */
+.segmented { display: inline-flex; gap: var(--space-1); padding: var(--space-1); background: var(--bg-subtle); border: 1px solid var(--line); border-radius: var(--radius); }
+.segmented > button { box-shadow: none; }
+.segmented > button.secondary { background: transparent; border-color: transparent; }
+.segmented > button.secondary:hover { background: var(--surface); border-color: var(--line); }
+/* Lessons waiting: the list, and one preview pane beside it from 1024 px (under the lesson read below that). */
+.pending-lesson { transition: border-color var(--ease), box-shadow var(--ease); }
+.pending-lesson.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary), var(--shadow-md); }
+.pending-lesson strong { overflow-wrap: anywhere; min-width: 0; }
+.lesson-pane { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: var(--space-6); margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
+.lesson-pane.idle { display: none; }
+.lesson-pane .reading h3 { margin-top: 0; }
+@media (min-width: 1024px) {
+  .lesson-queue { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-6); align-items: start; }
+  .lesson-pane {
+    position: sticky; top: calc(var(--header-h) + var(--space-4));
+    max-height: calc(100vh - var(--header-h) - var(--space-8)); overflow-y: auto; margin: 0;
+  }
+  .lesson-pane.idle {
+    display: grid; place-items: center; min-height: 240px; text-align: center;
+    background: var(--bg-subtle); border: 1px dashed var(--line-strong); box-shadow: none;
+  }
+}
+.decided { list-style: none; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.decided > li { padding: var(--space-4) 0; border-bottom: 1px solid var(--line); }
+.decided > li:last-child { border-bottom: none; }
+.decided > li p { margin: var(--space-1) 0 0; }
+.note { background: var(--bg-subtle); border-radius: var(--radius); padding: var(--space-2) var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note .who, .decide-label { display: block; font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin-bottom: var(--space-1); }
+/* An answer to review: the question, the learner's answer, then the decision. */
+.review-card .question-text { font-size: var(--text-lg); line-height: 1.5; }
+.review-card .answer { border-left: 3px solid var(--primary); background: var(--primary-soft); color: var(--text-strong); }
+.decide { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line); }
+/* A modal confirmation (teacher.js confirmDialog). */
+.dialog {
+  width: min(480px, calc(100vw - 2 * var(--space-4))); max-height: calc(100vh - 2 * var(--space-8));
+  padding: var(--space-6); border: 1px solid var(--line); border-radius: var(--radius-xl);
+  background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-lg);
+}
+.dialog::backdrop { background: rgba(11, 15, 26, 0.55); }
+.dialog h2 { margin: 0 0 var(--space-2); font-size: var(--text-xl); }
+.dialog p { color: var(--muted); }
+.dialog-actions { justify-content: flex-end; margin-top: var(--space-6); }
+/* An assignment: one bar split by learner status, and a legend. */
+.dist { display: flex; height: 10px; margin: var(--space-4) 0 var(--space-2); border-radius: var(--radius-pill); overflow: hidden; background: var(--bg-subtle); box-shadow: inset 0 0 0 1px var(--line); }
+.dist > span { display: block; height: 100%; }
+.dist-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); }
+.dist-legend li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.dist-completed { background: var(--teal); }
+.dist-in_progress { background: var(--primary); }
+.dist-not_started { background: var(--line-strong); }
+.dist-overdue { background: var(--danger); }
+.dist-not_assigned { background: var(--warning); }
+.dist-cancelled { background: var(--muted); }
+.danger-zone h3 { margin-top: 0; }
+@media (min-width: 768px) {
+  .card.split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-8); }
+  .danger-zone { padding-left: var(--space-8); border-left: 1px solid var(--line); }
+}
+@media (max-width: 767.98px) {
+  .danger-zone { margin-top: var(--space-6); padding-top: var(--space-6); border-top: 1px solid var(--line); }
+}
+/* Forms: two fields side by side from 600 px; course topics in a grid with Select all. */
+@media (min-width: 600px) { .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-4); } }
+fieldset.topics { border: none; margin: var(--space-4) 0 0; padding: 0; min-width: 0; }
+fieldset.topics legend { padding: 0; font-weight: 600; color: var(--text-strong); }
+.select-all { padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
+.topic-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 0 var(--space-4); }
+.skeleton-page { margin: var(--space-4) 0; }
+.skeleton-row { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+/* Disabled buttons on the teacher pages: a muted palette instead of a faded one (#89 review F3), so the label stays
+   readable (--muted on --bg-subtle is 5.2:1 in light). */
+body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher button:disabled:active {
+  opacity: 1; cursor: not-allowed; filter: none; box-shadow: none;
+  background: var(--bg-subtle); border-color: var(--line); color: var(--muted);
+}
+/* Tables marked .stack become one card per row on a phone: each cell with its column's name. */
+@media (max-width: 599.98px) {
+  .table-wrap table.stack { min-width: 0; }
+  table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.stack, table.stack tbody, table.stack tr { display: block; }
+  table.stack tr { padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--line); }
+  table.stack tbody tr:last-child { border-bottom: none; }
+  table.stack td { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 0 var(--space-3); align-items: start; padding: var(--space-1) 0; border: none; }
+  table.stack td::before { content: attr(data-label); grid-column: 1; font-size: var(--text-xs); font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
+  table.stack td > * { grid-column: 2; min-width: 0; }
+  table.stack td:first-child { display: block; padding-bottom: var(--space-2); font-size: var(--text-md); }
+  table.stack td:first-child::before { content: none; }
+  table.stack .goal-cell { min-width: 0; }
+  .page-header { align-items: flex-start; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi { padding: var(--space-3); }
+  .kpi-value { font-size: var(--text-xl); }
+  .tile.action .tile-value { font-size: var(--text-3xl); }
+  .tile-link { padding: var(--space-4); }
+  .dialog { padding: var(--space-5); }
+  .dialog-actions > button { flex: 1 1 auto; }
+}
 
 /* 5. Responsive and user preferences -------------------------------------------------------------------------- */
 @media (max-width: 1023.98px) {
@@ -850,4 +1024,8 @@ caption.visually-hidden { caption-side: top; }
   .meter > span { background: Highlight; }
   .skeleton { background: GrayText; }
   :is(input, select, textarea)[aria-invalid="true"] { border-color: Mark; }
+  .nav-count, .kpi, .dialog, .lesson-pane, .segmented { border: 1px solid CanvasText; }
+  .pending-lesson.selected { outline: 2px solid Highlight; }
+  .dist > span, .dot { forced-color-adjust: none; }
+  body.teacher button:disabled { color: GrayText; border-color: GrayText; }
 }

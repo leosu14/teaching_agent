@@ -122,12 +122,15 @@ def test_a_teacher_creates_a_class_and_reviews_their_learners(world, open_page) 
     assert teacher.get_by_test_id("review-count").inner_text() == "1 to review"
     assert teacher.get_by_test_id("learner-review").inner_text() == "1"
     assert "join_code" not in teacher.content() and code not in teacher.locator("main").inner_text()  # shown once
+    teacher.get_by_test_id("review-count").click()  # the class's Review view
     item = teacher.get_by_test_id("uncertain-item")
+    item.wait_for()
     assert item.count() == 1
     text = item.inner_text()
     assert world.item["prompt"] in text and world.answers["uncertain"] in text and "to review" in text
     assert world.item["expected_answer"] not in teacher.locator("main").inner_text()  # never the answer key
 
+    teacher.get_by_test_id("nav-roster").click()
     teacher.get_by_test_id("learner-link").click()
     teacher.get_by_test_id("learner-summary").wait_for()
     assert teacher.locator("h1").inner_text() == world.name
@@ -140,8 +143,9 @@ def test_a_teacher_creates_a_class_and_reviews_their_learners(world, open_page) 
     # a later graded answer settles it: nothing left to review, but the teacher can still look
     assert world.answer("semantic", "web-graded")["grade"]["outcome"] == "CORRECT"
     teacher.reload()
-    teacher.get_by_text("Nothing to review. Every answer was graded.").wait_for()
     assert teacher.get_by_test_id("review-count").inner_text() == "nothing to review"
+    teacher.get_by_test_id("nav-review").click()
+    teacher.get_by_text("Nothing to review. Every answer was graded.").wait_for()
     assert teacher.get_by_test_id("uncertain-item").count() == 0
     teacher.get_by_test_id("show-settled").check()
     teacher.get_by_text("settled by a later attempt").wait_for()
@@ -153,13 +157,16 @@ def test_the_dashboard_fits_a_phone(world, open_page) -> None:
     made = world.container.classes.create(teacher_id="teacher-web", tenant_id=None, name="Phone class")
     world.container.classes.join(world.learner_id, made.join_code, tenant_id=None)
 
-    page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=PHONE)
+    page = open_page(world.url, "/app/teacher.html#/classes", world.teacher, viewport=PHONE)
     page.get_by_test_id("class-row").wait_for()
     assert no_horizontal_scroll(page)
-    page.get_by_test_id("class-row").get_by_role("link", name="Phone class").click()  # the class list (the Overview links it more than once)
+    page.get_by_test_id("class-row").get_by_role("link", name="Phone class").click()  # the class list (the page links it more than once)
     page.get_by_test_id("learner-row").wait_for()
+    assert no_horizontal_scroll(page)  # the roster is a card per learner, the page does not scroll sideways
+    page.get_by_test_id("tab-review").click()  # the class's sections are tabs on a phone
     page.get_by_test_id("uncertain-item").wait_for()
-    assert no_horizontal_scroll(page)  # the roster table scrolls inside its card, the page does not
+    assert no_horizontal_scroll(page)
+    page.get_by_test_id("tab-roster").click()
     page.get_by_test_id("learner-link").click()
     page.get_by_test_id("learner-summary").wait_for()
     assert no_horizontal_scroll(page)
@@ -186,7 +193,7 @@ def test_error_states_say_what_is_wrong(world, open_page) -> None:
     # the student app sends a teacher-only account to the dashboard
     student_app = open_page(world.url, "/app/", world.teacher)
     student_app.get_by_test_id("teacher-link").click()
-    student_app.get_by_text("Your classes").wait_for()
+    student_app.get_by_text("Your classes").first.wait_for()
     for page in (not_teacher, teacher, signed_out, student_app):
         assert page.problems == []
 
@@ -198,7 +205,7 @@ def test_a_teacher_approves_a_lesson_and_decides_an_uncertain_answer(world, open
 
     assert world.answer("uncertain", "web-override")["grade"]["outcome"] == "UNCERTAIN"
     teacher = open_page(world.url, "/app/teacher.html", world.teacher)
-    teacher.on("dialog", lambda d: d.accept())
+    teacher.on("dialog", lambda d: teacher.problems.append(f"native dialog: {d.message}"))  # the page uses its own
     teacher.get_by_text("No classes yet").wait_for()
     teacher.get_by_test_id("class-name").fill("Spanish B1")
     teacher.get_by_test_id("create-class").click()
@@ -209,7 +216,9 @@ def test_a_teacher_approves_a_lesson_and_decides_an_uncertain_answer(world, open
     student.get_by_test_id("enrollment").wait_for()
 
     teacher.reload()
+    teacher.get_by_test_id("nav-settings").click()
     teacher.get_by_test_id("lesson-approval").check()
+    teacher.get_by_test_id("nav-lessons").click()
     teacher.get_by_text("No lesson is waiting for you.").wait_for()
     assert world.container.classes.repository.for_teacher("teacher-web", None)[0].lesson_approval is True
 
@@ -243,8 +252,10 @@ def test_a_teacher_approves_a_lesson_and_decides_an_uncertain_answer(world, open
                     headers={"Authorization": f"Bearer {world.student}"}) as client:
         assert client.get(f"/lessons/{task_id}/reading").status_code == 200
 
-    # an UNCERTAIN answer, marked correct
+    # an UNCERTAIN answer, marked correct after the page's own confirmation
+    teacher.get_by_test_id("nav-review").click()
     teacher.get_by_test_id("override-correct").first.click()
+    teacher.get_by_test_id("dialog-confirm").click()
     teacher.get_by_text("Nothing to review. Every answer was graded.").wait_for()
     teacher.get_by_test_id("show-settled").check()
     teacher.get_by_test_id("overridden").first.wait_for()

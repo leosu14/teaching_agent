@@ -15,8 +15,12 @@
             data-testid="menu-toggle" hidden>Menu</button>
   </header>
   <nav id="nav" class="sidebar" aria-label="Dashboard" data-testid="sidebar" hidden>
-    <ul class="side-list">
-      <li><a href="#/" data-nav="classes" data-testid="nav-classes">Overview</a></li>
+    <ul class="side-list" aria-label="All classes">
+      <li><a href="#/" data-nav="overview" data-icon="overview" data-testid="nav-classes"><span class="nav-text">Overview</span></a></li>
+      <li><a href="#/classes" data-nav="classes" data-icon="classes" data-testid="nav-all-classes"><span class="nav-text">Classes</span></a></li>
+      <li><a href="#/assignments" data-nav="assignments" data-icon="assignments" data-testid="nav-all-assignments"><span class="nav-text">Assignments</span></a></li>
+      <li><a href="#/lessons" data-nav="lessons" data-icon="lessons" data-testid="nav-all-lessons"><span class="nav-text">Lessons</span><span class="nav-count" data-count="lessons" data-testid="nav-count-lessons" hidden><span></span><span class="visually-hidden"> waiting</span></span></a></li>
+      <li><a href="#/review" data-nav="review" data-icon="review" data-testid="nav-all-review"><span class="nav-text">Review</span><span class="nav-count" data-count="review" data-testid="nav-count-review" hidden><span></span><span class="visually-hidden"> to review</span></span></a></li>
     </ul>
     <div id="nav-class" class="side-group" data-testid="nav-class" hidden></div>
     <div class="side-foot">
@@ -27,6 +31,20 @@
     <p class="muted">Loading…</p>
   </main>
   <footer class="foot"><a href="privacy.html" data-testid="privacy-link">Privacy notice</a></footer>
+  <!-- Icons for teacher.js (icon()): inline SVG, as the CSP allows no icon font or image. 24 px grid, drawn with the
+       text colour. -->
+  <template id="icons">
+    <svg data-icon="overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="9" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="5" rx="1.5"/><rect x="13.5" y="11" width="7.5" height="10" rx="1.5"/><rect x="3" y="15" width="7.5" height="6" rx="1.5"/></svg>
+    <svg data-icon="classes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-6 6.5-6s5.9 2.4 6.5 6"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.4c2 .8 3.2 2.9 3.5 5.6"/></svg>
+    <svg data-icon="assignments" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.75h6V4"/><path d="M9 12.5l2 2 4-4"/></svg>
+    <svg data-icon="lessons" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20M8 7.5h8"/></svg>
+    <svg data-icon="review" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h16v11.5H9.5L4 20.5z"/><path d="M9 10.25l2 2 4-4"/></svg>
+    <svg data-icon="learners" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4 4-6.5 8-6.5s7.2 2.5 8 6.5"/></svg>
+    <svg data-icon="settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+    <svg data-icon="alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>
+    <svg data-icon="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    <svg data-icon="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+  </template>
   <noscript><p class="notice">The Teaching Agent dashboard needs JavaScript.</p></noscript>
 </body>
 </html>

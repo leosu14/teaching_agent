@@ -1,9 +1,11 @@
 """The teacher dashboard's sidebar (PR #82) in a real browser.
 
-From 1024px up the sidebar is always there: "Overview" (PR #83; still `nav-classes`), and inside a class its own links (Roster, Assignments, Lessons
-to approve when approval is on, Answers to review), the one for where the teacher is marked `aria-current`. A section
-link lands on that section of the class page (`#/class/{id}/{section}`), from the class page itself without
-repainting it, from a learner's page or from a fresh load; the "N to review" badge goes to the same place. Narrower,
+From 1024px up the sidebar is always there: "Overview" (PR #83; still `nav-classes`) and the pages over every class
+(Classes, Assignments, Lessons, Review: issue #90), and inside a class its own links (Learners, Assignments, Lessons
+when approval is on, Review, Settings), the one for where the teacher is marked `aria-current`. Each class section is
+its own view under the class header (`#/class/{id}/{section}`), with focus on the section's heading, whether opened
+from the class, from a learner's page or by a fresh load; a link to the view on screen only brings its heading back;
+the "N to review" badge goes to the same place. Narrower,
 the header's Menu button opens the sidebar as a panel that a link or Escape closes. Signed out or not a teacher, there
 is no sidebar. Every click goes through the page's own script against the real API."""
 
@@ -44,45 +46,63 @@ def in_view(page, selector: str) -> bool:
     }})()""")
 
 
-def test_the_sidebar_follows_the_route_and_its_links_land_on_the_section(world, open_page) -> None:
+def test_the_sidebar_follows_the_route_and_its_links_open_each_view(world, open_page) -> None:
     class_id = class_with_a_review(world, "Sidebar class", "side-unsure")
     page = open_page(world.url, "/app/teacher.html", world.teacher, viewport=DESKTOP)
-    page.get_by_test_id("class-row").wait_for()
+    page.get_by_test_id("class-card").wait_for()
     sidebar = page.get_by_test_id("sidebar")
     assert sidebar.is_visible() and page.get_by_test_id("menu-toggle").is_hidden()
     assert current(page, "nav-classes") == "page"
     assert page.get_by_test_id("nav-class").is_hidden()
+    # what waits across every class, beside its link (the Overview read every class)
+    assert page.get_by_test_id("nav-count-review").locator("span").first.inner_text() == "1"
+    assert page.get_by_test_id("nav-all-review").get_attribute("aria-current") is None
+    assert page.get_by_test_id("nav-count-lessons").is_hidden()
+
+    # the pages over every class: each its own view, focus on its title
+    for testid, title, ready in (("nav-all-classes", "Classes", "class-row"), ("nav-all-assignments", "Assignments", "assignment-group"),
+                                 ("nav-all-lessons", "Lessons", "lessons-off"), ("nav-all-review", "Review", "uncertain-item")):
+        page.get_by_test_id(testid).click()
+        page.get_by_test_id(ready).first.wait_for()
+        assert page.locator("main h1").inner_text() == title
+        assert current(page, testid) == "page" and current(page, "nav-classes") is None
+        expect(page.locator("main h1")).to_be_focused()
 
     # the class's links appear once a class is open; its name is text, so the page's link is the only one by that name
+    page.get_by_test_id("nav-all-classes").click()
     page.get_by_test_id("class-row").get_by_role("link", name="Sidebar class").click()
-    page.get_by_test_id("uncertain-item").wait_for()
+    page.get_by_test_id("learner-row").wait_for()
     assert page.get_by_test_id("nav-class-name").inner_text() == "Sidebar class"
-    assert current(page, "nav-roster") == "page" and current(page, "nav-classes") is None
+    assert current(page, "nav-roster") == "page" and current(page, "nav-all-classes") == "true"
+    assert current(page, "nav-classes") is None
     assert page.get_by_test_id("nav-lessons").count() == 0  # lesson approval is off
+    expect(page.locator("main h1")).to_be_focused()
 
-    # on the painted class page a section link only moves: no new load, focus on the section's heading
-    page.evaluate("document.querySelector('main h1').dataset.painted = 'once'")
+    # each section of the class is its own view under the class header: focus on the section's heading
     page.get_by_test_id("nav-review").click()
     expect(page.locator("#review")).to_be_focused()
     assert page.evaluate("location.hash") == f"#/class/{class_id}/review"
-    assert page.locator("main h1[data-painted=once]").count() == 1
-    assert in_view(page, "#review")
+    assert page.get_by_test_id("learner-row").count() == 0 and page.get_by_test_id("uncertain-item").count() == 1
+    assert page.locator("main h1").inner_text() == "Sidebar class" and in_view(page, "#review")
     assert current(page, "nav-review") == "page" and current(page, "nav-roster") is None
+    # the link to where the teacher already is (no hash change) brings the heading back without a new load
+    page.evaluate("document.querySelector('main h1').dataset.painted = 'once'")
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.get_by_test_id("nav-review").click()
+    expect(page.locator("#review")).to_be_in_viewport()
+    expect(page.locator("#review")).to_be_focused()
+    assert page.locator("main h1[data-painted=once]").count() == 1
     page.get_by_test_id("nav-assignments").click()
     expect(page.locator("#assignments")).to_be_focused()
     assert current(page, "nav-assignments") == "page"
     page.go_back()
     expect(page.locator("#review")).to_be_focused()
-    # the link to where the teacher already is (no hash change) still brings the section back into view
-    page.evaluate("window.scrollTo(0, 0)")
-    expect(page.locator("#review")).not_to_be_in_viewport()
-    page.get_by_test_id("nav-review").click()
-    expect(page.locator("#review")).to_be_in_viewport()
     page.get_by_test_id("nav-roster").click()
+    page.get_by_test_id("learner-row").wait_for()
     expect(page.locator("main h1")).to_be_focused()
     assert page.evaluate("window.scrollY") == 0 and current(page, "nav-roster") == "page"
 
-    # a learner's page sits under Roster; the review link from there loads the class page at the section
+    # a learner's page sits under Learners; the review link from there opens the class's Review view
     page.get_by_test_id("learner-link").click()
     page.get_by_test_id("learner-summary").wait_for()
     assert current(page, "nav-roster") == "true"
@@ -91,15 +111,18 @@ def test_the_sidebar_follows_the_route_and_its_links_land_on_the_section(world, 
     expect(page.locator("#review")).to_be_focused()
     assert page.locator("main h1").inner_text() == "Sidebar class" and in_view(page, "#review")
 
-    # with lesson approval on, the class has a lessons link too
+    # with lesson approval on (in Settings), the class has a lessons link too
+    page.get_by_test_id("nav-settings").click()
+    expect(page.locator("#settings")).to_be_focused()
     page.get_by_test_id("lesson-approval").check()
     page.get_by_test_id("nav-lessons").wait_for()
     page.get_by_test_id("nav-lessons").click()
     expect(page.locator("#lessons")).to_be_focused()
     assert current(page, "nav-lessons") == "page"
+    page.get_by_text("No lesson is waiting for you.").wait_for()
 
     page.get_by_test_id("nav-classes").click()
-    page.get_by_test_id("class-row").wait_for()
+    page.get_by_test_id("class-card").first.wait_for()
     assert current(page, "nav-classes") == "page" and page.get_by_test_id("nav-class").is_hidden()
     assert page.problems == []
 
@@ -112,7 +135,7 @@ def test_a_fresh_load_of_a_section_and_the_review_badge_land_on_the_same_place(w
     assert in_view(page, "#review") and current(page, "nav-review") == "page"
     assert page.get_by_test_id("nav-class-name").inner_text() == "Badge class"
 
-    # the badge used to link to "#review", which the router read as an unknown page: the class list
+    # the class header's "N to review" badge goes where the sidebar's Review link goes
     page.goto(f"{world.url}/app/teacher.html#/class/{class_id}")
     badge = page.get_by_test_id("review-count")
     badge.wait_for()
@@ -123,14 +146,16 @@ def test_a_fresh_load_of_a_section_and_the_review_badge_land_on_the_same_place(w
     assert page.evaluate("location.hash") == f"#/class/{class_id}/review"
     assert page.locator("main h1").inner_text() == "Badge class" and page.get_by_test_id("class-row").count() == 0
     assert in_view(page, "#review")
-    page.evaluate("window.scrollTo(0, 0)")
-    badge.click()  # again, with the hash already there
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.get_by_test_id("review-count").click()  # again, with the hash already there
     expect(page.locator("#review")).to_be_in_viewport()
 
-    # lesson approval off: the lessons route lands on the approval setting
+    # lesson approval off: the lessons route says so and points to Settings
     page.goto(f"{world.url}/app/teacher.html#/class/{class_id}/lessons")
-    expect(page.get_by_test_id("approval-setting")).to_be_focused()
+    page.get_by_test_id("lessons-off").wait_for()
+    expect(page.locator("#lessons")).to_be_focused()
     assert page.get_by_test_id("nav-lessons").count() == 0
+    assert page.get_by_test_id("lessons-off").get_by_role("link").get_attribute("href") == f"#/class/{class_id}/settings"
     assert page.problems == []
 
 
@@ -139,7 +164,7 @@ def test_on_a_phone_the_menu_opens_and_closes(world, open_page, width) -> None:
     class_id = class_with_a_review(world, "Phone menu class", f"menu-{width}")
     page = open_page(world.url, f"/app/teacher.html#/class/{class_id}", world.teacher,
                      viewport={**PHONE, "width": width})
-    page.get_by_test_id("uncertain-item").wait_for()
+    page.get_by_test_id("learner-row").wait_for()
     toggle, sidebar = page.get_by_test_id("menu-toggle"), page.get_by_test_id("sidebar")
     assert toggle.is_visible() and sidebar.is_hidden()
     assert toggle.get_attribute("aria-expanded") == "false" and toggle.get_attribute("aria-controls") == "nav"
@@ -148,7 +173,7 @@ def test_on_a_phone_the_menu_opens_and_closes(world, open_page, width) -> None:
 
     toggle.click()
     assert sidebar.is_visible() and toggle.get_attribute("aria-expanded") == "true"
-    for testid in ("nav-classes", "nav-roster", "nav-assignments", "nav-review"):
+    for testid in ("nav-classes", "nav-all-classes", "nav-all-review", "nav-roster", "nav-assignments", "nav-review", "nav-settings"):
         box = page.get_by_test_id(testid).bounding_box()
         assert box["height"] >= 44 and box["x"] >= 0 and box["x"] + box["width"] <= width
     assert no_horizontal_scroll(page)
@@ -165,7 +190,7 @@ def test_on_a_phone_the_menu_opens_and_closes(world, open_page, width) -> None:
 
     toggle.click()
     page.get_by_test_id("nav-classes").click()
-    page.get_by_test_id("class-row").wait_for()
+    page.get_by_test_id("class-card").wait_for()
     assert sidebar.is_hidden() and no_horizontal_scroll(page)
     assert page.problems == []
 
@@ -174,8 +199,9 @@ def test_on_a_phone_the_menu_opens_and_closes(world, open_page, width) -> None:
 def test_the_menu_opens_in_view_after_scrolling_down(world, open_page, width) -> None:
     """Between a phone and a desktop the header stays pinned while the page scrolls: the open menu must too."""
     class_id = class_with_a_review(world, "Tablet menu class", f"tablet-{width}")
-    page = open_page(world.url, f"/app/teacher.html#/class/{class_id}", world.teacher, viewport={"width": width, "height": 800})
-    page.get_by_test_id("uncertain-item").wait_for()
+    page = open_page(world.url, f"/app/teacher.html#/class/{class_id}/learner/{world.learner_id}", world.teacher,
+                     viewport={"width": width, "height": 800})  # a learner's page: long enough to scroll
+    page.get_by_test_id("learner-summary").wait_for()
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     assert page.evaluate("window.scrollY") > 400
     if width > 520:
@@ -198,7 +224,7 @@ def test_tabbing_out_of_the_open_menu_closes_it(world, open_page, width) -> None
     focused control is never hidden behind it."""
     class_id = class_with_a_review(world, "Short screen class", f"short-{width}")
     page = open_page(world.url, f"/app/teacher.html#/class/{class_id}", world.teacher, viewport={"width": width, "height": 400})
-    page.get_by_test_id("uncertain-item").wait_for()
+    page.get_by_test_id("learner-row").wait_for()
     toggle, sidebar = page.get_by_test_id("menu-toggle"), page.get_by_test_id("sidebar")
     toggle.click()
     page.locator("#sign-out").focus()  # the menu's last control
@@ -239,10 +265,11 @@ def test_the_skip_link_moves_focus_to_the_page_without_changing_the_route(world,
     # after the skip link: the header, then the sidebar
     order = []
     page.evaluate("document.getElementById('skip-link').focus()")
-    for _ in range(3):
+    for _ in range(7):
         page.keyboard.press("Tab")
-        order.append(page.evaluate("document.activeElement.textContent.trim()"))
-    assert order[0].startswith("Teaching Agent") and order[1:] == ["Overview", "Sign out"]
+        order.append(page.evaluate("document.activeElement.innerText.trim()"))
+    assert order[0].startswith("Teaching Agent")
+    assert order[1:] == ["Overview", "Classes", "Assignments", "Lessons", "Review", "Sign out"]
     assert page.problems == []
 
 
