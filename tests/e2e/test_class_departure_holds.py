@@ -510,3 +510,31 @@ def test_a_release_whose_task_was_never_written_does_not_stop_the_departure(appr
         assert {release(env, t).status for t in (orphan, task_id, ids["task"])} == {ReleaseStatus.WITHDRAWN}
         assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"  # the loop went on past the orphan
         assert a.get(f"/learning-cycles/{ids['cycle']}").json()["status"] == "CANCELLED"
+
+
+def test_a_lesson_whose_learner_leaves_before_its_task_is_written_never_runs(approval_world) -> None:
+    """The release was stored, then the departure withdrew it (no task to stop yet), then the task was written: the
+    task is cancelled before it runs, so the withdrawn lesson spends nothing."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    releases = c.lesson_releases
+    real_request = releases.request
+
+    def departure_after_the_release(task_id, learner_id):
+        stored = real_request(task_id, learner_id)
+        assert c.classes.repository.remove(ids["class"], learner_id, utcnow()) is not None
+        return stored
+
+    releases.request = departure_after_the_release
+    try:
+        with learner_client(env, auth) as a:
+            queued = a.post("/tasks", json={"request": "Teach me the preterite", "learner_id": LEARNER})
+            assert queued.status_code == 202, queued.text
+            task_id = queued.json()["task_id"]
+    finally:
+        releases.request = real_request
+    assert release(env, task_id).status == ReleaseStatus.WITHDRAWN
+    drain(c)  # the worker would run it now
+    with learner_client(env, auth) as a:
+        assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"
+    assert c.spend.entries(task_id=task_id) == []
