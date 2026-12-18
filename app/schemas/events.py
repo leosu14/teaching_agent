@@ -81,6 +81,7 @@ class EventType:
     LESSON_RELEASE_REQUESTED = "lesson_release.requested"
     LESSON_RELEASE_APPROVED = "lesson_release.approved"
     LESSON_RELEASE_REJECTED = "lesson_release.rejected"
+    LESSON_RELEASE_WITHDRAWN = "lesson_release.withdrawn"  # its learner left the class while it was PENDING (#59)
     # Class assignments (Important item 3, #62). Ids, status and counts only: never a title or description.
     ASSIGNMENT_CREATED = "assignment.created"
     ASSIGNMENT_UPDATED = "assignment.updated"

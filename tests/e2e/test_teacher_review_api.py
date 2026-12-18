@@ -3,8 +3,8 @@
 Lesson approval: a class of TEACHER_ID requires approval; learner A joins and starts a learning cycle. The lesson the
 cycle generates is held: every learner surface refuses it (409, nothing of the lesson), and the cycle waits BLOCKED
 (failure kind APPROVAL). The teacher lists and previews it (the learner-safe reading, no answer key) and approves
-it, and the cycle carries on; or rejects it, and the cycle fails. Leaving the class lifts the hold; without the
-setting nothing changes.
+it, and the cycle carries on; or rejects it, and the cycle fails. Leaving the class never lifts a hold (issue #59,
+tests/e2e/test_class_departure_holds.py); without the setting nothing changes.
 
 Overrides: on the security matrix's world, the class's teacher overrides an UNCERTAIN grade. The grade stays, one
 piece of evidence goes through the MasteryUpdater, the learner's views show it, and only that teacher can do it, once.
@@ -163,18 +163,6 @@ def test_only_the_classes_teacher_decides_and_previews(approval_world) -> None:
         # the teacher's own class, but a lesson it never held: the same 404
         assert a.get(f"/classes/{ids['class']}/lessons/task_does_not_exist", headers=teacher(auth)).json() == NOT_FOUND
         assert a.get(f"/tasks/{ids['task']}").json()["release"] == "PENDING"  # nothing was decided
-
-
-def test_leaving_the_class_lifts_the_hold(approval_world) -> None:
-    env, ids, auth, _ = approval_world
-    with client_for(env.container, LEARNER, auth=auth) as a:
-        assert a.delete(f"/classes/{ids['class']}/learners/{LEARNER}").status_code == 204
-        assert a.get(f"/lessons/{ids['lesson']}/reading").status_code == 200
-        assert a.get(f"/tasks/{ids['task']}").json()["release"] is None
-        view = a.post(f"/learning-cycles/{ids['cycle']}/resume").json()
-        assert view["prompt"]["kind"] == "SESSION_QUESTION", view
-        # the teacher no longer sees it
-        assert a.get(f"/classes/{ids['class']}/lessons", headers=teacher(auth)).json() == []
 
 
 def test_without_the_setting_nothing_is_held(world) -> None:

@@ -27,7 +27,7 @@ from app.storage.orm import Base
 from tests.conftest import LEARNER
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
-HEAD = "0006_shared_state"  # the newest revision: shared rate limiter, stream slots and research cache (issue #66 PR 2)
+HEAD = "0007_withdraw_orphaned_releases"  # the newest revision: lessons pending for a class their learner left (#59)
 pytestmark = pytest.mark.skipif(not URL, reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL migration tests")
 
 
@@ -91,3 +91,29 @@ def test_the_application_runs_in_migrations_mode_on_postgresql(fresh_db, tmp_pat
     engine = create_engine(fresh_db)
     assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
     engine.dispose()
+
+
+def test_revision_0007_withdraws_only_orphaned_pending_lessons_on_postgresql(fresh_db) -> None:
+    """Issue #59: the data migration's SQL on PostgreSQL (booleans, timestamps, the correlated NOT EXISTS)."""
+    from alembic import command
+
+    from app.storage.migrate import alembic_config
+
+    command.upgrade(alembic_config(fresh_db), "0006_shared_state")
+    engine = create_engine(fresh_db)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO classes (class_id, teacher_id, tenant_id, name, join_code_hash, created_at, "
+                          "lesson_approval) VALUES ('cls_a', 't1', NULL, 'A', 'h1', now(), true)"))
+        conn.execute(text("INSERT INTO class_members (class_id, learner_id, joined_at) "
+                          "VALUES ('cls_a', 'stayed', now())"))
+        for task_id, learner_id, status in (("t1", "left", "PENDING"), ("t2", "left", "REJECTED"),
+                                            ("t3", "left", "APPROVED"), ("t4", "stayed", "PENDING")):
+            conn.execute(text("INSERT INTO lesson_releases (task_id, learner_id, class_id, status, requested_at) "
+                              "VALUES (:t, :l, 'cls_a', :s, now())"), {"t": task_id, "l": learner_id, "s": status})
+    engine.dispose()
+    assert upgrade(fresh_db).after == HEAD and state(fresh_db) == (HEAD, [])
+    engine = create_engine(fresh_db)
+    with engine.connect() as conn:
+        found = dict(conn.execute(text("SELECT task_id, status FROM lesson_releases")).all())
+    engine.dispose()
+    assert found == {"t1": "WITHDRAWN", "t2": "REJECTED", "t3": "APPROVED", "t4": "PENDING"}

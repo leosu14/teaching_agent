@@ -42,7 +42,7 @@ def diffs(u: str) -> list:
         engine.dispose()
 
 
-HEAD = "0006_shared_state"  # the newest revision: shared rate limiter, stream slots and research cache (issue #66 PR 2)
+HEAD = "0007_withdraw_orphaned_releases"  # the newest revision: lessons pending for a class their learner left (#59)
 
 
 def test_one_head_on_top_of_the_baseline() -> None:
@@ -226,3 +226,46 @@ def test_an_earlier_create_all_database_is_adopted_with_the_teaching_turn_lease(
     report = upgrade(u)
     assert report.adopted and report.after == HEAD
     assert diffs(u) == [] and revision(u) == HEAD
+
+
+def test_withdraws_only_the_pending_lessons_of_learners_who_left_their_class(tmp_path) -> None:
+    """Issue #59, revision 0007: a lesson PENDING for a class its learner already left (the old rule released it) is
+    WITHDRAWN; every other release is left as it is. Running it again changes nothing."""
+    from alembic import command
+
+    from app.storage.migrate import alembic_config
+
+    u = url(tmp_path)
+    command.upgrade(alembic_config(u), "0006_shared_state")
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO classes (class_id, teacher_id, tenant_id, name, join_code_hash, created_at, "
+                          "lesson_approval) VALUES ('cls_a', 't1', NULL, 'A', 'h1', '2026-01-01 00:00:00', 1)"))
+        conn.execute(text("INSERT INTO class_members (class_id, learner_id, joined_at) "
+                          "VALUES ('cls_a', 'stayed', '2026-01-01 00:00:00')"))
+        rows = [("t_left_pending", "left", "PENDING"), ("t_left_rejected", "left", "REJECTED"),
+                ("t_left_approved", "left", "APPROVED"), ("t_stayed_pending", "stayed", "PENDING")]
+        for task_id, learner_id, status in rows:
+            conn.execute(text("INSERT INTO lesson_releases (task_id, learner_id, class_id, status, requested_at) "
+                              "VALUES (:t, :l, 'cls_a', :s, '2026-01-02 00:00:00')"),
+                         {"t": task_id, "l": learner_id, "s": status})
+    engine.dispose()
+
+    def statuses() -> dict[str, tuple[str, bool]]:
+        e = create_engine(u)
+        try:
+            with e.connect() as conn:
+                return {r[0]: (r[1], r[2] is not None) for r in conn.execute(
+                    text("SELECT task_id, status, decided_at FROM lesson_releases"))}
+        finally:
+            e.dispose()
+
+    report = upgrade(u)
+    assert (report.before, report.after) == ("0006_shared_state", HEAD) and diffs(u) == []
+    after = statuses()
+    assert after == {"t_left_pending": ("WITHDRAWN", True), "t_left_rejected": ("REJECTED", False),
+                     "t_left_approved": ("APPROVED", False), "t_stayed_pending": ("PENDING", False)}
+    command.downgrade(alembic_config(u), "0006_shared_state")  # data only: the downgrade leaves it held
+    assert statuses() == after
+    upgrade(u)
+    assert statuses() == after

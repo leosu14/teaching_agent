@@ -93,3 +93,41 @@ def test_racing_overrides_store_one(sessions) -> None:
     assert errors == []
     assert sum(created for _, created in results) == 1
     assert len({stored.teacher_id for stored, _ in results}) == 1
+
+
+def test_a_departure_racing_decisions_leaves_exactly_one_transition(sessions) -> None:
+    """Issue #59: the learner's departure (which withdraws the PENDING release in its own transaction) races teachers'
+    approve and reject. Exactly one of them moves the release; a decision never lands on a withdrawn release, and a
+    departure never rewrites a decision."""
+    from sqlalchemy import text
+
+    from app.storage.repositories import SqlClassRepository
+
+    repo, classes = SqlLessonReleaseRepository(sessions), SqlClassRepository(sessions)
+    for _ in range(10):
+        class_id, learner_id, task_id = new_id("cls"), new_id("l"), new_id("task")
+        with sessions.begin() as s:
+            s.execute(text("INSERT INTO classes (class_id, teacher_id, tenant_id, name, join_code_hash, created_at, "
+                           "lesson_approval) VALUES (:c, 't', NULL, 'A', :h, now(), true)"),
+                      {"c": class_id, "h": class_id})
+            s.execute(text("INSERT INTO class_members (class_id, learner_id, joined_at) VALUES (:c, :l, now())"),
+                      {"c": class_id, "l": learner_id})
+        repo.request(LessonRelease(task_id=task_id, learner_id=learner_id, class_id=class_id,
+                                   status=ReleaseStatus.PENDING, requested_at=utcnow()))
+
+        def act(i: int):
+            if i == 0:
+                return "left", classes.remove(class_id, learner_id, utcnow())
+            status = ReleaseStatus.APPROVED if i % 2 else ReleaseStatus.REJECTED
+            return status, repo.decide(task_id, status, at=utcnow(), by=f"t{i}", note=None)
+
+        results, errors = race(THREADS, act)
+        assert errors == []
+        withdrew = [r for kind, r in results if kind == "left"][0]
+        decided = [kind for kind, won in results if kind != "left" and won]
+        stored = repo.get(task_id).status
+        assert classes.member(class_id, learner_id) is None  # the departure itself always succeeds
+        if withdrew == [task_id]:
+            assert decided == [] and stored == ReleaseStatus.WITHDRAWN
+        else:
+            assert withdrew == [] and len(decided) == 1 and stored == decided[0]

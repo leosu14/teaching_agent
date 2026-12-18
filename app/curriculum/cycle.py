@@ -121,6 +121,7 @@ class Observation:
     state: str  # running | waiting | completed | failed | cancelled
     waiting: tuple[WaitKind, str] | None = None
     failure: CycleFailure | None = None
+    reason: str | None = None  # cancelled: why, when it is not the child's own cancellation (e.g. a withdrawn lesson)
 
 
 # --- transitions -------------------------------------------------------------------------------------------------
@@ -208,7 +209,7 @@ def observe(cycle: LearningCycle, step_id: str, obs: Observation, at: datetime) 
         assert obs.failure is not None
         return fail(cycle, obs.failure, at)
     if obs.state == "cancelled":
-        return cancel(cycle, at, reason="the step's child was cancelled")
+        return cancel(cycle, at, reason=obs.reason or "the step's child was cancelled")
     if obs.state == "waiting":
         assert obs.waiting is not None
         kind, ref = obs.waiting

@@ -194,10 +194,12 @@ def rotate_join_code(classroom: Classroom = Depends(taught_class),
 
 
 @router.delete("/classes/{class_id}/learners/{learner_id}", status_code=204, response_class=Response)
-def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(principal),
-                   c: Container = Depends(container)) -> Response:
+async def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(principal),
+                         c: Container = Depends(container)) -> Response:
     """Take a learner off the roster: the class's teacher removes them, or the learner (whoever acts for them in
-    their own scope) leaves. The teacher's read access to them through this class ends at once."""
+    their own scope) leaves. The teacher's read access to them through this class ends at once. Their lessons of this
+    class still waiting for approval are withdrawn in the same transaction and stay held for good (issue #59); a
+    learning cycle on one is cancelled and a lesson still being generated is stopped."""
     if p.may_access(learner_id):
         found = c.classes.repository.get(class_id)
         if found is None or found.tenant_id != p.tenant_id:
@@ -206,7 +208,9 @@ def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(princi
         taught_class(class_id, p, c)
     if c.classes.member(class_id, learner_id) is None:
         raise ResourceNotFound()
-    c.classes.remove(class_id, learner_id)
+    withdrawn = c.classes.remove(class_id, learner_id)
+    c.lesson_releases.withdrawn(withdrawn)
+    await c.learning_cycle_service.settle_withdrawn(learner_id, withdrawn)
     return Response(status_code=204)
 
 

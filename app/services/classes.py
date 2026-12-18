@@ -102,9 +102,14 @@ class ClassService:
     def member(self, class_id: str, learner_id: str) -> ClassMember | None:
         return self.repository.member(class_id, learner_id)
 
-    def remove(self, class_id: str, learner_id: str) -> None:
-        if not self.repository.remove(class_id, learner_id):
+    def remove(self, class_id: str, learner_id: str) -> list[str]:
+        """Take the learner off the roster; their lessons of this class still waiting for approval are withdrawn in
+        the same transaction (issue #59). Returns those lessons' task ids."""
+        with learner_writes(learner_id):  # refused once the learner is deleted (LearnerDataGone, 404)
+            withdrawn = self.repository.remove(class_id, learner_id, self._clock())
+        if withdrawn is None:
             raise ClassNotFound()
+        return withdrawn
 
     @staticmethod
     def _enrollment(classroom: Classroom, member: ClassMember) -> Enrollment:

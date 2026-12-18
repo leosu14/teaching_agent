@@ -3,7 +3,9 @@
 A class can require its teacher's approval before a lesson reaches its learners (`lesson_approval`, off by default).
 The decision is taken when a lesson is requested: a lesson task created for a learner on the roster of such a class
 gets a `LessonRelease` row, PENDING, for that class. No row means released, so lessons of learners in no such class,
-and every lesson requested before the setting was turned on, are released as before.
+and every lesson requested before the setting was turned on, are released as before. Only APPROVED releases a lesson
+that has a row: leaving the class never does (issue #59). A lesson still PENDING when its learner leaves or is removed
+from the class is WITHDRAWN in the same transaction, and stays held for good.
 
 An override is a teacher's outcome for an answer the grader could not decide (UNCERTAIN). The stored grade stays as
 it was (grades are immutable); the override is a record of its own, one per attempt, and becomes one piece of
@@ -26,6 +28,12 @@ class ReleaseStatus(str, Enum):
     PENDING = "PENDING"  # waiting for the teacher: held from the learner
     APPROVED = "APPROVED"  # released
     REJECTED = "REJECTED"  # not released: held from the learner, and never reused by a learning cycle
+    # Issue #59: the learner left (or was removed from) the class while the lesson was PENDING. Held for good, never
+    # reused, never decided; not a teacher's rejection and not a failure of the learner's (the cycle is CANCELLED).
+    WITHDRAWN = "WITHDRAWN"
+
+
+CLOSED_STATUSES = frozenset({ReleaseStatus.REJECTED, ReleaseStatus.WITHDRAWN})  # held for good, never reused
 
 
 class LessonRelease(Schema):
@@ -120,3 +128,5 @@ class OverrideConflict(Exception):
 
 HELD_MESSAGE = "this lesson is waiting for your teacher to release it"
 REJECTED_MESSAGE = "your teacher did not release this lesson"
+WITHDRAWN_MESSAGE = "this lesson was waiting for a class you have left: start again for a new lesson"
+WITHDRAWN_REASON = "lesson withdrawn: the learner left the class before it was approved"  # the cycle's cancel reason

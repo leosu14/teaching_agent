@@ -229,6 +229,10 @@ are the same `404`).
   message and no lesson content (`tests/e2e/test_teacher_review_api.py`). The preview is the learner's own filtered
   reading, so a teacher sees no exercise, check question or answer key there either (the security matrix's sentinel
   is checked); the full lesson with its answers is still never served.
+- **Leaving never bypasses approval** (issue #59). The hold follows the release's status, not the roster: a PENDING
+  lesson becomes WITHDRAWN atomically with the departure, and REJECTED and WITHDRAWN lessons answer `409 LessonHeld` on
+  every learner route, after leaving, after rejoining and in another class; the former teacher gets 404, and nobody can
+  approve a withdrawn lesson. Approved lessons stay readable (`tests/e2e/test_class_departure_holds.py`).
 - **An override changes mastery only through the MasteryUpdater**, as one piece of evidence with a stable id, and
   only for an UNCERTAIN grade (never evidence before); the grade stays immutable. Neither the events nor the logs
   carry the teacher's note or the learner's answer. The learner sees the outcome and the note on their attempt.

@@ -59,4 +59,5 @@ async def resume_session(session_id: str, c: Container = Depends(container)) -> 
 @router.post("/teaching-sessions/{session_id}/cancel", response_model=TeachingSessionView,
              dependencies=[Depends(owned_session)])
 async def cancel_session(session_id: str, c: Container = Depends(container)) -> TeachingSessionView:
+    await c.teaching_service.check_released(session_id)  # nothing of a held lesson's session (409, issue #59)
     return await c.teaching_service.cancel(session_id)

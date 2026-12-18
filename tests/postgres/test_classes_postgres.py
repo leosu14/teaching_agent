@@ -105,12 +105,12 @@ def test_removal_racing_lookups_is_seen_at_once(repo) -> None:
     learner = new_id("l")
     repo.join(hash_join_code(code), learner, utcnow(), None)
     assert repo.teaches(classroom.teacher_id, None, learner)
-    results, errors = race(THREADS, lambda i: repo.remove(classroom.class_id, learner) if i == 0
+    results, errors = race(THREADS, lambda i: repo.remove(classroom.class_id, learner, utcnow()) if i == 0
                            else repo.teaches(classroom.teacher_id, None, learner))
     assert errors == []
-    assert results.count(True) >= 1  # the removal itself
+    assert [] in results  # the removal itself: it withdrew no pending lessons
     assert not repo.teaches(classroom.teacher_id, None, learner)
-    assert repo.remove(classroom.class_id, learner) is False
+    assert repo.remove(classroom.class_id, learner, utcnow()) is None
 
 
 def test_tenant_scoping_holds_with_null_tenants(repo) -> None:
