@@ -359,11 +359,13 @@ class LearningCycleService:
                     except CycleConflict:
                         continue
             for task_id in sorted(withdrawn):
-                if self._tasks.get(task_id).status not in TERMINAL_STATUSES:
-                    try:
+                try:
+                    if self._tasks.get(task_id).status not in TERMINAL_STATUSES:
                         self._tasks.cancel(task_id)
-                    except InvalidTransition:  # it finished meanwhile: held for good all the same
-                        pass
+                except NotFound:  # a release whose task was never written: nothing to stop
+                    pass
+                except InvalidTransition:  # it finished meanwhile: held for good all the same
+                    pass
 
     # --- reads ---------------------------------------------------------------------------------------------------
 

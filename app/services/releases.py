@@ -74,14 +74,17 @@ class LessonReleaseService:
         existing = self.repository.get(task_id)
         if existing is not None:
             return existing
-        class_id = self._classes.approving_class(learner_id)
-        if class_id is None:
-            return None
-        release = self.repository.request(LessonRelease(
-            task_id=task_id, learner_id=learner_id, class_id=class_id, status=ReleaseStatus.PENDING,
-            requested_at=self._clock()))
-        self._emit(EventType.LESSON_RELEASE_REQUESTED, release)
-        return release
+        while True:  # ends: each pass that finds no member saw the learner leave one more class
+            class_id = self._classes.approving_class(learner_id)
+            if class_id is None:
+                return None
+            release = self.repository.request(LessonRelease(
+                task_id=task_id, learner_id=learner_id, class_id=class_id, status=ReleaseStatus.PENDING,
+                requested_at=self._clock()))
+            if release is not None:
+                self._emit(EventType.LESSON_RELEASE_REQUESTED, release)
+                return release
+            # the learner left that class between the read and the insert: look again (issue #59)
 
     def held(self, task_id: str) -> ReleaseStatus | None:
         """PENDING, REJECTED or WITHDRAWN while the lesson is held from its learner; None when it is released

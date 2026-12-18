@@ -17,6 +17,8 @@ changes or cancels it through the class routes only, and reads each learner's pr
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.auth import TEACHER, Principal
@@ -43,6 +45,7 @@ from app.schemas.review import (
 from app.services.container import Container
 
 router = APIRouter(tags=["classes"])
+log = logging.getLogger(__name__)
 
 
 @router.post("/classes", response_model=ClassJoinCode, status_code=201)
@@ -209,8 +212,16 @@ async def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(
     if c.classes.member(class_id, learner_id) is None:
         raise ResourceNotFound()
     withdrawn = c.classes.remove(class_id, learner_id)
-    c.lesson_releases.withdrawn(withdrawn)
-    await c.learning_cycle_service.settle_withdrawn(learner_id, withdrawn)
+    # The departure has committed and the lessons are held for good; what follows only tidies up, so a failure is
+    # logged rather than reported for a removal that happened (the cycle cancels itself when it next looks).
+    try:
+        c.lesson_releases.withdrawn(withdrawn)
+    except Exception:
+        log.warning("class %s: recording %d withdrawn lessons failed", class_id, len(withdrawn), exc_info=True)
+    try:
+        await c.learning_cycle_service.settle_withdrawn(learner_id, withdrawn)
+    except Exception:
+        log.warning("class %s: settling %d withdrawn lessons failed", class_id, len(withdrawn), exc_info=True)
     return Response(status_code=204)
 
 

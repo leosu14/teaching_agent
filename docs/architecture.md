@@ -1250,8 +1250,10 @@ changes them) is unchanged ([security](security.md#teacher-review)).
 - A learning cycle observes its lesson step's lesson: held PENDING, the cycle is BLOCKED (failure kind APPROVAL,
   retryable; `resume` looks again and carries on once approved); REJECTED, it FAILED; WITHDRAWN, it is CANCELLED
   (the departure cancels the learner's active cycle and any queued lesson task at once), so the learner's next cycle
-  requests a fresh lesson. `CurriculumService.lesson_for` never reuses a rejected or withdrawn lesson. The student app shows "Waiting for your teacher" and a "Check again" button, and
-  does not resume a cycle waiting for approval by itself.
+  requests a fresh lesson. `CurriculumService.lesson_for` never reuses a rejected or withdrawn lesson. The student
+  app shows "Waiting for your teacher" and a "Check again" button, and does not resume a cycle waiting for approval
+  by itself. A lesson requested while its learner leaves the approving class reads the roster again inside the
+  release's insert (under the same learner lock as the departure), so it is never left PENDING with no teacher.
 - The teacher lists the class's releases (`GET /classes/{id}/lessons`), previews one (`.../preview`: the learner's
   answer-isolated `LessonReading`, the same filter, with no gate) and approves or rejects it (`.../approve`,
   `.../reject`, an optional note). A decision needs a completed lesson and is final: a compare-and-set on PENDING,

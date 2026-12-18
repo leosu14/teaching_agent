@@ -1819,14 +1819,19 @@ class SqlLessonReleaseRepository:
     def __init__(self, sessions: sessionmaker[Session]) -> None:
         self._sessions = sessions
 
-    def request(self, release: LessonRelease) -> LessonRelease:
-        """Insert the release unless the task has one; returns the stored release."""
+    def request(self, release: LessonRelease) -> LessonRelease | None:
+        """Insert the release unless the task has one; returns the stored release, or None when the learner is no
+        longer on the class's roster. The roster is read after the guard, which takes the learner row lock that a
+        departure (`SqlClassRepository.remove`) also takes, so a PENDING release is never inserted after the
+        departure that would have withdrawn it (issue #59)."""
         try:
             with self._sessions.begin() as s:
                 _guard(s)
                 current = s.get(LessonReleaseRow, release.task_id)
                 if current is not None:
                     return self._release(current)
+                if s.get(ClassMemberRow, (release.class_id, release.learner_id)) is None:
+                    return None
                 s.add(LessonReleaseRow(task_id=release.task_id, learner_id=release.learner_id,
                                        class_id=release.class_id, status=release.status.value,
                                        requested_at=release.requested_at))

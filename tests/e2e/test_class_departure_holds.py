@@ -18,7 +18,8 @@ from sqlalchemy import event, update
 
 from app.api.auth import AUTHOR
 from app.schemas.learning_cycle import LearnerPrompt
-from app.schemas.review import ReleaseStatus
+from app.schemas.common import utcnow
+from app.schemas.review import LessonRelease, ReleaseStatus
 from app.storage.orm import LessonReleaseRow
 from tests.auth import client_for, drain
 from tests.e2e import test_security_api, test_teacher_review_api
@@ -467,3 +468,45 @@ def test_a_lesson_still_being_generated_when_withdrawn_is_stopped_and_costs_noth
         drain(c)  # the worker would run it now
         assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"
         assert c.spend.entries(task_id=task_id) == []
+
+
+def test_a_lesson_requested_while_its_learner_leaves_is_never_left_pending_for_nobody(approval_world) -> None:
+    """The request read the approving class, then the learner left, then it wrote the release: it looks again and,
+    with no approving class left, the lesson is not held (it was never owed to the class the learner left)."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    roster = c.classes.repository
+    real_approving = roster.approving_class
+
+    def departure_after_the_read(learner_id):
+        found = real_approving(learner_id)
+        if found == ids["class"] and roster.member(ids["class"], learner_id) is not None:
+            assert roster.remove(ids["class"], learner_id, utcnow()) is not None
+        return found
+
+    roster.approving_class = departure_after_the_read
+    try:
+        with learner_client(env, auth) as a:
+            queued = a.post("/tasks", json={"request": "Teach me the preterite", "learner_id": LEARNER})
+            assert queued.status_code == 202, queued.text
+            task_id = queued.json()["task_id"]
+    finally:
+        roster.approving_class = real_approving
+    assert c.classes.member(ids["class"], LEARNER) is None
+    assert release(env, task_id) is None  # no PENDING release that no teacher could ever see or decide
+    assert release(env, ids["task"]).status == ReleaseStatus.WITHDRAWN  # the departure withdrew the earlier one
+
+
+def test_a_release_whose_task_was_never_written_does_not_stop_the_departure(approval_world) -> None:
+    env, ids, auth, _ = approval_world
+    c = env.container
+    orphan = "a-task-never-written"  # sorts before every real task id
+    c.lesson_releases.repository.request(LessonRelease(task_id=orphan, learner_id=LEARNER, class_id=ids["class"],
+                                                       status=ReleaseStatus.PENDING, requested_at=utcnow()))
+    with learner_client(env, auth) as a:
+        queued = a.post("/tasks", json={"request": "Teach me the preterite", "learner_id": LEARNER})
+        task_id = queued.json()["task_id"]
+        leave(a, ids, auth, "left")
+        assert {release(env, t).status for t in (orphan, task_id, ids["task"])} == {ReleaseStatus.WITHDRAWN}
+        assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"  # the loop went on past the orphan
+        assert a.get(f"/learning-cycles/{ids['cycle']}").json()["status"] == "CANCELLED"
