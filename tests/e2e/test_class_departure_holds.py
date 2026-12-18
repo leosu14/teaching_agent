@@ -538,3 +538,36 @@ def test_a_lesson_whose_learner_leaves_before_its_task_is_written_never_runs(app
     with learner_client(env, auth) as a:
         assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"
     assert c.spend.entries(task_id=task_id) == []
+
+
+def test_a_cycle_whose_learner_leaves_while_it_creates_its_lesson_is_cancelled_as_withdrawn(approval_world) -> None:
+    """The cycle path of the same race: the departure lands between the lesson's release and its task; the lesson
+    task is created cancelled, and the fresh cycle ends CANCELLED with the withdrawal as its reason."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    releases = c.lesson_releases
+    real_request = releases.request
+    left = []
+
+    def departure_after_the_release(task_id, learner_id):
+        stored = real_request(task_id, learner_id)
+        if stored is not None and not left:
+            left.append(task_id)
+            assert c.classes.repository.remove(stored.class_id, learner_id, utcnow()) is not None
+        return stored
+
+    with learner_client(env, auth) as a:
+        a.post(f"/learning-cycles/{ids['cycle']}/cancel")  # the fixture's own cycle is out of the way
+        releases.request = departure_after_the_release
+        try:
+            started = a.post(f"/learners/{LEARNER}/learning-cycles", json={"idempotency_key": "racing-departure"})
+            assert started.status_code == 201, started.text
+            view = drive_to_block(a, started.json())
+        finally:
+            releases.request = real_request
+        assert left, view
+        assert view["status"] == "CANCELLED", view
+        assert a.get(f"/tasks/{left[0]}").json()["status"] == "CANCELLED"
+        events = c.learning_cycle_service.events(view["cycle_id"])
+        assert [e.data.get("reason") for e in events if e.type == "learning_cycle.cancelled"] == [WITHDRAWN_REASON]
+        assert c.spend.entries(task_id=left[0]) == []

@@ -686,7 +686,8 @@ class LearningCycleService:
         if task.status == TaskStatus.PAUSED:
             return self._failed(FailureKind.WORKFLOW, True, f"the {step.kind.value.lower()} task is paused", step)
         if task.status == TaskStatus.CANCELLED:
-            return Observation("cancelled")
+            held = self._held_observation(task.task_id, step) if step.kind == StepKind.LESSON else None
+            return held if held is not None and held.state == "cancelled" else Observation("cancelled")
         return Observation("running")
 
     def _held_observation(self, lesson_task_id: str, step: CycleStep) -> Observation | None:

@@ -81,7 +81,10 @@ class TaskService:
             if job is not None:
                 return task, job
         job = self._enqueue(task.task_id, JobKind.RUN, {})
-        return self._stop_if_withdrawn(task), job
+        stopped = self._stop_if_withdrawn(task)
+        if stopped is not task:  # the job was cancelled with it: answer with its stored state
+            job = self._job_store().latest_for_task(task.task_id) or job
+        return stopped, job
 
     def enqueue_answers(self, task_id: str, payload: dict) -> tuple[Task, TaskJob]:
         """Validate the answers to whatever the task is waiting on (InvalidInput, InvalidTransition) and queue them.
