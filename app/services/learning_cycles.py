@@ -56,8 +56,8 @@ from app.schemas.learning_cycle import (
     StartLearningCycle,
     StepKind,
 )
-from app.schemas.review import HELD_MESSAGE, REJECTED_MESSAGE, LessonHeld, ReleaseStatus
-from app.schemas.task import Task, TaskStatus
+from app.schemas.review import HELD_MESSAGE, REJECTED_MESSAGE, WITHDRAWN_REASON, LessonHeld, ReleaseStatus
+from app.schemas.task import TERMINAL_STATUSES, Task, TaskStatus
 from app.schemas.teaching import (
     LearnerInput,
     Speaker,
@@ -334,6 +334,39 @@ class LearningCycleService:
                 continue
         return await self._view(cycle)
 
+    async def settle_withdrawn(self, learner_id: str, task_ids: list[str]) -> None:
+        """After the learner left a class (issue #59): their active cycle on a lesson that departure withdrew is
+        CANCELLED (reason: the lesson was withdrawn; not a failure), so its slot is free for a new cycle at once, and
+        every withdrawn lesson still being generated is stopped, so nothing more is spent on it."""
+        if not task_ids:
+            return
+        withdrawn = set(task_ids)
+        with learner_writes(learner_id):  # as in `start`
+            active = self._repo.active_for(learner_id)
+            lesson = next((s for s in active.steps if s.kind == StepKind.LESSON), None) if active is not None else None
+            if active is not None and lesson is not None and lesson.child_id in withdrawn:
+                for _ in range(3):
+                    cycle = await self._load(active.cycle_id)
+                    try:
+                        change = engine.cancel(cycle, self._clock(), reason=WITHDRAWN_REASON)
+                    except InvalidCycleTransition:  # it ended meanwhile
+                        break
+                    if change is None:
+                        break
+                    try:
+                        await self._commit(cycle, change)
+                        break
+                    except CycleConflict:
+                        continue
+            for task_id in sorted(withdrawn):
+                try:
+                    if self._tasks.get(task_id).status not in TERMINAL_STATUSES:
+                        self._tasks.cancel(task_id)
+                except NotFound:  # a release whose task was never written: nothing to stop
+                    pass
+                except InvalidTransition:  # it finished meanwhile: held for good all the same
+                    pass
+
     # --- reads ---------------------------------------------------------------------------------------------------
 
     def _learner_of(self, cycle_id: str) -> str:
@@ -549,11 +582,11 @@ class LearningCycleService:
             except InvalidGoal as exc:  # the curriculum moved under the action
                 return await self._commit(cycle, engine.fail(
                     cycle, self._failure(FailureKind.VALIDATION, str(exc), step), self._clock()), token)
-            except LessonHeld:  # the lesson is held again (e.g. its learner rejoined the class): as on the lesson step
-                rejected = self._tasks.releases is not None and self._tasks.releases.rejected(self._lesson_task_id(cycle))
-                return await self._commit(cycle, engine.fail(cycle, self._failure(
-                    FailureKind.APPROVAL, REJECTED_MESSAGE if rejected else HELD_MESSAGE, step,
-                    retryable=not rejected), self._clock()), token)
+            except LessonHeld:  # the lesson is held when the next child is to start: as on the lesson step
+                obs = self._held_observation(self._lesson_task_id(cycle), step) \
+                    or self._failed(FailureKind.APPROVAL, True, HELD_MESSAGE, step)
+                change = engine.observe(cycle, step.step_id, obs, self._clock())
+                return cycle if change is None else await self._commit(cycle, change, token)
         return await self._commit(cycle, engine.attach_child(cycle, step.step_id, child_id, self._clock(),
                                                              reused=reused), token)
 
@@ -605,6 +638,9 @@ class LearningCycleService:
             session = await self._teaching.get(step.child_id, publish=drive)  # a read publishes nothing
             if session.learner_id != cycle.learner_id:
                 return self._failed(FailureKind.VALIDATION, False, "the session belongs to another learner", step)
+            held = self._held_observation(session.task_id, step)  # a session on a held lesson goes no further (#59)
+            if held is not None:
+                return held
             if drive and (session.status == Session.ACTIVE
                           or (session.status == Session.COMPLETED and session.outcome is None)):
                 try:
@@ -615,6 +651,10 @@ class LearningCycleService:
                     return self._budget_failed(exc, step)
                 except TeachingTurnBusy:  # another request is producing the reply: observed as running, never twice
                     pass
+                except LessonHeld:  # its lesson was held meanwhile (issue #59): as on the lesson step
+                    held = self._held_observation(session.task_id, step)
+                    if held is not None:
+                        return held
                 session = await self._teaching.get(step.child_id)
             return self._session_observation(session, step)
         task = self._tasks.get(step.child_id)
@@ -633,13 +673,8 @@ class LearningCycleService:
 
     def _task_observation(self, task: Task, step: CycleStep) -> Observation:
         if task.status == TaskStatus.COMPLETED:
-            held = self._tasks.releases.held(task.task_id) \
-                if step.kind == StepKind.LESSON and self._tasks.releases is not None else None
-            if held == ReleaseStatus.PENDING:  # BLOCKED until the teacher decides; `resume` looks again
-                return self._failed(FailureKind.APPROVAL, True, HELD_MESSAGE, step)
-            if held == ReleaseStatus.REJECTED:
-                return self._failed(FailureKind.APPROVAL, False, REJECTED_MESSAGE, step)
-            return Observation("completed")
+            held = self._held_observation(task.task_id, step) if step.kind == StepKind.LESSON else None
+            return held or Observation("completed")
         if task.status == TaskStatus.WAITING and task.waiting is not None and task.waiting.kind in LEARNER_WAITS:
             return Observation("waiting", waiting=(task.waiting.kind, task.waiting.node_id))  # type: ignore[arg-type]
         if task.status == TaskStatus.FAILED:
@@ -651,8 +686,22 @@ class LearningCycleService:
         if task.status == TaskStatus.PAUSED:
             return self._failed(FailureKind.WORKFLOW, True, f"the {step.kind.value.lower()} task is paused", step)
         if task.status == TaskStatus.CANCELLED:
-            return Observation("cancelled")
+            held = self._held_observation(task.task_id, step) if step.kind == StepKind.LESSON else None
+            return held if held is not None and held.state == "cancelled" else Observation("cancelled")
         return Observation("running")
+
+    def _held_observation(self, lesson_task_id: str, step: CycleStep) -> Observation | None:
+        """The cycle's answer to a lesson held for its teacher's release; None when it is released. PENDING: BLOCKED
+        until the teacher decides (`resume` looks again); REJECTED: FAILED; WITHDRAWN (the learner left the class
+        while it was pending, issue #59): CANCELLED, which is not a failure of the learner's."""
+        held = self._tasks.releases.held(lesson_task_id) if self._tasks.releases is not None else None
+        if held == ReleaseStatus.PENDING:
+            return self._failed(FailureKind.APPROVAL, True, HELD_MESSAGE, step)
+        if held == ReleaseStatus.REJECTED:
+            return self._failed(FailureKind.APPROVAL, False, REJECTED_MESSAGE, step)
+        if held == ReleaseStatus.WITHDRAWN:
+            return Observation("cancelled", reason=WITHDRAWN_REASON)
+        return None
 
     def _session_observation(self, session: TeachingSession, step: CycleStep) -> Observation:
         if session.status == Session.WAITING_FOR_LEARNER and session.state.pending_question is not None:

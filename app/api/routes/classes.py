@@ -17,6 +17,8 @@ changes or cancels it through the class routes only, and reads each learner's pr
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.auth import TEACHER, Principal
@@ -43,6 +45,7 @@ from app.schemas.review import (
 from app.services.container import Container
 
 router = APIRouter(tags=["classes"])
+log = logging.getLogger(__name__)
 
 
 @router.post("/classes", response_model=ClassJoinCode, status_code=201)
@@ -194,10 +197,12 @@ def rotate_join_code(classroom: Classroom = Depends(taught_class),
 
 
 @router.delete("/classes/{class_id}/learners/{learner_id}", status_code=204, response_class=Response)
-def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(principal),
-                   c: Container = Depends(container)) -> Response:
+async def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(principal),
+                         c: Container = Depends(container)) -> Response:
     """Take a learner off the roster: the class's teacher removes them, or the learner (whoever acts for them in
-    their own scope) leaves. The teacher's read access to them through this class ends at once."""
+    their own scope) leaves. The teacher's read access to them through this class ends at once. Their lessons of this
+    class still waiting for approval are withdrawn in the same transaction and stay held for good (issue #59); a
+    learning cycle on one is cancelled and a lesson still being generated is stopped."""
     if p.may_access(learner_id):
         found = c.classes.repository.get(class_id)
         if found is None or found.tenant_id != p.tenant_id:
@@ -206,7 +211,17 @@ def remove_learner(class_id: str, learner_id: str, p: Principal = Depends(princi
         taught_class(class_id, p, c)
     if c.classes.member(class_id, learner_id) is None:
         raise ResourceNotFound()
-    c.classes.remove(class_id, learner_id)
+    withdrawn = c.classes.remove(class_id, learner_id)
+    # The departure has committed and the lessons are held for good; what follows only tidies up, so a failure is
+    # logged rather than reported for a removal that happened (the cycle cancels itself when it next looks).
+    try:
+        c.lesson_releases.withdrawn(withdrawn)
+    except Exception:
+        log.warning("class %s: recording %d withdrawn lessons failed", class_id, len(withdrawn), exc_info=True)
+    try:
+        await c.learning_cycle_service.settle_withdrawn(learner_id, withdrawn)
+    except Exception:
+        log.warning("class %s: settling %d withdrawn lessons failed", class_id, len(withdrawn), exc_info=True)
     return Response(status_code=204)
 
 

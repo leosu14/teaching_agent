@@ -20,6 +20,7 @@ from app.schemas.lease import learner_writes
 from app.schemas.events import Event
 from app.schemas.job import JobConflict, JobKind, TaskJob
 from app.schemas.lesson import DiagnosticAnswers, LessonRequest
+from app.schemas.review import ReleaseStatus
 from app.schemas.task import Task, TaskStatus
 from app.services.releases import LessonReleaseService
 from app.runtime.tasks.state_machine import InvalidTransition
@@ -79,7 +80,11 @@ class TaskService:
             job = self._job_store().latest_for_task(task.task_id)
             if job is not None:
                 return task, job
-        return task, self._enqueue(task.task_id, JobKind.RUN, {})
+        job = self._enqueue(task.task_id, JobKind.RUN, {})
+        stopped = self._stop_if_withdrawn(task)
+        if stopped is not task:  # the job was cancelled with it: answer with its stored state
+            job = self._job_store().latest_for_task(task.task_id) or job
+        return stopped, job
 
     def enqueue_answers(self, task_id: str, payload: dict) -> tuple[Task, TaskJob]:
         """Validate the answers to whatever the task is waiting on (InvalidInput, InvalidTransition) and queue them.
@@ -159,8 +164,10 @@ class TaskService:
     async def create_and_run(self, *, request: str, learner_id: str, user_id: str) -> Task:
         task_id = new_id("task")
         self._request_release(task_id, learner_id)
-        task = self._orchestrator.create_task(request=request, learner_id=learner_id, user_id=user_id,
-                                              task_id=task_id)
+        task = self._stop_if_withdrawn(self._orchestrator.create_task(
+            request=request, learner_id=learner_id, user_id=user_id, task_id=task_id))
+        if task.status == TaskStatus.CANCELLED:
+            return task
         return await self._orchestrator.run(task.task_id)
 
     def create_lesson(self, *, lesson_request: LessonRequest, learner_id: str, user_id: str,
@@ -169,9 +176,9 @@ class TaskService:
         task's budget."""
         task_id = new_id("task")
         self._request_release(task_id, learner_id)
-        return self._orchestrator.create_planned_task(
+        return self._stop_if_withdrawn(self._orchestrator.create_planned_task(
             request=lesson_request.raw_request, learner_id=learner_id, user_id=user_id, workflow_id=LESSON_WORKFLOW,
-            lesson_request=lesson_request, inputs={}, metadata=metadata, task_id=task_id)
+            lesson_request=lesson_request, inputs={}, metadata=metadata, task_id=task_id))
 
     def _exists(self, task_id: str) -> bool:
         try:
@@ -186,6 +193,18 @@ class TaskService:
         retried; a task that failed to be created after it leaves a release of no task, never shown."""
         if self.releases is not None:
             self.releases.request(task_id, learner_id)
+
+    def _stop_if_withdrawn(self, task: Task) -> Task:
+        """Right after a lesson task is written: when its learner left the approving class between the release and
+        the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel it before any
+        of it runs, so a withdrawn lesson spends nothing (issue #59). A departure after this point finds the task."""
+        if (self.releases is None or task.status != TaskStatus.CREATED
+                or self.releases.held(task.task_id) != ReleaseStatus.WITHDRAWN):
+            return task
+        try:
+            return self.cancel(task.task_id)
+        except InvalidTransition:  # it was started meanwhile: the departure's own settling stops it
+            return self._tasks.get(task.task_id)
 
     def create_planned(self, *, request: LessonRequest, learner_id: str, user_id: str, workflow_id: str,
                        inputs: dict[str, str], metadata: dict | None = None, task_id: str | None = None) -> Task:

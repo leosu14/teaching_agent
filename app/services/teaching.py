@@ -191,6 +191,12 @@ class TeachingSessionService:
                               objective_id=session.objective_id, difficulty=session.state.difficulty,
                               waiting_question=self._public_question(session))
 
+    def _check_released(self, session: TeachingSession) -> None:
+        """A session on a lesson held for its teacher's release serves and accepts nothing (LessonHeld, 409): the same
+        rule as the session's start, for a session started before its lesson was held (issue #59)."""
+        if self._tasks.releases is not None:
+            self._tasks.releases.check(session.task_id)
+
     def _lesson(self, lesson_id: str) -> LessonMaterial:
         """A LESSON artifact id, or the id of the completed lesson task that produced it."""
         try:
@@ -230,6 +236,7 @@ class TeachingSessionService:
         """An answer, a learner question or a request to stop. Idempotent per client_turn_id: the same id with the
         same input returns the stored result; with a different input it is a conflict."""
         session = await self._load(session_id)
+        self._check_released(session)  # before any write or provider call (issue #59)
         with learner_writes(session.learner_id, session.task_id):  # as in `start`
             return await self._submit(session, data)
 
@@ -347,6 +354,7 @@ class TeachingSessionService:
 
     async def pause(self, session_id: str) -> TeachingSessionView:
         """Answers are refused while paused. Idempotent."""
+        self._check_released(await self._load(session_id, publish=False))
         with await self._writes(session_id):
             await self._control(session_id, engine.pause)
         return await self.view(session_id)
@@ -354,6 +362,7 @@ class TeachingSessionService:
     async def resume(self, session_id: str) -> TeachingSessionView:
         """Continue from the stored state: publish what a crash left unpublished and produce any teacher turns still
         owed. Idempotent (resuming a session that is not paused only does that recovery)."""
+        self._check_released(await self._load(session_id, publish=False))
         with await self._writes(session_id):
             session = await self._control(session_id, engine.resume)
             if session.status == Status.ACTIVE:
@@ -361,10 +370,12 @@ class TeachingSessionService:
         return await self.view(session_id)
 
     async def cancel(self, session_id: str) -> TeachingSessionView:
-        """Stop the session for good; its turns, evidence and artifacts are kept. Idempotent."""
+        """Stop the session for good; its turns, evidence and artifacts are kept. Idempotent. Not refused on a held
+        lesson here, because a learning cycle that is cancelled stops its session through it; the learner's route
+        asks `check_released` first (issue #59)."""
         with await self._writes(session_id):
             await self._control(session_id, engine.cancel)
-        return await self.view(session_id)
+        return await self._view(await self._load(session_id, publish=False))
 
     async def _writes(self, session_id: str):
         """The session's writes are refused once its learner or lesson is deleted (see `start`)."""
@@ -415,8 +426,17 @@ class TeachingSessionService:
         return self._repo.evidence(session_id)
 
     async def view(self, session_id: str) -> TeachingSessionView:
-        """The learner's view, read-only (issue #66 PR 3): a pending outbox is left to its writer and the sweeper."""
+        """The learner's view, read-only (issue #66 PR 3): a pending outbox is left to its writer and the sweeper.
+        Refused (LessonHeld, 409) while the session's lesson is held for its teacher's release (issue #59)."""
         session = await self._load(session_id, publish=False)
+        self._check_released(session)
+        return await self._view(session)
+
+    async def check_released(self, session_id: str) -> None:
+        """LessonHeld (409) while the session's lesson is held for its teacher's release (issue #59)."""
+        self._check_released(await self._load(session_id, publish=False))
+
+    async def _view(self, session: TeachingSession) -> TeachingSessionView:
         st = session.state
         public = PublicState(
             objective_id=st.objective_id, objective_description=st.objective_description, concept_id=st.concept_id,
@@ -434,7 +454,7 @@ class TeachingSessionService:
             lesson_id=session.lesson_id, objective_id=session.objective_id, action=session.action, mode=session.mode,
             status=session.status, turn_count=session.turn_count, started_at=session.started_at,
             updated_at=session.updated_at, completed_at=session.completed_at, state=public,
-            turns=self._repo.turns(session_id), objective_progress=self._objective_progress(session),
+            turns=self._repo.turns(session.session_id), objective_progress=self._objective_progress(session),
             next_action=self._next_step(session), summary=session.summary, outcome=session.outcome)
 
     def _objective_progress(self, session: TeachingSession) -> dict | None:

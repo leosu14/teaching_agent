@@ -1014,7 +1014,8 @@ drives it; the state machine is pure (`app/curriculum/cycle.py`); the schemas ar
   never repeated.
 - **Failures.** VALIDATION (a stale or invalid action, an unmet completion rule, a configuration error: FAILED),
   PROVIDER (retryable: BLOCKED), APPROVAL (the lesson step's lesson is held for the teacher's release: BLOCKED while
-  PENDING, and `resume` looks again; FAILED once the teacher rejected it; see [Teacher review](#teacher-review)),
+  PENDING, and `resume` looks again; FAILED once the teacher rejected it; CANCELLED once withdrawn because the learner
+  left the class; see [Teacher review](#teacher-review)),
   WORKFLOW (a failed workflow stage, or a teacher reply or the grading of a session
   answer refused by a learner or global daily cap: BLOCKED, resumable once the UTC day resets, when a refused answer
   is asked for again; an exhausted task budget, daily caps included, a teacher reply refused by the session's own
@@ -1233,23 +1234,32 @@ changes them) is unchanged ([security](security.md#teacher-review)).
   release it was owed: a failure in between leaves no task (the request is retried) or a release of no task (never
   shown). No row means released, so nothing changes for a learner in no such class, or for a lesson
   requested before the setting was turned on (turning it off later does not release a pending lesson either).
-- A lesson is **held** while its release is PENDING or REJECTED and its learner is still on that class's roster
-  (leaving or being removed lifts that class's hold, by the consent rule of classes: a learner who leaves also
-  ends the teacher's access; a learner in two approving classes is held by the first one they joined). Held, every learner surface refuses it with `409 LessonHeld`
-  and a fixed message: the reading, starting a teaching session, creating its evaluation, an attempt on an item
+- A lesson is **held** while its release is PENDING, REJECTED or WITHDRAWN, whoever is on the roster now; only
+  APPROVED (or no release) is readable. Leaving the class, or being removed, never lifts a hold (issue #59): in the
+  same transaction as the roster delete, the learner's PENDING releases of that class become WITHDRAWN
+  (`SqlClassRepository.remove`, a compare-and-set on PENDING, so a racing approve or reject and the departure make
+  exactly one transition: `tests/postgres/test_teacher_review_postgres.py`). A WITHDRAWN release is final: rejoining
+  does not revive it, the teacher's lists and decisions no longer see it (404), and it is not a rejection, failed work
+  or an assessment. Approved lessons stay readable after leaving, rejoining or joining another class. Held, every
+  learner surface refuses it with `409 LessonHeld` and a fixed message: the reading, starting, viewing, answering,
+  pausing, resuming and cancelling a teaching session on it, creating its evaluation, an attempt on an item
   registered on it, and `GET /artifacts/{id}/content` of its artifacts for the learner's own scope (the class's
   teacher still reads them, for the preview's images). `GET /tasks/{id}` shows `release`. Authors may still register
-  items on it.
+  items on it. Migration `0007_withdraw_orphaned_releases` withdraws the PENDING releases of learners who left
+  before this rule (a no-op downgrade).
 - A learning cycle observes its lesson step's lesson: held PENDING, the cycle is BLOCKED (failure kind APPROVAL,
-  retryable; `resume` looks again and carries on once approved); REJECTED, it FAILED. `CurriculumService.lesson_for`
-  never reuses a rejected lesson. The student app shows "Waiting for your teacher" and a "Check again" button, and
-  does not resume a cycle waiting for approval by itself.
+  retryable; `resume` looks again and carries on once approved); REJECTED, it FAILED; WITHDRAWN, it is CANCELLED
+  (the departure cancels the learner's active cycle and any queued lesson task at once), so the learner's next cycle
+  requests a fresh lesson. `CurriculumService.lesson_for` never reuses a rejected or withdrawn lesson. The student
+  app shows "Waiting for your teacher" and a "Check again" button, and does not resume a cycle waiting for approval
+  by itself. A lesson requested while its learner leaves the approving class reads the roster again inside the
+  release's insert (under the same learner lock as the departure), so it is never left PENDING with no teacher.
 - The teacher lists the class's releases (`GET /classes/{id}/lessons`), previews one (`.../preview`: the learner's
   answer-isolated `LessonReading`, the same filter, with no gate) and approves or rejects it (`.../approve`,
   `.../reject`, an optional note). A decision needs a completed lesson and is final: a compare-and-set on PENDING,
   so of two racing decisions exactly one wins (`tests/postgres/test_teacher_review_postgres.py`); the same decision
-  again returns it, the other one is 409. Events `lesson_release.requested|approved|rejected` carry ids and the
-  status only.
+  again returns it, the other one is 409. Events `lesson_release.requested|approved|rejected|withdrawn` carry ids
+  and the status only.
 
 **Grade overrides** (`AssessmentService.override`): `POST /classes/{id}/attempts/{attempt_id}/override` with
 `CORRECT`, `PARTIAL` or `INCORRECT` and an optional note, for an UNCERTAIN grade of a learner on the roster. The

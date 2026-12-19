@@ -1754,11 +1754,24 @@ class SqlClassRepository:
                     raise
                 return self._class(found), self._member(member), False
 
-    def remove(self, class_id: str, learner_id: str) -> bool:
+    def remove(self, class_id: str, learner_id: str, at: datetime) -> list[str] | None:
+        """Take the learner off the roster and, in the same transaction, withdraw their releases of this class still
+        PENDING (issue #59): no state exists where they are off the roster and such a lesson is still waiting for a
+        teacher who can no longer decide it. A teacher's decision is a compare-and-set on PENDING as well, so of a
+        decision and this departure, exactly one moves the release. The withdrawn lessons' task ids; None when the
+        learner was not on the roster (nothing changed)."""
         with self._sessions.begin() as s:
+            _guard(s)  # the release rows are the learner's data: refused once a deletion of theirs committed
             done = s.execute(delete(ClassMemberRow).where(ClassMemberRow.class_id == class_id,
                                                           ClassMemberRow.learner_id == learner_id))
-            return done.rowcount == 1
+            if done.rowcount != 1:
+                return None
+            pending = (LessonReleaseRow.class_id == class_id, LessonReleaseRow.learner_id == learner_id,
+                       LessonReleaseRow.status == ReleaseStatus.PENDING.value)
+            withdrawn = s.scalars(update(LessonReleaseRow).where(*pending)
+                                  .values(status=ReleaseStatus.WITHDRAWN.value, decided_at=at)
+                                  .returning(LessonReleaseRow.task_id)).all()
+            return sorted(withdrawn)
 
     def members(self, class_id: str) -> list[ClassMember]:
         with self._sessions() as s:
@@ -1806,14 +1819,19 @@ class SqlLessonReleaseRepository:
     def __init__(self, sessions: sessionmaker[Session]) -> None:
         self._sessions = sessions
 
-    def request(self, release: LessonRelease) -> LessonRelease:
-        """Insert the release unless the task has one; returns the stored release."""
+    def request(self, release: LessonRelease) -> LessonRelease | None:
+        """Insert the release unless the task has one; returns the stored release, or None when the learner is no
+        longer on the class's roster. The roster is read after the guard, which takes the learner row lock that a
+        departure (`SqlClassRepository.remove`) also takes, so a PENDING release is never inserted after the
+        departure that would have withdrawn it (issue #59)."""
         try:
             with self._sessions.begin() as s:
                 _guard(s)
                 current = s.get(LessonReleaseRow, release.task_id)
                 if current is not None:
                     return self._release(current)
+                if s.get(ClassMemberRow, (release.class_id, release.learner_id)) is None:
+                    return None
                 s.add(LessonReleaseRow(task_id=release.task_id, learner_id=release.learner_id,
                                        class_id=release.class_id, status=release.status.value,
                                        requested_at=release.requested_at))
