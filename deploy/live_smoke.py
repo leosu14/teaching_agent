@@ -756,16 +756,18 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         task_id = task["task_id"]
         run.report["generation_server_seconds"] = round(
             (datetime.fromisoformat(task["updated_at"]) - datetime.fromisoformat(task["created_at"])).total_seconds(), 1)
-        artifacts = record(run, c.get(f"/tasks/{task_id}/artifacts", headers=me))
+        # Held for the teacher: the learner gets nothing of the lesson until it is approved, its metadata included
+        # (issue #97): no result, no artifact ids and an empty artifact list. The teacher lists the artifacts.
+        assert task.get("release") == "PENDING", task.get("release")
+        assert task["result"] is None and task["artifact_ids"] == [], "the held task showed the learner its lesson"
+        assert record(run, c.get(f"/tasks/{task_id}/artifacts", headers=me)) == []
+        artifacts = record(run, c.get(f"/tasks/{task_id}/artifacts", headers=teacher))
         assert answer_key_fields(artifacts) == set(), answer_key_fields(artifacts)
         videos = [a for a in artifacts if a["type"] == "VIDEO"]
         assert videos, {a["type"] for a in artifacts}
         video_id = videos[-1]["artifact_id"]
         images = [a["artifact_id"] for a in artifacts if a["type"] == "IMAGE_ASSET"]
         assert images, {a["type"] for a in artifacts}
-
-        # Held for the teacher: the learner gets nothing of the lesson until it is approved.
-        assert task.get("release") == "PENDING", task.get("release")
         assert c.get(f"/lessons/{task_id}/reading", headers=me).status_code == 409
         assert c.get(f"/artifacts/{images[0]}/content", headers=me).status_code == 409
         assert c.post(f"/lessons/{task_id}/teaching-session", json={}, headers=me).status_code == 409
@@ -801,7 +803,11 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             release = record(run, approved)
             assert release["status"] == "APPROVED", release
             assert c.post(f"/classes/{class_id}/lessons/{task_id}/reject", headers=teacher).status_code == 409
-            assert record(run, c.get(f"/tasks/{task_id}", headers=me))["release"] == "APPROVED"
+            released = record(run, c.get(f"/tasks/{task_id}", headers=me))
+            assert released["release"] == "APPROVED" and released["result"] is not None, released.get("release")
+            listed = record(run, c.get(f"/tasks/{task_id}/artifacts", headers=me))
+            assert [a["artifact_id"] for a in listed] == [a["artifact_id"] for a in artifacts], \
+                "the approved lesson's artifacts differ from the teacher's listing"
             read = c.get(f"/lessons/{task_id}/reading", headers=me)
             assert read.status_code == 200, run.keys.redact(read.text)
             reading = record(run, read)
