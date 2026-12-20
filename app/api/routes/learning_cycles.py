@@ -71,10 +71,15 @@ def cycle_events(cycle_id: str, c: Container = Depends(container)) -> list[Learn
     return [LearnerEvent.of(e) for e in c.learning_cycle_service.events(cycle_id)]
 
 
-@router.get("/learning-cycles/{cycle_id}/artifacts", response_model=list[ArtifactView],
-            dependencies=[Depends(owned_cycle)])
-def cycle_artifacts(cycle_id: str, c: Container = Depends(container)) -> list[ArtifactView]:
-    return [ArtifactView.of(a) for a in c.learning_cycle_service.artifacts(cycle_id)]
+@router.get("/learning-cycles/{cycle_id}/artifacts", response_model=list[ArtifactView])
+def cycle_artifacts(cycle_id: str, owner: str = Depends(owned_cycle), a: Access = Depends(access),
+                    c: Container = Depends(container)) -> list[ArtifactView]:
+    """The cycle's artifacts; to its learner, none that belongs to a lesson held for its teacher's release (issue
+    #97, `LessonReleaseService.released`)."""
+    artifacts = c.learning_cycle_service.artifacts(cycle_id)
+    if a.principal.may_access(owner):
+        artifacts = c.lesson_releases.released(artifacts)
+    return [ArtifactView.of(x) for x in artifacts]
 
 
 @router.get("/learning-cycles/{cycle_id}/stream", response_class=StreamingResponse,
