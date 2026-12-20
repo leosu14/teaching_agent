@@ -19,6 +19,7 @@ import pytest
 from app.api.auth import AUTHOR
 from app.observability.scope import ExecutionScope, UsageLedger
 from app.schemas.artifact import ArtifactType
+from app.config.settings import REPO_ROOT as REPO
 from app.schemas.review import ReleaseStatus
 from tests.auth import client_for
 from tests.e2e import test_security_api, test_teacher_review_api
@@ -64,11 +65,10 @@ def hold(env, ids: dict, auth, state: str) -> None:
     assert env.container.lesson_releases.repository.get(ids["task"]).status == ReleaseStatus(state)
 
 
-def full_task(env, task_id: str) -> dict:
+def full_task(c, task_id: str) -> dict:
     """The task as the service holds it, through the same view: what the routes served before #97."""
     from app.schemas.task import TaskView
 
-    c = env.container
     return TaskView.of(c.task_service.get(task_id), c.task_service.job(task_id)).model_dump(mode="json")
 
 
@@ -79,7 +79,7 @@ def full_task(env, task_id: str) -> dict:
 def test_get_task_hides_result_and_artifact_ids_of_a_held_lesson(approval_world, state) -> None:
     env, ids, auth, _ = approval_world
     hold(env, ids, auth, state)
-    full = full_task(env, ids["task"])
+    full = full_task(env.container, ids["task"])
     assert full["result"] is not None and full["artifact_ids"]  # there is something to hide
     with learner_client(env, auth) as a:
         r = a.get(f"/tasks/{ids['task']}")
@@ -120,6 +120,58 @@ def test_cycle_artifacts_leave_out_what_belongs_to_a_held_lesson(approval_world,
     assert view["artifact_ids"]["cycle"] in {x["artifact_id"] for x in listed}
 
 
+def test_a_legacy_cycle_outcome_citing_a_lesson_withdrawn_by_migration_0007_is_left_out(approval_world,
+                                                                                        monkeypatch) -> None:
+    """A record the real flow could leave: before #59, `held` consulted the roster, so a learner who left the class
+    had their PENDING lesson released and their cycle could finish, storing an outcome that cites the lesson. Migration
+    0007 then made that release WITHDRAWN: the outcome now derives from a held lesson and must not be listed."""
+    from sqlalchemy import delete, text
+
+    from app.storage.orm import ClassMemberRow
+    from tests.e2e.test_learning_cycle_api import answer_over_http
+    from tests.learning_cycle_fixtures import ScriptedLearner
+
+    env, ids, auth, _ = approval_world
+    c = env.container
+    engine = c.classes.repository._sessions.kw["bind"]
+    with engine.begin() as conn:  # the learner left under the old rule: no withdrawal, the release stays PENDING
+        conn.execute(delete(ClassMemberRow).where(ClassMemberRow.class_id == ids["class"],
+                                                  ClassMemberRow.learner_id == LEARNER))
+    releases = c.lesson_releases
+    real = releases.held
+
+    def old_held(task_id):  # LessonReleaseService.held as of 54ad6a6 (#56), before #59
+        release = releases.repository.get(task_id)
+        if release is None or release.status == ReleaseStatus.APPROVED:
+            return None
+        if c.classes.repository.member(release.class_id, release.learner_id) is None:
+            return None
+        return release.status
+
+    monkeypatch.setattr(releases, "held", old_held)
+    with learner_client(env, auth) as a:
+        view = a.post(f"/learning-cycles/{ids['cycle']}/resume").json()
+        done = answer_over_http(a, view, ScriptedLearner(prefix="legacy"))
+    assert done["status"] == "COMPLETED", done
+    outcome = done["outcome"]["artifact_ids"]
+    stored = c.artifacts.get(outcome["outcome"])
+    assert outcome["lesson"] == ids["lesson"] and ids["lesson"] in stored.parent_ids
+
+    monkeypatch.setattr(releases, "held", real)
+    migration = (REPO / "app/storage/migrations/versions/0007_withdraw_orphaned_releases.py").read_text()
+    sql = migration.split('sa.text(\n        "', 1)[1].split('))', 1)[0]
+    with engine.begin() as conn:  # migration 0007's own statement
+        conn.execute(text("".join(part.strip().strip('"') for part in sql.splitlines())))
+    assert releases.repository.get(ids["task"]).status == ReleaseStatus.WITHDRAWN
+
+    with learner_client(env, auth) as a:
+        listed = {x["artifact_id"] for x in a.get(f"/learning-cycles/{ids['cycle']}/artifacts").json()}
+        # its content was never servable: a LEARNING_CYCLE is blocked for everyone (app/services/artifact_content.py)
+        assert a.get(f"/artifacts/{stored.artifact_id}/content").status_code == 404
+    assert stored.artifact_id not in listed
+    assert done["artifact_ids"]["cycle"] in listed
+
+
 # --- released: APPROVED, no release, and the teacher ------------------------------------------------------------------
 
 
@@ -127,7 +179,7 @@ def test_an_approved_lesson_is_listed_in_full_on_all_three_routes(approval_world
     env, ids, auth, view = approval_world
     derived = derived_cycle_artifact(env, ids)
     hold(env, ids, auth, "APPROVED")
-    full = full_task(env, ids["task"])
+    full = full_task(env.container, ids["task"])
     stored = [a.artifact_id for a in env.container.task_service.artifacts(ids["task"])]
     with learner_client(env, auth) as a:
         task = a.get(f"/tasks/{ids['task']}").json()
@@ -161,7 +213,7 @@ def test_a_lesson_without_a_release_is_unchanged_on_all_three_routes(unreleased_
     derived = derived_cycle_artifact(env, ids)
     with learner_client(env) as a:
         task = a.get(f"/tasks/{ids['task']}").json()
-        assert task == full_task(env, ids["task"]) | {"release": None}
+        assert task == full_task(env.container, ids["task"]) | {"release": None}
         assert task["result"] is not None and task["artifact_ids"]
         listed = a.get(f"/tasks/{ids['task']}/artifacts").json()
         assert [x["artifact_id"] for x in listed] == [x.artifact_id for x in c.task_service.artifacts(ids["task"])]
@@ -173,7 +225,7 @@ def test_a_lesson_without_a_release_is_unchanged_on_all_three_routes(unreleased_
 def test_the_teacher_still_sees_a_pending_lesson_and_its_preview(approval_world) -> None:
     env, ids, auth, _ = approval_world
     derived = derived_cycle_artifact(env, ids)
-    full = full_task(env, ids["task"])
+    full = full_task(env.container, ids["task"])
     with client_for(env.container, LEARNER, auth=auth) as a:
         h = teacher(auth)
         task = a.get(f"/tasks/{ids['task']}", headers=h)
@@ -185,3 +237,82 @@ def test_the_teacher_still_sees_a_pending_lesson_and_its_preview(approval_world)
         assert derived in cycle
         preview = a.get(f"/classes/{ids['class']}/lessons/{ids['task']}/preview", headers=h)
         assert preview.status_code == 200 and preview.json()["sections"], preview.text
+
+
+# --- POST /tasks replayed under its Idempotency-Key --------------------------------------------------------------------
+
+
+def _diagnostic(task: dict) -> list[dict]:
+    from tests.conftest import ANSWERS
+
+    sheet = task["waiting"]["prompt"]
+    key = ANSWERS["rounds"][sheet["round_number"] - 1]
+    return [{"question_id": q["question_id"], "answer": key[q["concept_id"]]} for q in sheet["questions"]]
+
+
+@pytest.fixture
+def keyed_lesson(container):
+    """`keyed_lesson(approval)`: the demo learner's lesson, created through `POST /tasks` with an Idempotency-Key and
+    run to completion; with `approval`, in a class of theirs that approves lessons (so it completes PENDING)."""
+    from app.api.auth import TEACHER
+    from tests.auth import TestAuth, settle
+    from tests.conftest import LEARNER as DEMO
+
+    lid, auth = DEMO["learner_id"], TestAuth()
+    staff = auth.headers(user_id="teacher-97", roles=(TEACHER,))
+    body, key = {"request": DEMO["request"], "learner_id": lid}, {"Idempotency-Key": "lesson-97"}
+
+    def make(approval: bool):
+        a = client_for(container, lid, auth=auth)
+        assert a.put(f"/learners/{lid}", json=DEMO["profile"]).status_code == 200
+        class_id = None
+        if approval:
+            created = a.post("/classes", json={"name": "Spanish 97"}, headers=staff).json()
+            class_id = created["class_id"]
+            assert a.post(f"/learners/{lid}/classes", json={"join_code": created["join_code"]}).status_code == 201
+            assert a.patch(f"/classes/{class_id}", json={"lesson_approval": True}, headers=staff).status_code == 200
+        task = settle(a, a.post("/tasks", json=body, headers=key))
+        while task["status"] == "WAITING":
+            task = settle(a, a.post(f"/tasks/{task['task_id']}/answers", json={"answers": _diagnostic(task)}))
+        assert task["status"] == "COMPLETED", task
+        replay = lambda: a.post("/tasks", json=body, headers=key)  # noqa: E731
+        return a, staff, class_id, task["task_id"], replay
+
+    yield make
+
+
+@pytest.mark.parametrize("state", ["PENDING", "REJECTED", "WITHDRAWN"])
+def test_a_replayed_post_tasks_hides_a_held_lessons_result_and_artifact_ids(container, keyed_lesson, state) -> None:
+    a, staff, class_id, task_id, replay = keyed_lesson(approval=True)
+    with a:
+        if state == "REJECTED":
+            assert a.post(f"/classes/{class_id}/lessons/{task_id}/reject", headers=staff).status_code == 200
+        elif state == "WITHDRAWN":
+            learner = container.task_service.get(task_id).learner_id
+            assert a.delete(f"/classes/{class_id}/learners/{learner}").status_code == 204  # leaves while PENDING
+        assert container.lesson_releases.repository.get(task_id).status == ReleaseStatus(state)
+        full = full_task(container, task_id)
+        assert full["result"] is not None and full["artifact_ids"]  # there is something to hide
+        r = replay()
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["task_id"] == task_id and body["status"] == "COMPLETED"
+    assert body["result"] is None and body["artifact_ids"] == []
+    for key in ("status", "errors", "cost", "request", "learner_id", "created_at", "updated_at"):
+        assert body[key] == full[key], key
+    assert body["job"] is not None
+
+
+@pytest.mark.parametrize("approval", [True, False], ids=["approved", "no-release"])
+def test_a_replayed_post_tasks_of_a_released_lesson_is_unchanged(container, keyed_lesson, approval) -> None:
+    a, staff, class_id, task_id, replay = keyed_lesson(approval=approval)
+    with a:
+        if approval:
+            assert a.post(f"/classes/{class_id}/lessons/{task_id}/approve", headers=staff).status_code == 200
+        else:
+            assert container.lesson_releases.repository.get(task_id) is None
+        r = replay()
+    assert r.status_code == 202, r.text
+    full = full_task(container, task_id)
+    assert r.json()["result"] == full["result"] and r.json()["artifact_ids"] == full["artifact_ids"]
+    assert full["result"] is not None and full["artifact_ids"]

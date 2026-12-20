@@ -11,9 +11,9 @@ roster: leaving or being removed from the class never releases it (issue #59). E
 asks `check` (or `held`) and refuses (`LessonHeld`, 409): the reading, a teaching session (its start, reads, answers,
 pause, resume and cancel), an evaluation, an attempt on its items, its artifacts' content; a learning cycle observes it
 and waits BLOCKED (PENDING), fails (REJECTED) or is cancelled (WITHDRAWN). The learner's metadata reads show nothing of
-it either (issue #97): `GET /tasks/{id}` keeps the task's status, job, release, errors and cost but no result and no
-artifact ids, `GET /tasks/{id}/artifacts` is empty, and `GET /learning-cycles/{id}/artifacts` leaves out the artifacts
-that belong to it (`released`).
+it either (issue #97): `GET /tasks/{id}`, and `POST /tasks` replayed under its idempotency key, keep the task's
+status, job, release, errors and cost but no result and no artifact ids, `GET /tasks/{id}/artifacts` is empty, and
+`GET /learning-cycles/{id}/artifacts` leaves out the artifacts that belong to it (`released`).
 
 A learner who leaves (or is removed from) a class cannot have that class's teacher decide their lessons any more, so
 the roster change withdraws their PENDING releases of that class in the same transaction

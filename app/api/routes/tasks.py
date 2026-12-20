@@ -41,15 +41,25 @@ def accepted(response: Response, queued: tuple[Task, TaskJob]) -> TaskView:
     return TaskView.of(task, job)
 
 
+def withheld(view: TaskView, owner: str, a: Access, c: Container) -> TaskView:
+    """The view without its result and artifact ids when it is a lesson held for its teacher's release and the
+    principal is its learner (issue #97); a teacher reading a learner of their class sees it whole."""
+    if a.principal.may_access(owner) and c.lesson_releases.held(view.task_id) is not None:
+        return view.model_copy(update={"result": None, "artifact_ids": []})
+    return view
+
+
 @router.post("", response_model=TaskView, status_code=202)
 def create_task(body: CreateTask, response: Response, p: Principal = Depends(principal),
                 a: Access = Depends(access), c: Container = Depends(container),
                 idempotency_key: str | None = Header(default=None, min_length=1, max_length=128)) -> TaskView:
     """Create a lesson task and queue it. With an `Idempotency-Key` header, a retried request returns the same task
     instead of creating another (409 when the key was already used for a different request)."""
-    a.check(body.learner_id)
-    return accepted(response, c.task_service.enqueue_task(request=body.request, learner_id=body.learner_id,
+    owner = a.check(body.learner_id)
+    view = accepted(response, c.task_service.enqueue_task(request=body.request, learner_id=body.learner_id,
                                                           user_id=p.user_id, idempotency_key=idempotency_key))
+    # a retry under the same key can answer with a lesson that already ran and is held (issue #97): as GET /tasks/{id}
+    return withheld(view, owner, a, c)
 
 
 class StartEvaluation(Schema):
@@ -85,10 +95,7 @@ def get_task(task_id: str, owner: str = Depends(owned_task), a: Access = Depends
     release = c.lesson_releases.status(task_id)
     if release is None:
         return view
-    update: dict = {"release": release.value}
-    if a.principal.may_access(owner) and c.lesson_releases.held(task_id) is not None:
-        update |= {"result": None, "artifact_ids": []}
-    return view.model_copy(update=update)
+    return withheld(view.model_copy(update={"release": release.value}), owner, a, c)
 
 
 @router.post("/{task_id}/pause", response_model=TaskView, dependencies=[Depends(owned_task)])
