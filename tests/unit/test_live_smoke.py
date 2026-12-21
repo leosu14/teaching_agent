@@ -434,9 +434,12 @@ class Gateway:
         if self.phase == "RUNNING_2" and self.clock.now >= self.until:
             self.phase = "COMPLETED"
         status = {"RUNNING_1": "RUNNING", "RUNNING_2": "RUNNING"}.get(self.phase, self.phase)
+        done = status == "COMPLETED" and self.release != "PENDING"  # a held lesson's learner sees neither (#97)
         body = {"task_id": "task_1", "status": status, "release": self.release,
                 "created_at": "2027-01-15T08:00:00Z", "updated_at": "2027-01-15T08:35:00Z",
-                "job": {"status": "RUNNING" if status == "RUNNING" else "SUCCEEDED"}}
+                "job": {"status": "RUNNING" if status == "RUNNING" else "SUCCEEDED"},
+                "result": {"title": "Saludos"} if done else None,
+                "artifact_ids": ["art_v", "art_i", "art_w"] if done else []}
         if status == "WAITING":
             body["waiting"] = {"prompt": {"questions": [{"question_id": "q1", "prompt": "¿Cómo te llamas?"}]}}
         return body
@@ -526,6 +529,8 @@ class Gateway:
         if method == "GET" and path == "/tasks/task_1":
             return answer(200, self.task()) if me else answer(404)
         if method == "GET" and path == "/tasks/task_1/artifacts":
+            if held and me:  # nothing of a held lesson's metadata for its learner (#97); its teacher lists it
+                return answer(200, [])
             return answer(200, [{"artifact_id": "art_v", "type": "VIDEO"},
                                 {"artifact_id": "art_i", "type": "IMAGE_ASSET"},
                                 {"artifact_id": "art_w", "type": "IMAGE_ASSET"}])  # withheld by the content policy

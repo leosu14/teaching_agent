@@ -10,7 +10,10 @@ A lesson is *held* while its release is anything but APPROVED (PENDING, REJECTED
 roster: leaving or being removed from the class never releases it (issue #59). Every learner surface of a held lesson
 asks `check` (or `held`) and refuses (`LessonHeld`, 409): the reading, a teaching session (its start, reads, answers,
 pause, resume and cancel), an evaluation, an attempt on its items, its artifacts' content; a learning cycle observes it
-and waits BLOCKED (PENDING), fails (REJECTED) or is cancelled (WITHDRAWN).
+and waits BLOCKED (PENDING), fails (REJECTED) or is cancelled (WITHDRAWN). The learner's metadata reads show nothing of
+it either (issue #97): `GET /tasks/{id}`, and `POST /tasks` replayed under its idempotency key, keep the task's
+status, job, release, errors and cost but no result and no artifact ids, `GET /tasks/{id}/artifacts` is empty, and
+`GET /learning-cycles/{id}/artifacts` leaves out the artifacts that belong to it (`released`).
 
 A learner who leaves (or is removed from) a class cannot have that class's teacher decide their lessons any more, so
 the roster change withdraws their PENDING releases of that class in the same transaction
@@ -27,6 +30,7 @@ from datetime import datetime
 
 from app.artifacts.service import ArtifactService
 from app.learner.memory import LearnerMemoryService, UnknownLearner
+from app.schemas.artifact import Artifact
 from app.schemas.classroom import Classroom
 from app.schemas.common import utcnow
 from app.schemas.events import EventType
@@ -111,6 +115,30 @@ class LessonReleaseService:
         except (NotFound, KeyError):
             return
         self.check(artifact.task_id)
+
+    def released(self, artifacts: list[Artifact]) -> list[Artifact]:
+        """The artifacts that belong to no held lesson, in order. An artifact belongs to the lesson task that stored it
+        and, when it derives from an artifact of a held lesson (a learning cycle's artifact citing the cycle's lesson),
+        to that lesson too. A parent that cannot be found is left to the caller, as in `check_artifact`."""
+        owners: dict[str, str | None] = {a.artifact_id: a.task_id for a in artifacts}
+        held: dict[str, bool] = {}
+
+        def is_held(task_id: str | None) -> bool:
+            if task_id is None:
+                return False
+            if task_id not in held:
+                held[task_id] = self.held(task_id) is not None
+            return held[task_id]
+
+        def owner(artifact_id: str) -> str | None:
+            if artifact_id not in owners:
+                try:
+                    owners[artifact_id] = self._artifacts.get(artifact_id).task_id
+                except (NotFound, KeyError):
+                    owners[artifact_id] = None
+            return owners[artifact_id]
+
+        return [a for a in artifacts if not is_held(a.task_id) and not any(is_held(owner(p)) for p in a.parent_ids)]
 
     def closed(self, task_id: str) -> bool:
         """Held for good (REJECTED or WITHDRAWN): never reused by a learning cycle."""
