@@ -13,13 +13,18 @@ test names refer to the acceptance criteria and test matrix of the #59 implement
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 from sqlalchemy import event, update
 
 from app.api.auth import AUTHOR
 from app.schemas.learning_cycle import LearnerPrompt
 from app.schemas.common import utcnow
+from app.schemas.job import JobStatus
 from app.schemas.review import LessonRelease, ReleaseStatus
+from app.schemas.task import TaskStatus
 from app.storage.orm import LessonReleaseRow
 from tests.auth import client_for, drain
 from tests.e2e import test_security_api, test_teacher_review_api
@@ -571,3 +576,234 @@ def test_a_cycle_whose_learner_leaves_while_it_creates_its_lesson_is_cancelled_a
         events = c.learning_cycle_service.events(view["cycle_id"])
         assert [e.data.get("reason") for e in events if e.type == "learning_cycle.cancelled"] == [WITHDRAWN_REASON]
         assert c.spend.entries(task_id=left[0]) == []
+
+
+# --- a withdrawn lesson is stopped before its job is queued (issue #99) ----------------------------------------------
+
+LESSON = {"request": "Create a B1 lesson about preterite.", "learner_id": LEARNER}
+KEYED = {"Idempotency-Key": "lesson-99"}
+
+
+class Polling:
+    """A worker that claims and runs jobs without a pause on its own thread. `settled()` returns once a whole poll that
+    started after the call is over: whatever was claimable at the call has then been claimed and run to a stop."""
+
+    LIMIT = 60.0  # a failsafe only: nothing waits this long unless the worker is broken
+
+    def __init__(self, container) -> None:
+        self._worker = container.task_worker
+        self._polls = 0
+        self._changed = threading.Condition()
+        self._stop = False
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=lambda: asyncio.run(self._loop()), name="polling-worker")
+
+    async def _loop(self) -> None:
+        try:
+            while not self._stop:
+                await self._worker.run_once()
+                with self._changed:
+                    self._polls += 1
+                    self._changed.notify_all()
+        except BaseException as exc:  # reported by `settled` in the test's thread
+            with self._changed:
+                self._error = exc
+                self._changed.notify_all()
+
+    def settled(self) -> None:
+        with self._changed:
+            after = self._polls + 2  # the poll under way may have looked before the call: the next one did not
+            assert self._changed.wait_for(lambda: self._error is not None or self._polls >= after, self.LIMIT)
+        assert self._error is None, self._error
+
+    def __enter__(self) -> Polling:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop = True
+        self._thread.join()
+
+
+def leave_before_the_task_is_written(monkeypatch, env, ids) -> None:
+    """The next lesson's release is stored, then its learner leaves: there is no task yet for the departure to stop."""
+    releases = env.container.lesson_releases
+    real = releases.request
+
+    def request(task_id, learner_id):
+        stored = real(task_id, learner_id)
+        if env.container.classes.member(ids["class"], learner_id) is not None:
+            assert env.container.classes.repository.remove(ids["class"], learner_id, utcnow()) is not None
+        return stored
+
+    monkeypatch.setattr(releases, "request", request)
+
+
+def leave_before_the_enqueue(monkeypatch, env, a, ids, auth) -> None:
+    """The learner leaves (the whole route) once the request has checked the release and is about to store the job."""
+    service = env.container.task_service
+    real = service._enqueue
+
+    def enqueue(*args):
+        if env.container.classes.member(ids["class"], LEARNER) is not None:
+            leave(a, ids, auth, "left")
+        return real(*args)
+
+    monkeypatch.setattr(service, "_enqueue", enqueue)
+
+
+def count_model_calls(monkeypatch, env) -> list:
+    """Every call that reaches the model provider from now on."""
+    calls: list = []
+    real = env.llm.generate
+
+    async def generate(request):
+        calls.append(request)
+        return await real(request)
+
+    monkeypatch.setattr(env.llm, "generate", generate)
+    return calls
+
+
+def assert_nothing_ran(env, task_id: str, calls: list) -> None:
+    c = env.container
+    assert release(env, task_id).status == ReleaseStatus.WITHDRAWN
+    assert calls == []
+    assert c.spend.entries(task_id=task_id) == []
+    assert {"task.planned", "task.started", "node.started"}.isdisjoint(e.type for e in c.task_service.events(task_id))
+    assert c.task_service.artifacts(task_id) == []
+
+
+def test_a_lesson_withdrawn_before_its_enqueue_is_never_queued_under_a_polling_worker(approval_world,
+                                                                                      monkeypatch) -> None:
+    """#99, test 1: a worker polls all the time and gets a whole poll right after any job is stored. The lesson was
+    withdrawn before that, so there is no job for it to claim."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    calls = count_model_calls(monkeypatch, env)
+    leave_before_the_task_is_written(monkeypatch, env, ids)
+    with learner_client(env, auth) as a, Polling(c) as polling:
+        real = c.task_service._enqueue
+
+        def enqueue(*args):
+            job = real(*args)
+            polling.settled()
+            return job
+
+        monkeypatch.setattr(c.task_service, "_enqueue", enqueue)
+        queued = a.post("/tasks", json=LESSON)
+        polling.settled()
+        assert queued.status_code == 202, queued.text
+        task_id = queued.json()["task_id"]
+        assert_nothing_ran(env, task_id, calls)
+        assert c.task_service.jobs(task_id) == []
+        assert (queued.json()["status"], queued.json()["job"]) == ("CANCELLED", None)
+        assert (a.get(f"/tasks/{task_id}").json()["status"], a.get(f"/tasks/{task_id}").json()["job"]) \
+            == ("CANCELLED", None)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("the database is down"), KeyboardInterrupt()],
+                         ids=["check-raises", "process-exits"])
+def test_a_request_that_ends_at_the_release_check_leaves_nothing_to_run(approval_world, monkeypatch, failure) -> None:
+    """#99, test 2: the request ends at its first look at the withdrawn release (the check raises; or the process
+    exits there: a BaseException, so no handler of the request runs). Nothing was queued, so no worker can run the
+    lesson; a retry under the same key then cancels it."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    calls = count_model_calls(monkeypatch, env)
+    leave_before_the_task_is_written(monkeypatch, env, ids)
+    args = {"request": LESSON["request"], "learner_id": LEARNER, "user_id": LEARNER, "idempotency_key": "lesson-99"}
+    before = {t.task_id for t in c.task_service.list_for_learner(LEARNER)}
+
+    def held(task_id):
+        raise failure
+
+    with monkeypatch.context() as broken:
+        broken.setattr(c.lesson_releases, "held", held)
+        with pytest.raises(type(failure)):
+            c.task_service.enqueue_task(**args)
+    [task_id] = {t.task_id for t in c.task_service.list_for_learner(LEARNER)} - before
+    drain(c)
+    assert_nothing_ran(env, task_id, calls)
+    assert c.task_service.jobs(task_id) == []
+
+    task, job = c.task_service.enqueue_task(**args)
+    drain(c)
+    assert (task.task_id, task.status, job) == (task_id, TaskStatus.CANCELLED, None)
+    assert_nothing_ran(env, task_id, calls)
+
+
+def test_replaying_a_stopped_request_returns_the_same_cancelled_task_and_queues_nothing(approval_world,
+                                                                                        monkeypatch) -> None:
+    """#99, test 3."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    calls = count_model_calls(monkeypatch, env)
+    leave_before_the_task_is_written(monkeypatch, env, ids)
+    with learner_client(env, auth) as a:
+        first = a.post("/tasks", json=LESSON, headers=KEYED)
+        again = a.post("/tasks", json=LESSON, headers=KEYED)
+        assert (first.status_code, again.status_code) == (202, 202), again.text
+        assert again.json() == first.json()
+        assert (again.json()["status"], again.json()["job"]) == ("CANCELLED", None)
+        other = a.post("/tasks", json=LESSON | {"request": "Create a B1 lesson about the future."}, headers=KEYED)
+        assert other.status_code == 409, other.text  # the key still belongs to the first request
+    task_id = first.json()["task_id"]
+    drain(c)
+    assert c.task_service.jobs(task_id) == []
+    assert_nothing_ran(env, task_id, calls)
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True], ids=["settled", "cleanup-fails"])
+def test_a_departure_between_the_check_and_the_enqueue_still_cancels_the_lesson(approval_world, monkeypatch,
+                                                                              cleanup_fails) -> None:
+    """#99, test 4: the check found the lesson PENDING, then the learner left, then the job was stored. The departure
+    cancels the task; when that fails (it is only logged) the check after the enqueue does, with its queued job."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    calls = count_model_calls(monkeypatch, env)
+    settled = []
+
+    async def broken(learner_id, task_ids):
+        settled.append(task_ids)
+        raise RuntimeError("the database is down")
+
+    if cleanup_fails:
+        monkeypatch.setattr(c.learning_cycle_service, "settle_withdrawn", broken)
+    with learner_client(env, auth) as a:
+        leave_before_the_enqueue(monkeypatch, env, a, ids, auth)
+        queued = a.post("/tasks", json=LESSON)
+        assert queued.status_code == 202, queued.text
+        task_id = queued.json()["task_id"]
+        assert queued.json()["status"] == "CANCELLED"
+        assert c.task_service.get(task_id).status == TaskStatus.CANCELLED  # before any worker looked
+        assert bool(settled) == cleanup_fails
+        drain(c)
+        assert a.get(f"/tasks/{task_id}").json()["status"] == "CANCELLED"
+    assert [j.status for j in c.task_service.jobs(task_id)] == [JobStatus.CANCELLED]
+    assert_nothing_ran(env, task_id, calls)
+
+
+@pytest.mark.parametrize("approval", [True, False], ids=["pending", "no-release"])
+def test_a_lesson_that_is_not_withdrawn_is_queued_once_per_key_and_runs(approval_world, monkeypatch, approval) -> None:
+    """#99, test 5: nothing changes for a lesson waiting for its teacher, or one with no release."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    calls = count_model_calls(monkeypatch, env)
+    with learner_client(env, auth) as a:
+        if not approval:
+            leave(a, ids, auth, "left")
+        first = a.post("/tasks", json=LESSON, headers=KEYED).json()
+        again = a.post("/tasks", json=LESSON, headers=KEYED).json()
+        task_id = first["task_id"]
+        assert (first["status"], first["job"]["status"]) == ("CREATED", "QUEUED")
+        assert (again["task_id"], again["job"]) == (task_id, first["job"])
+        found = release(env, task_id)
+        assert (found.status if found is not None else None) == (ReleaseStatus.PENDING if approval else None)
+        drain(c)
+        ran = a.get(f"/tasks/{task_id}").json()
+        assert (ran["status"], ran["job"]["status"]) == ("COMPLETED", "DONE")
+        replayed = a.post("/tasks", json=LESSON, headers=KEYED).json()
+        assert (replayed["task_id"], replayed["job"]) == (task_id, ran["job"])
+    assert [j.job_id for j in c.task_service.jobs(task_id)] == [first["job"]["job_id"]]
+    assert calls and c.spend.entries(task_id=task_id)
