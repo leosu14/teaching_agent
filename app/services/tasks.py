@@ -54,16 +54,17 @@ class TaskService:
     # --- background execution: validate, enqueue, return ----------------------------------------------------------
 
     def enqueue_task(self, *, request: str, learner_id: str, user_id: str,
-                     idempotency_key: str | None = None) -> tuple[Task, TaskJob]:
+                     idempotency_key: str | None = None) -> tuple[Task, TaskJob | None]:
         """Create a lesson task from its request and queue its execution. With an `idempotency_key`, a repeated
-        call by the same user returns the same task and job (JobConflict when the key was used for another request)."""
+        call by the same user returns the same task and job (JobConflict when the key was used for another request).
+        No job (None) when the lesson was already withdrawn: its task is cancelled and nothing is queued (#99)."""
         # Refused once the learner is deleted (also while it is being deleted); a learner without a profile may queue.
         with self._writes(learner_id):
             return self._enqueue_task(request=request, learner_id=learner_id, user_id=user_id,
                                       idempotency_key=idempotency_key)
 
     def _enqueue_task(self, *, request: str, learner_id: str, user_id: str,
-                      idempotency_key: str | None) -> tuple[Task, TaskJob]:
+                      idempotency_key: str | None) -> tuple[Task, TaskJob | None]:
         task_id = None
         if idempotency_key is not None:
             digest = hashlib.sha256(json.dumps(["task", user_id, idempotency_key]).encode()).hexdigest()
@@ -78,9 +79,15 @@ class TaskService:
             raise JobConflict(task.task_id)
         if idempotency_key is not None and task.status != TaskStatus.CREATED:  # a retry of a request that already ran
             job = self._job_store().latest_for_task(task.task_id)
-            if job is not None:
+            if job is not None or task.status == TaskStatus.CANCELLED:  # cancelled before it was queued: still no job
                 return task, job
+        # A job can be claimed as soon as it is stored, so a lesson already withdrawn is stopped before it has one
+        # (issue #99). A departure that commits after this check finds the task written and cancels it.
+        stopped = self._stop_if_withdrawn(task)
+        if stopped is not task:
+            return stopped, self._job_store().latest_for_task(task.task_id)
         job = self._enqueue(task.task_id, JobKind.RUN, {})
+        # Again for a departure since that check, in case its own settling fails (that is only logged).
         stopped = self._stop_if_withdrawn(task)
         if stopped is not task:  # the job was cancelled with it: answer with its stored state
             job = self._job_store().latest_for_task(task.task_id) or job
@@ -195,15 +202,16 @@ class TaskService:
             self.releases.request(task_id, learner_id)
 
     def _stop_if_withdrawn(self, task: Task) -> Task:
-        """Right after a lesson task is written: when its learner left the approving class between the release and
-        the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel it before any
-        of it runs, so a withdrawn lesson spends nothing (issue #59). A departure after this point finds the task."""
+        """Once a lesson task is written, before it is run or queued: when its learner left the approving class between
+        the release and the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel
+        it before any of it runs, so a withdrawn lesson spends nothing (issues #59, #99). A departure after this point
+        finds the task. Returns `task` itself when there is nothing to stop, else the task as stored now."""
         if (self.releases is None or task.status != TaskStatus.CREATED
                 or self.releases.held(task.task_id) != ReleaseStatus.WITHDRAWN):
             return task
         try:
             return self.cancel(task.task_id)
-        except InvalidTransition:  # it was started meanwhile: the departure's own settling stops it
+        except InvalidTransition:  # it ended meanwhile (e.g. the departure's own settling cancelled it)
             return self._tasks.get(task.task_id)
 
     def create_planned(self, *, request: LessonRequest, learner_id: str, user_id: str, workflow_id: str,

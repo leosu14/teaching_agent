@@ -35,7 +35,7 @@ class CreateTask(Schema):
     user_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-def accepted(response: Response, queued: tuple[Task, TaskJob]) -> TaskView:
+def accepted(response: Response, queued: tuple[Task, TaskJob | None]) -> TaskView:
     task, job = queued
     response.headers["Location"] = f"/tasks/{task.task_id}"
     return TaskView.of(task, job)
@@ -54,7 +54,8 @@ def create_task(body: CreateTask, response: Response, p: Principal = Depends(pri
                 a: Access = Depends(access), c: Container = Depends(container),
                 idempotency_key: str | None = Header(default=None, min_length=1, max_length=128)) -> TaskView:
     """Create a lesson task and queue it. With an `Idempotency-Key` header, a retried request returns the same task
-    instead of creating another (409 when the key was already used for a different request)."""
+    instead of creating another (409 when the key was already used for a different request). A lesson withdrawn before
+    it was queued (its learner left the approving class meanwhile) answers CANCELLED with no job (issue #99)."""
     owner = a.check(body.learner_id)
     view = accepted(response, c.task_service.enqueue_task(request=body.request, learner_id=body.learner_id,
                                                           user_id=p.user_id, idempotency_key=idempotency_key))
