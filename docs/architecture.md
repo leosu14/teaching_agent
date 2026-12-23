@@ -174,7 +174,8 @@ fencing and checkpoints above still apply unchanged.
   takes an optional `Idempotency-Key`: the task id is derived from the user and the key, so a retried request returns
   the same task and job (409 if the key was used for another request). A cancel also cancels the task's queued job.
   A lesson whose release was already withdrawn when its job would be stored is not queued: `POST /tasks` answers with
-  the task CANCELLED and `job: null`, also when replayed under its key (issue #99).
+  the task CANCELLED and `job: null`, also when replayed under its key (issue #99). `POST /tasks/{id}/resume` refuses
+  such a lesson with `409 LessonHeld` and queues nothing (issue #96).
   Execution itself is still single-flight through the task lease (`TaskBusy`), and artifacts are fenced and unique
   per `(task_id, name, version)`, so even two workers on one task produce each artifact once.
 - **Recovery.** A worker that dies leaves its job RUNNING; once the job lease runs out, the next claim takes it as a
