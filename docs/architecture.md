@@ -178,6 +178,12 @@ fencing and checkpoints above still apply unchanged.
   such a lesson with `409 LessonHeld` and queues nothing (issue #96).
   Execution itself is still single-flight through the task lease (`TaskBusy`), and artifacts are fenced and unique
   per `(task_id, name, version)`, so even two workers on one task produce each artifact once.
+- **Withdrawn lessons never run in the worker** (issue #96). Whatever kind of job it claimed, the worker reads the
+  lesson's release first; WITHDRAWN, it cancels the task (from any unfinished state, under the task lease) and the job
+  ends CANCELLED, with no model call and no spend entry. The release is read again under the task lease before anything
+  runs (after a resume cleared earlier cancel requests) and at every step boundary, so a departure in between stops the
+  task too, whether or not the departure's own cleanup worked. A departure that commits while a step is running stops
+  the task after that step, like any cancel. In-process runs (a learning cycle's own lesson) do not use this check.
 - **Recovery.** A worker that dies leaves its job RUNNING; once the job lease runs out, the next claim takes it as a
   new attempt and continues the task from its checkpoint (a RUN or RESUME runs the task again, which skips completed
   nodes). A job whose worker dies on its last allowed attempt (`TA_JOB_MAX_ATTEMPTS`) is not claimed
@@ -195,8 +201,9 @@ fencing and checkpoints above still apply unchanged.
   The sweeper finds such tasks (lease expired, or no lease and unchanged for a lease's length, and no active job) and
   queues a RECOVER job, which resumes the task from its checkpoint if it is still stranded when a worker claims it.
   A task with a live lease is never touched, so the sweeper cannot start a second execution; a task whose latest job
-  FAILED is left for a manual resume; one active job per task makes concurrent sweepers harmless. Each pass also fails
-  exhausted jobs whose worker died. Recovery still waits for the killed worker's lease to run out (up to
+  FAILED is left for a manual resume; a withdrawn lesson is CANCELLED instead of recovered, whatever its latest job
+  did, so no later pass finds it again (issue #96); one active job per task makes concurrent sweepers harmless. Each
+  pass also fails exhausted jobs whose worker died. Recovery still waits for the killed worker's lease to run out (up to
   `TASK_LEASE`): telling a dead worker from a slow one sooner needs worker liveness, a later item.
 - **Learning sweeper** (`LearningSweeper`, same file; issue #66 PR 3). It runs with every sweep and owns the writes
   GET routes used to make (below, "GET routes write nothing"): it refreshes the curricula of every learner with a

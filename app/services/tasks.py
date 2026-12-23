@@ -6,11 +6,13 @@ import asyncio
 import hashlib
 import json
 import threading
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from app.artifacts.service import ArtifactService
-from app.runtime.orchestrator.orchestrator import RESUMABLE, Orchestrator, TaskBusy
+from app.runtime.orchestrator.orchestrator import RESUMABLE, Orchestrator, TaskBusy, stopped_when
 from app.runtime.workflows.lesson_evaluation import LESSON_TASK
 from app.runtime.workflows.lesson_evaluation import WORKFLOW_ID as EVALUATION_WORKFLOW
 from app.runtime.workflows.lesson_generation import WORKFLOW_ID as LESSON_WORKFLOW
@@ -217,6 +219,29 @@ class TaskService:
         """Whether the task is a lesson its learner's departure withdrew (final: it is held for good)."""
         return self.releases is not None and self.releases.held(task_id) == ReleaseStatus.WITHDRAWN
 
+    async def stop_withdrawn(self, task_id: str) -> Task | None:
+        """For the worker and the sweeper (issue #96), before they run or queue anything: when the task is a withdrawn
+        lesson, cancel it, whatever state it was left in, and return it as stored now (one that already ended stays as
+        it is). None when it is not withdrawn. Decided by the release alone, so it holds when the departure's own
+        cleanup failed or has not run yet. TaskBusy while another worker's lease is live."""
+        if not self._withdrawn(task_id):
+            return None
+        task = await self._orchestrator.stop(task_id)
+        if task.status == TaskStatus.CANCELLED:
+            self._job_store().cancel_queued(task_id)
+        return task
+
+    def stop_withdrawn_now(self, task_id: str) -> Task | None:
+        """`stop_withdrawn` for synchronous callers (the sweeper)."""
+        return _run_sync(self.stop_withdrawn(task_id)) if self._withdrawn(task_id) else None
+
+    @contextmanager
+    def withdrawal_stops(self) -> Iterator[None]:
+        """A lesson run inside the block is cancelled once its release is withdrawn: before anything of it runs, or at
+        its next step (the worker; a departure can land after `stop_withdrawn` looked)."""
+        with stopped_when(self._withdrawn):
+            yield
+
     def _stop_if_withdrawn(self, task: Task) -> Task:
         """Once a lesson task is written, before it is run or queued: when its learner left the approving class between
         the release and the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel
@@ -334,7 +359,7 @@ class TaskService:
         return self._events.list_for_task(task_id)
 
 
-def _run_sync(coro: Coroutine) -> object:
+def _run_sync(coro: Coroutine) -> Any:
     """Run a coroutine to completion from synchronous code, even when the caller's thread runs an event loop."""
     result: dict = {}
 

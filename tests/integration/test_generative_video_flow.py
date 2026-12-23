@@ -15,8 +15,10 @@ from app.config.settings import Settings
 from app.providers.video_generation.mock import MockVideoGenerationProvider
 from app.schemas.artifact import ArtifactType
 from app.schemas.generative_video import GeneratedVideoResult, VideoSegmentPlanSet
+from app.schemas.job import JobStatus
 from app.schemas.learner import LearnerProfileInput
 from app.schemas.lesson import DiagnosticAnswers, DiagnosticQuestionSheet, LearnerAnswer, LessonRequest
+from app.schemas.review import ReleaseStatus
 from app.schemas.task import TaskStatus
 from app.schemas.video import VideoArtifactMetadata, VideoPlan
 from app.services.container import build_container
@@ -241,3 +243,22 @@ async def test_the_generation_ledger_makes_a_second_task_reuse_every_clip(make, 
     checksums = lambda t, c: sorted(a.content_hash for a in c.task_service.artifacts(t.task_id)  # noqa: E731
                                     if a.type == ArtifactType.GENERATED_VIDEO_ASSET)
     assert checksums(task2, again) == checksums(task, again)
+
+
+async def test_a_withdrawn_lesson_waiting_for_its_clips_is_cancelled_with_its_jobs(make, monkeypatch) -> None:
+    """Issue #96: its queued RESUME asks for no clip and polls none; the open jobs are cancelled at the provider, as by
+    any other cancel."""
+    provider = MockVideoGenerationProvider(processing_polls=10_000)
+    container = make(provider, generated_video_poll_interval_seconds=0.01, generated_video_poll_timeout_seconds=0.03)
+    task = await start(container)
+    assert task.status == TaskStatus.WAITING and provider.submits == 2
+    container.task_service.enqueue_resume(task.task_id)
+    spent = container.spend.entries(task_id=task.task_id)
+    polled = dict(provider._polls)
+    monkeypatch.setattr(container.lesson_releases, "held", lambda task_id: ReleaseStatus.WITHDRAWN)
+    [job] = await container.task_worker.drain()
+    assert job.status == JobStatus.CANCELLED
+    assert container.task_service.get(task.task_id).status == TaskStatus.CANCELLED
+    assert (provider.submits, provider.cancels, provider.downloads) == (2, 2, 0)
+    assert polled and provider._polls == polled
+    assert container.spend.entries(task_id=task.task_id) == spent

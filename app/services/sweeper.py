@@ -14,6 +14,8 @@ What a killed worker leaves behind, and who recovers it:
   checkpoint (completed nodes and stored artifacts are not produced again) only if it is still stranded when a worker
   picks it up. A task whose lease is live is being executed and is never touched, so the sweeper cannot cause a second
   execution; a task that holds no lease at all is swept only once it has not changed for `idle` (a lease's length).
+- A stranded task that is a lesson whose release was WITHDRAWN (its learner left the class) gets no job: it is
+  CANCELLED, so no later pass finds it again (issue #96). One withdrawn after this look is stopped by the worker.
 - A task whose latest job FAILED is left alone: it already failed on every attempt, and is resumed only on request.
 - A stored object a learner's data deletion queued but the store refused to delete (MVP item 9) is tried again
   (`purge_objects`), until it is deleted, or found shared and kept.
@@ -34,11 +36,11 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from app.curriculum.cycle import CycleNotFound
-from app.runtime.orchestrator.orchestrator import TASK_LEASE
+from app.runtime.orchestrator.orchestrator import TASK_LEASE, TaskBusy
 from app.schemas.job import JobStatus
 from app.schemas.task import TaskStatus
 from app.services.tasks import TaskService
-from app.schemas.lease import LearnerDataGone
+from app.schemas.lease import LearnerDataGone, LeaseLost
 from app.teaching.errors import TeachingSessionNotFound
 from app.storage.repositories import NotFound, ObjectPurge, SqlTaskJobRepository, SqlTaskRepository
 
@@ -52,6 +54,7 @@ STRANDED = frozenset({TaskStatus.PLANNING, TaskStatus.RUNNING, TaskStatus.REVIEW
 class SweepReport:
     failed_jobs: int = 0  # jobs FAILED because their worker died on the last allowed attempt
     recovered: list[str] = field(default_factory=list)  # tasks a RECOVER job was queued for
+    withdrawn: list[str] = field(default_factory=list)  # stranded lessons that were withdrawn: cancelled, not recovered
     left_failed: list[str] = field(default_factory=list)  # stranded tasks whose latest job FAILED: left alone
     objects_deleted: int = 0  # queued object deletions done on this pass
     objects_pending: int = 0  # queued object deletions the store refused again
@@ -79,6 +82,15 @@ class TaskSweeper:
         if report.failed_jobs:
             logger.warning("sweeper: failed %d job(s) whose worker died on the last attempt", report.failed_jobs)
         for task_id in self._tasks.stranded(STRANDED, idle=self._idle, limit=self._batch):
+            try:
+                stopped = self._service.stop_withdrawn_now(task_id)
+            except (NotFound, TaskBusy, LeaseLost):  # deleted, or picked up by a worker, since the task was listed
+                continue
+            if stopped is not None:
+                report.withdrawn.append(task_id)
+                logger.warning("sweeper: task %s was left mid-run and its lesson is withdrawn; not continued (%s)",
+                               task_id, stopped.status.value)
+                continue
             latest = self._jobs.latest_for_task(task_id)
             if latest is not None and latest.status == JobStatus.FAILED:
                 report.left_failed.append(task_id)
