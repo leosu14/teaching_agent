@@ -20,7 +20,7 @@ from app.schemas.lease import learner_writes
 from app.schemas.events import Event
 from app.schemas.job import JobConflict, JobKind, TaskJob
 from app.schemas.lesson import DiagnosticAnswers, LessonRequest
-from app.schemas.review import ReleaseStatus
+from app.schemas.review import WITHDRAWN_MESSAGE, LessonHeld, ReleaseStatus
 from app.schemas.task import Task, TaskStatus
 from app.services.releases import LessonReleaseService
 from app.runtime.tasks.state_machine import InvalidTransition
@@ -120,12 +120,24 @@ class TaskService:
             return task, self._enqueue(task.task_id, JobKind.RUN, {})
 
     def enqueue_resume(self, task_id: str) -> tuple[Task, TaskJob]:
-        """Queue the continuation of a paused, failed or abandoned task (InvalidTransition when it cannot resume)."""
+        """Queue the continuation of a paused, failed or abandoned task (InvalidTransition when it cannot resume,
+        LessonHeld when it is a withdrawn lesson: nothing is queued, so nothing is spent on it, issue #96)."""
         task = self._tasks.get(task_id)
         if task.status not in RESUMABLE and not self._orchestrator.waiting_on_work(task):
             raise InvalidTransition(f"task {task_id} in status {task.status.value} cannot be resumed")
+        # Before the enqueue: a job can be claimed as soon as it is stored.
+        if self._withdrawn(task_id):
+            raise LessonHeld(WITHDRAWN_MESSAGE)
         with self._writes(task.learner_id, task_id):
-            return task, self._enqueue(task_id, JobKind.RESUME, {})
+            job = self._enqueue(task_id, JobKind.RESUME, {})
+            # Again for a departure since that check: its settling ran before this job was stored, or failed.
+            if self._withdrawn(task_id):
+                try:
+                    self.cancel(task_id)
+                except InvalidTransition:  # the settling cancelled the task: only this job is left
+                    self._job_store().cancel_queued(task_id)
+                raise LessonHeld(WITHDRAWN_MESSAGE)
+            return task, job
 
     def enqueue_recovery(self, task_id: str) -> tuple[TaskJob, bool]:
         """Queue the continuation of a task left mid-run by a worker that died with no job left to reclaim (the
@@ -201,13 +213,16 @@ class TaskService:
         if self.releases is not None:
             self.releases.request(task_id, learner_id)
 
+    def _withdrawn(self, task_id: str) -> bool:
+        """Whether the task is a lesson its learner's departure withdrew (final: it is held for good)."""
+        return self.releases is not None and self.releases.held(task_id) == ReleaseStatus.WITHDRAWN
+
     def _stop_if_withdrawn(self, task: Task) -> Task:
         """Once a lesson task is written, before it is run or queued: when its learner left the approving class between
         the release and the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel
         it before any of it runs, so a withdrawn lesson spends nothing (issues #59, #99). A departure after this point
         finds the task. Returns `task` itself when there is nothing to stop, else the task as stored now."""
-        if (self.releases is None or task.status != TaskStatus.CREATED
-                or self.releases.held(task.task_id) != ReleaseStatus.WITHDRAWN):
+        if task.status != TaskStatus.CREATED or not self._withdrawn(task.task_id):
             return task
         try:
             return self.cancel(task.task_id)

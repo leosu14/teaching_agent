@@ -106,7 +106,8 @@ def pause_task(task_id: str, c: Container = Depends(container)) -> TaskView:
 
 @router.post("/{task_id}/resume", response_model=TaskView, status_code=202, dependencies=[Depends(owned_task)])
 def resume_task(task_id: str, response: Response, c: Container = Depends(container)) -> TaskView:
-    """Queue the continuation of a paused, failed or abandoned task from its last checkpoint."""
+    """Queue the continuation of a paused, failed or abandoned task from its last checkpoint. A withdrawn lesson (its
+    learner left the approving class) is refused with 409 LessonHeld and nothing is queued (issue #96)."""
     return accepted(response, c.task_service.enqueue_resume(task_id))
 
 

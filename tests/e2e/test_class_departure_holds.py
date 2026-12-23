@@ -807,3 +807,131 @@ def test_a_lesson_that_is_not_withdrawn_is_queued_once_per_key_and_runs(approval
         assert (replayed["task_id"], replayed["job"]) == (task_id, ran["job"])
     assert [j.job_id for j in c.task_service.jobs(task_id)] == [first["job"]["job_id"]]
     assert calls and c.spend.entries(task_id=task_id)
+
+
+# --- a withdrawn lesson is never resumed (issue #96) ------------------------------------------------------------------
+
+STOPPED = ["created", "paused", "failed", "mid-run"]
+
+
+def stopped_lesson(monkeypatch, env, a, state: str) -> str:
+    """A new lesson of the learner in a state `POST /tasks/{id}/resume` continues, with no active job: its request
+    ended before the enqueue, it was paused, its model call failed, or the process running it was killed."""
+    c = env.container
+    before = {t.task_id for t in c.task_service.list_for_learner(LEARNER)}
+    args = {"request": LESSON["request"], "learner_id": LEARNER, "user_id": LEARNER}
+    with monkeypatch.context() as broken:
+        if state == "created":
+            def held(task_id):
+                raise RuntimeError("the database is down")
+
+            broken.setattr(c.lesson_releases, "held", held)
+            with pytest.raises(RuntimeError):
+                c.task_service.enqueue_task(**args)
+        elif state == "paused":
+            queued = a.post("/tasks", json=LESSON).json()
+            assert a.post(f"/tasks/{queued['task_id']}/pause").json()["status"] == "PAUSED"
+            drain(c)
+        else:
+            async def generate(request):
+                raise asyncio.CancelledError() if state == "mid-run" else RuntimeError("the model is down")
+
+            broken.setattr(env.llm, "generate", generate)
+            if state == "failed":
+                a.post("/tasks", json=LESSON)
+                drain(c)
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    asyncio.run(c.task_service.create_and_run(**args))
+    [task_id] = {t.task_id for t in c.task_service.list_for_learner(LEARNER)} - before
+    expected = {"created": TaskStatus.CREATED, "paused": TaskStatus.PAUSED, "failed": TaskStatus.FAILED,
+                "mid-run": TaskStatus.PLANNING}
+    assert c.task_service.get(task_id).status == expected[state]
+    assert all(j.status not in (JobStatus.QUEUED, JobStatus.RUNNING) for j in c.task_service.jobs(task_id))
+    return task_id
+
+
+def break_the_cleanup(monkeypatch, env) -> None:
+    """The departure commits, but stopping its lessons fails (that is only logged)."""
+    async def broken(learner_id, task_ids):
+        raise RuntimeError("the database is down")
+
+    monkeypatch.setattr(env.container.learning_cycle_service, "settle_withdrawn", broken)
+
+
+def record(env, task_id: str) -> tuple:
+    """Everything a run of the task would add to."""
+    c = env.container
+    return (c.task_service.get(task_id), c.task_service.jobs(task_id), c.spend.entries(task_id=task_id),
+            c.task_service.events(task_id), c.task_service.artifacts(task_id))
+
+
+@pytest.mark.parametrize("state", STOPPED)
+def test_a_withdrawn_lesson_is_never_resumed(approval_world, monkeypatch, state) -> None:
+    """The regression found in the review of PR #100: the lesson was withdrawn but its task was left resumable, and
+    `POST /tasks/{id}/resume` queued it and generated the whole lesson. Refused now, before a job exists. In
+    "mid-run" the departure's cleanup works: it can only ask a task that looks like it is running to stop, and a
+    resume used to clear that request."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    with learner_client(env, auth) as a:
+        task_id = stopped_lesson(monkeypatch, env, a, state)
+        if state != "mid-run":
+            break_the_cleanup(monkeypatch, env)
+        leave(a, ids, auth, "left")
+        assert release(env, task_id).status == ReleaseStatus.WITHDRAWN
+        calls = count_model_calls(monkeypatch, env)
+        before = record(env, task_id)
+        assert_refused([a.post(f"/tasks/{task_id}/resume"), a.post(f"/tasks/{task_id}/resume")], WITHDRAWN)
+        rejoin(a, ids, auth)  # does not revive it
+        assert_refused([a.post(f"/tasks/{task_id}/resume")], WITHDRAWN)
+        drain(c)
+    assert calls == []
+    assert record(env, task_id) == before
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True], ids=["settled", "cleanup-fails"])
+def test_a_departure_between_the_resume_check_and_its_enqueue_stops_the_lesson(approval_world, monkeypatch,
+                                                                             cleanup_fails) -> None:
+    """The check found the lesson PENDING, then the learner left, then the job was stored: the check after the enqueue
+    cancels the job (and the task, when the departure's cleanup did not) and refuses the resume."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    with learner_client(env, auth) as a:
+        task_id = stopped_lesson(monkeypatch, env, a, "created")
+        calls = count_model_calls(monkeypatch, env)
+        if cleanup_fails:
+            break_the_cleanup(monkeypatch, env)
+        leave_before_the_enqueue(monkeypatch, env, a, ids, auth)
+        assert_refused([a.post(f"/tasks/{task_id}/resume")], WITHDRAWN)
+    assert c.task_service.get(task_id).status == TaskStatus.CANCELLED  # before any worker looked
+    assert [j.status for j in c.task_service.jobs(task_id)] == [JobStatus.CANCELLED]
+    drain(c)
+    assert_nothing_ran(env, task_id, calls)
+
+
+@pytest.mark.parametrize("approval", [True, False], ids=["pending", "no-release"])
+@pytest.mark.parametrize("state", STOPPED)
+def test_a_lesson_that_is_not_withdrawn_resumes_once_and_completes(approval_world, monkeypatch, state,
+                                                                  approval) -> None:
+    """Nothing changes for a lesson waiting for its teacher, or one with no release: one RESUME job, however often it
+    is asked for while queued, and the lesson is generated."""
+    env, ids, auth, _ = approval_world
+    c = env.container
+    with learner_client(env, auth) as a:
+        if not approval:
+            leave(a, ids, auth, "left")
+        task_id = stopped_lesson(monkeypatch, env, a, state)
+        found = release(env, task_id)
+        assert (found.status if found is not None else None) == (ReleaseStatus.PENDING if approval else None)
+        earlier = {j.job_id for j in c.task_service.jobs(task_id)}
+        first, again = a.post(f"/tasks/{task_id}/resume"), a.post(f"/tasks/{task_id}/resume")
+        assert (first.status_code, again.status_code) == (202, 202), again.text
+        assert (first.json()["job"]["kind"], first.json()["job"]["status"]) == ("RESUME", "QUEUED")
+        assert again.json()["job"] == first.json()["job"]
+        drain(c)
+        ran = a.get(f"/tasks/{task_id}").json()
+        assert (ran["status"], ran["job"]["status"]) == ("COMPLETED", "DONE")
+        assert a.post(f"/tasks/{task_id}/resume").json()["error"] == "InvalidTransition"  # as before
+    assert {j.job_id for j in c.task_service.jobs(task_id)} - earlier == {first.json()["job"]["job_id"]}
+    assert c.spend.entries(task_id=task_id)
