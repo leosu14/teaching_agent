@@ -14,6 +14,10 @@ Guarantees, layered on the orchestrator's (see docs/architecture.md, background 
   the task are never applied twice: the job carries the task version it was validated against. A task left mid-run
   with no job at all (run in-process by a killed process) is found by the sweeper (app/services/sweeper.py), which
   this worker runs between jobs, and continued through a RECOVER job.
+- Withdrawn lessons (issue #96): a job of a lesson whose release is WITHDRAWN runs nothing, whatever its kind: the task
+  is cancelled, and the job with it. The release is read when the job is picked up, again under the task's lease before
+  anything runs, at every step and once the run has stopped, so neither a departure in between nor a failed departure
+  cleanup lets the lesson go on.
 - Failure handling: an unexpected error is retried with exponential backoff up to the job's `max_attempts`, then the
   job is FAILED (the task stays at its checkpoint and can be resumed). A busy task (another worker's live lease) is
   retried later without using an attempt. Work that no longer applies (the task moved on) fails at once.
@@ -183,6 +187,15 @@ class TaskWorker:
                      task_status=task.status)
 
     async def _execute(self, job: TaskJob) -> Task:
+        stopped = await self._tasks.stop_withdrawn(job.task_id)
+        if stopped is not None:
+            return stopped
+        with self._tasks.withdrawal_stops():
+            task = await self._continue(job)
+        # A run that stopped short of a step boundary (its last step waits for answers) has not looked again since.
+        return await self._tasks.stop_withdrawn(job.task_id) or task
+
+    async def _continue(self, job: TaskJob) -> Task:
         task = self._tasks.get(job.task_id)
         if job.kind == JobKind.RUN:
             if task.status not in RUNNABLE:  # already ran, or was paused or cancelled meanwhile

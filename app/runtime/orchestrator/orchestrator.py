@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 from app.agents.base import AgentContext
@@ -42,6 +43,28 @@ TASK_LEASE = timedelta(minutes=5)
 
 RESUMABLE = frozenset({TaskStatus.CREATED, TaskStatus.PLANNING, TaskStatus.PAUSED, TaskStatus.RUNNING,
                        TaskStatus.REVIEWING, TaskStatus.FAILED})
+
+
+# What the caller of a run asks before anything of it executes and at every step boundary: whether the task must stop
+# (task id -> bool). None (the default): only the task's own pause and cancel requests stop it.
+_stop_check: ContextVar[Callable[[str], bool] | None] = ContextVar("stop_check", default=None)
+
+
+@contextmanager
+def stopped_when(check: Callable[[str], bool]) -> Iterator[None]:
+    """Cancel a task run inside the block once `check` says so. It is asked under the task's lease, after a resume has
+    cleared the earlier pause and cancel requests, and before anything of the task executes; then like a cancel
+    request, at every step boundary. So the stop does not depend on anyone's request having been stored."""
+    token = _stop_check.set(check)
+    try:
+        yield
+    finally:
+        _stop_check.reset(token)
+
+
+def _must_stop(task_id: str) -> bool:
+    check = _stop_check.get()
+    return check is not None and check(task_id)
 
 
 class InvalidInput(ValueError):
@@ -130,6 +153,8 @@ class Orchestrator:
             return await self._run(self._tasks.get(task_id), lease)
 
     async def _run(self, task: Task, lease: Lease) -> Task:
+        if _must_stop(task.task_id):
+            return await self._stop(task, lease)
         ledger = self._ledger(task, lease)
         scope = self._scope(task, ledger, lease)
         if task.plan is None:
@@ -266,6 +291,30 @@ class Orchestrator:
                         self._events.emit(EventType.TASK_CANCELLED, task_id=task_id, fence=lease)
         return self._tasks.get(task_id)
 
+    async def stop(self, task_id: str) -> Task:
+        """Cancel a task that nobody is executing, also one its last worker left mid-run (`request_cancel` can only ask
+        such a task to stop, and nobody is there to do it). TaskBusy while a worker's lease is live. A finished task is
+        returned as it is; a cancelled one whose outside work was not released (that failed) has it released now."""
+        async with self._held(task_id) as lease:
+            return await self._stop(self._tasks.get(task_id), lease)
+
+    async def _stop(self, task: Task, lease: Lease) -> Task:
+        if task.status not in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
+            task.status = TaskStatus.CANCELLED  # from any unfinished state, as in `request_cancel`
+            task.waiting = None
+            self._save(task, None, lease)
+            self._events.emit(EventType.TASK_CANCELLED, task_id=task.task_id, fence=lease)
+        if task.status == TaskStatus.CANCELLED and self._waits_on_work(task):  # work already released is left alone
+            await self._release(task, lease)
+        return task
+
+    def _waits_on_work(self, task: Task) -> bool:
+        """Whether the task stopped at a node waiting for outside work, which `release` cancels if it is still open."""
+        if task.plan is None or task.workflow is None:
+            return False
+        return any(task.workflow.node_states[node.id].status == NodeStatus.WAITING
+                   and not isinstance(node, HumanApprovalNode) for node in self._definition(task).nodes)
+
     async def release(self, task_id: str) -> list[str]:
         """For a cancelled task: let the nodes it was waiting in release their outside work (cancel provider jobs).
         Returns the node ids released. Artifacts already stored are untouched."""
@@ -273,12 +322,14 @@ class Orchestrator:
             task = self._tasks.get(task_id)
             if task.status != TaskStatus.CANCELLED or task.plan is None or task.workflow is None:
                 return []
-            ledger = self._ledger(task, lease)
-            scope = self._scope(task, ledger, lease)
-            released = await self._engine.release(self._definition(task), task, scope,
-                                                  _Hooks(self, task, ledger, lease))
-            self._save(task, ledger, lease)
-            return released
+            return await self._release(task, lease)
+
+    async def _release(self, task: Task, lease: Lease) -> list[str]:
+        ledger = self._ledger(task, lease)
+        scope = self._scope(task, ledger, lease)
+        released = await self._engine.release(self._definition(task), task, scope, _Hooks(self, task, ledger, lease))
+        self._save(task, ledger, lease)
+        return released
 
     # --- the execution lease -----------------------------------------------------------------------------------
 
@@ -501,7 +552,10 @@ class _Hooks:
         self._o._save(self._task, self._ledger, self._lease)
 
     def control(self) -> TaskControl:
-        return self._o._tasks.control(self._task.task_id)
+        control = self._o._tasks.control(self._task.task_id)
+        if not control.cancel_requested and _must_stop(self._task.task_id):
+            control.cancel_requested = True
+        return control
 
     def node_started(self, node: Node) -> None:
         self._o._node_started(self._task, self._ledger, self._lease, node)
