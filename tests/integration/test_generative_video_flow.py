@@ -245,19 +245,31 @@ async def test_the_generation_ledger_makes_a_second_task_reuse_every_clip(make, 
     assert checksums(task2, again) == checksums(task, again)
 
 
-async def test_a_withdrawn_lesson_waiting_for_its_clips_is_cancelled_with_its_jobs(make, monkeypatch) -> None:
+@pytest.mark.parametrize("first_release_fails", [False, True])
+async def test_a_withdrawn_lesson_waiting_for_its_clips_is_cancelled_with_its_jobs(make, monkeypatch,
+                                                                                  first_release_fails) -> None:
     """Issue #96: its queued RESUME asks for no clip and polls none; the open jobs are cancelled at the provider, as by
-    any other cancel."""
+    any other cancel. When that fails, the job's next attempt does it."""
     provider = MockVideoGenerationProvider(processing_polls=10_000)
-    container = make(provider, generated_video_poll_interval_seconds=0.01, generated_video_poll_timeout_seconds=0.03)
+    container = make(provider, generated_video_poll_interval_seconds=0.01, generated_video_poll_timeout_seconds=0.03,
+                     job_retry_backoff_seconds=0)
     task = await start(container)
     assert task.status == TaskStatus.WAITING and provider.submits == 2
+    if first_release_fails:
+        real = container.orchestrator._release
+
+        async def release(*args):
+            container.orchestrator._release = real
+            raise RuntimeError("the provider is down")
+
+        container.orchestrator._release = release
     container.task_service.enqueue_resume(task.task_id)
     spent = container.spend.entries(task_id=task.task_id)
     polled = dict(provider._polls)
     monkeypatch.setattr(container.lesson_releases, "held", lambda task_id: ReleaseStatus.WITHDRAWN)
-    [job] = await container.task_worker.drain()
-    assert job.status == JobStatus.CANCELLED
+    job = (await container.task_worker.drain())[-1]
+    assert (job.status, job.attempts) == (JobStatus.CANCELLED, 2 if first_release_fails else 1)
+    assert len(events(container, task, "task.cancelled")) == 1
     assert container.task_service.get(task.task_id).status == TaskStatus.CANCELLED
     assert (provider.submits, provider.cancels, provider.downloads) == (2, 2, 0)
     assert polled and provider._polls == polled

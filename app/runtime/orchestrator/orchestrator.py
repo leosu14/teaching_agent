@@ -294,23 +294,22 @@ class Orchestrator:
     async def stop(self, task_id: str) -> Task:
         """Cancel a task that nobody is executing, also one its last worker left mid-run (`request_cancel` can only ask
         such a task to stop, and nobody is there to do it). TaskBusy while a worker's lease is live. A finished task is
-        returned as it is."""
+        returned as it is; a cancelled one whose outside work was not released (that failed) has it released now."""
         async with self._held(task_id) as lease:
             return await self._stop(self._tasks.get(task_id), lease)
 
     async def _stop(self, task: Task, lease: Lease) -> Task:
-        if task.status in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
-            return task
-        task.status = TaskStatus.CANCELLED  # from any unfinished state, as in `request_cancel`
-        task.waiting = None
-        self._save(task, None, lease)
-        self._events.emit(EventType.TASK_CANCELLED, task_id=task.task_id, fence=lease)
-        if self._waits_on_work(task):
+        if task.status not in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
+            task.status = TaskStatus.CANCELLED  # from any unfinished state, as in `request_cancel`
+            task.waiting = None
+            self._save(task, None, lease)
+            self._events.emit(EventType.TASK_CANCELLED, task_id=task.task_id, fence=lease)
+        if task.status == TaskStatus.CANCELLED and self._waits_on_work(task):  # work already released is left alone
             await self._release(task, lease)
         return task
 
     def _waits_on_work(self, task: Task) -> bool:
-        """Whether a node of the task still has outside work open that `release` would cancel."""
+        """Whether the task stopped at a node waiting for outside work, which `release` cancels if it is still open."""
         if task.plan is None or task.workflow is None:
             return False
         return any(task.workflow.node_states[node.id].status == NodeStatus.WAITING

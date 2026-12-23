@@ -180,10 +180,10 @@ fencing and checkpoints above still apply unchanged.
   per `(task_id, name, version)`, so even two workers on one task produce each artifact once.
 - **Withdrawn lessons never run in the worker** (issue #96). Whatever kind of job it claimed, the worker reads the
   lesson's release first; WITHDRAWN, it cancels the task (from any unfinished state, under the task lease) and the job
-  ends CANCELLED, with no model call and no spend entry. The release is read again under the task lease before anything
-  runs (after a resume cleared earlier cancel requests) and at every step boundary, so a departure in between stops the
-  task too, whether or not the departure's own cleanup worked. A departure that commits while a step is running stops
-  the task after that step, like any cancel. In-process runs (a learning cycle's own lesson) do not use this check.
+  ends CANCELLED, with no model call and no spend entry (a lesson that had already COMPLETED stays so). The release is
+  read again under the task lease before anything runs (after a resume cleared earlier cancel requests), at every step
+  boundary and once the run has stopped, so a later departure stops the task too, whether or not its own cleanup
+  worked. One that commits after the check before a step cancels the task after that step, like any cancel. In-process runs (a learning cycle's own lesson) do not use this check.
 - **Recovery.** A worker that dies leaves its job RUNNING; once the job lease runs out, the next claim takes it as a
   new attempt and continues the task from its checkpoint (a RUN or RESUME runs the task again, which skips completed
   nodes). A job whose worker dies on its last allowed attempt (`TA_JOB_MAX_ATTEMPTS`) is not claimed

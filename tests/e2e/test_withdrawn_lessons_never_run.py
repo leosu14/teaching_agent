@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -107,6 +108,19 @@ def queued_job(monkeypatch, env, a, kind: JobKind) -> str:
     return task_id
 
 
+def approving_class(c, learner: str) -> str:
+    created = c.classes.create(teacher_id="t", tenant_id=None, name="Spanish")
+    c.classes.join(learner, created.join_code, tenant_id=None)
+    assert c.classes.repository.set_lesson_approval(created.class_id, True)
+    return created.class_id
+
+
+def in_thread(fn, *args) -> None:
+    """Run to the end on a thread of its own (it starts an event loop, inside the worker's)."""
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(fn, *args).result(WAIT)
+
+
 # --- the sweeper ------------------------------------------------------------------------------------------------------
 
 
@@ -179,6 +193,25 @@ def test_the_sweeper_leaves_a_withdrawn_lesson_to_the_worker_that_took_it(approv
     assert tasks.holds(leases[0]) and c.task_service.get(task_id).status == TaskStatus.RUNNING
     tasks.release(leases[0])
     assert sweep(env).withdrawn == [task_id]
+
+
+def test_a_withdrawn_lesson_that_cannot_be_cancelled_does_not_stop_the_pass(approval_world, monkeypatch) -> None:
+    env, ids, auth, _ = approval_world
+    c = env.container
+    withdrawn = interrupted_lesson(monkeypatch, env, TaskStatus.RUNNING)
+    with learner_client(env, auth) as a:
+        leave(a, ids, auth, "left")
+    eligible = interrupted_lesson(monkeypatch, env, TaskStatus.RUNNING)  # requested after leaving: no release
+
+    async def stop(task_id):
+        raise RuntimeError("the video provider is down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(c.orchestrator, "stop", stop)
+        report = sweep(env)
+    assert (report.withdrawn, report.recovered) == ([], [eligible])
+    assert c.task_service.jobs(withdrawn) == []  # never recovered instead
+    assert sweep(env).withdrawn == [withdrawn]
 
 
 @CLEANUP
@@ -319,6 +352,35 @@ def test_a_departure_during_a_step_stops_the_lesson_after_that_step(approval_wor
     assert "node.started" not in {e.type for e in c.task_service.events(task_id)}
 
 
+@CLEANUP
+def test_a_departure_during_a_step_that_ends_waiting_cancels_the_lesson(tmp_path, monkeypatch, cleanup_fails) -> None:
+    """The run stops at the diagnostic's question, with no step boundary after the departure: it is not left WAITING."""
+    c, llm = open_container(tmp_path / "data")
+    try:
+        learner = add_demo_learner(c)
+        class_id = approving_class(c, learner)
+        task, _ = c.task_service.enqueue_task(request=DEMO["request"], learner_id=learner, user_id="u1")
+        real, left = c.orchestrator._finish, []
+
+        def finish(stopping, *args):  # the workflow has stopped to wait; that is not stored yet
+            if not left:
+                left.extend(c.classes.remove(class_id, learner))
+                if not cleanup_fails:
+                    asyncio.run(c.learning_cycle_service.settle_withdrawn(learner, left))
+            assert args[-1].status == "waiting"
+            return real(stopping, *args)
+
+        monkeypatch.setattr(c.orchestrator, "_finish", lambda *a: in_thread(finish, *a))
+        [job] = drain(c)
+        after = c.task_service.get(task.task_id)
+        assert left == [task.task_id]
+        assert (job.status, after.status, after.waiting) == (JobStatus.CANCELLED, TaskStatus.CANCELLED, None)
+        calls = sum(llm.calls.values())
+        assert drain(c) == [] and sum(llm.calls.values()) == calls
+    finally:
+        c.close()
+
+
 def test_a_worker_that_died_after_cancelling_leaves_a_job_that_ends_cancelled(approval_world, monkeypatch) -> None:
     """Idempotent: the task was cancelled, the worker died before it recorded the job, and the job is claimed again."""
     env, ids, auth, _ = approval_world
@@ -361,14 +423,12 @@ async def test_queued_answers_of_a_withdrawn_lesson_are_not_applied(tmp_path, wi
     c, llm = open_container(tmp_path / "data")
     try:
         learner = add_demo_learner(c)
-        created = c.classes.create(teacher_id="t", tenant_id=None, name="Spanish")
-        c.classes.join(learner, created.join_code, tenant_id=None)
-        assert c.classes.repository.set_lesson_approval(created.class_id, True)
+        class_id = approving_class(c, learner)
         task = await c.task_service.create_and_run(request=DEMO["request"], learner_id=learner, user_id="u1")
         assert task.status == TaskStatus.WAITING
         c.task_service.enqueue_answers(task.task_id, answers_for(task).model_dump(mode="json"))
         if withdrawn:  # the departure commits and nothing cleans up after it
-            assert c.classes.remove(created.class_id, learner) == [task.task_id]
+            assert c.classes.remove(class_id, learner) == [task.task_id]
         calls, spent = sum(llm.calls.values()), c.spend.entries(task_id=task.task_id)
         [job] = await c.task_worker.drain()
         after = c.task_service.get(task.task_id)

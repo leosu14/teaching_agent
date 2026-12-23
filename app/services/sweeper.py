@@ -86,6 +86,9 @@ class TaskSweeper:
                 stopped = self._service.stop_withdrawn_now(task_id)
             except (NotFound, TaskBusy, LeaseLost):  # deleted, or picked up by a worker, since the task was listed
                 continue
+            except Exception as exc:  # noqa: BLE001 - e.g. releasing its video jobs failed: never stops the pass
+                logger.warning("sweeper: cancelling withdrawn task %s failed: %s", task_id, type(exc).__name__)
+                continue
             if stopped is not None:
                 report.withdrawn.append(task_id)
                 logger.warning("sweeper: task %s was left mid-run and its lesson is withdrawn; not continued (%s)",
