@@ -43,6 +43,21 @@ TASK_LEASE = timedelta(minutes=5)
 
 RESUMABLE = frozenset({TaskStatus.CREATED, TaskStatus.PLANNING, TaskStatus.PAUSED, TaskStatus.RUNNING,
                        TaskStatus.REVIEWING, TaskStatus.FAILED})
+# States a run ends in.
+STOPPED = frozenset({TaskStatus.WAITING, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.COMPLETED,
+                     TaskStatus.CANCELLED})
+
+# Task.metadata key: the last resume made on behalf of a caller that may repeat it (a RESUME job), `{"id", "ended"}`.
+# Stored in the same fenced writes as what it describes: `ended` False with the resumed task, True with the state its
+# run ended in. So a repeated call can tell a run that ended from one that was interrupted (issue #96), which the
+# task's status alone cannot: a task that has just failed or paused looks like one still to be resumed.
+RESUME_RUN_KEY = "resume_run"
+
+
+def _resume_run_ended(task: Task, run_id: str) -> bool:
+    run = task.metadata.get(RESUME_RUN_KEY)
+    # A task cancelled between two attempts was not ended by a run, and has nothing left to continue either.
+    return run is not None and run["id"] == run_id and (run["ended"] or task.status == TaskStatus.CANCELLED)
 
 
 # What the caller of a run asks before anything of it executes and at every step boundary: whether the task must stop
@@ -207,11 +222,24 @@ class Orchestrator:
         node = self._definition(task).all_nodes.get(task.waiting.node_id)
         return node is not None and not isinstance(node, HumanApprovalNode)
 
-    async def resume(self, task_id: str) -> Task:
+    async def resume(self, task_id: str, *, run_id: str | None = None) -> Task:
         """Continue a task from its last checkpoint. A RUNNING or REVIEWING task is resumable only once its worker's
-        lease has run out (the worker died or hung): while it is live this raises TaskBusy and runs nothing."""
+        lease has run out (the worker died or hung): while it is live this raises TaskBusy and runs nothing.
+
+        `run_id` names this resume for a caller that may repeat it after a failure (issue #96). Repeated once its run
+        has ended, it runs nothing and returns the task as stored now. Repeated after an interruption, it continues
+        from the checkpoint and keeps the pause and cancel requests made since the first call."""
+        if run_id is not None:  # needs no lease: a run that ended stays ended, even if its lease was never given back
+            task = self._tasks.get(task_id)
+            if _resume_run_ended(task, run_id):
+                return task
         async with self._held(task_id) as lease:
             task = self._tasks.get(task_id)
+            if run_id is not None:
+                if _resume_run_ended(task, run_id):  # another worker's run of it ended since that look
+                    return task
+                if (task.metadata.get(RESUME_RUN_KEY) or {}).get("id") == run_id:
+                    return await self._run(task, lease)
             if task.status not in RESUMABLE and not self.waiting_on_work(task):
                 raise InvalidTransition(f"task {task_id} in status {task.status.value} cannot be resumed")
             task.control = TaskControl()
@@ -220,6 +248,8 @@ class Orchestrator:
                 for ns in task.workflow.node_states.values():
                     if ns.status == NodeStatus.FAILED:
                         ns.status = NodeStatus.PENDING
+            if run_id is not None:
+                task.metadata[RESUME_RUN_KEY] = {"id": run_id, "ended": False}
             from_status = task.status.value
             self._save(task, None, lease, clear_control=("pause", "cancel"))
             self._events.emit(EventType.TASK_RESUMED, task_id=task_id, from_status=from_status, fence=lease)
@@ -525,6 +555,8 @@ class Orchestrator:
         requests live in their own columns, so this never overwrites one another caller just made."""
         if ledger is not None:
             task.cost = ledger.summary.model_copy(deep=True)
+            if task.status in STOPPED and RESUME_RUN_KEY in task.metadata:  # a run's own write of how it ended
+                task.metadata[RESUME_RUN_KEY]["ended"] = True
         task.updated_at = utcnow()
         self._tasks.save(task, lease=lease, clear_control=clear_control)
 

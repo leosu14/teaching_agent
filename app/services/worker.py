@@ -11,9 +11,11 @@ Guarantees, layered on the orchestrator's (see docs/architecture.md, background 
 - Recovery: a job whose worker died is claimed again once its lease runs out and continues the task from its last
   checkpoint (completed nodes and stored artifacts are not produced again). A job whose worker died on its last allowed
   attempt is FAILED instead of claimed again. Answers whose submission already reached
-  the task are never applied twice: the job carries the task version it was validated against. A task left mid-run
-  with no job at all (run in-process by a killed process) is found by the sweeper (app/services/sweeper.py), which
-  this worker runs between jobs, and continued through a RECOVER job.
+  the task are never applied twice: the job carries the task version it was validated against. A RESUME whose run
+  already ended (stored with the task, under the job's id) runs nothing again, whatever failed after that; one that was
+  interrupted continues, and keeps a pause or cancel asked for meanwhile (issue #96). A task left mid-run with no job
+  at all (run in-process by a killed process) is found by the sweeper (app/services/sweeper.py), which this worker
+  runs between jobs, and continued through a RECOVER job.
 - Withdrawn lessons (issue #96): a job of a lesson whose release is WITHDRAWN runs nothing, whatever its kind: the task
   is cancelled, and the job with it. The release is read when the job is picked up, again under the task's lease before
   anything runs, at every step and once the run has stopped, so neither a departure in between nor a failed departure
@@ -199,10 +201,10 @@ class TaskWorker:
 
     async def _stop_if_withdrawn_since(self, job: TaskJob, task: Task) -> tuple[Task, str | None]:
         """The last look at the release, once the run's result is stored. A read that fails is made once more (a dropped
-        connection must not hide a departure), then given up: raising would retry the job, and a retried RESUME runs a
-        failed step again or undoes a pause. What it may have missed still never runs in the worker, which reads the
-        release before running any later job. Only the read is given up: cancelling a lesson known to be withdrawn may
-        raise, because the retry finds it withdrawn before running anything."""
+        connection must not hide a departure), then given up: raising would only retry a job whose work is done. What it
+        may have missed still never runs in the worker, which reads the release before running any later job. Only the
+        read is given up: cancelling a lesson known to be withdrawn may raise, because the retry finds it withdrawn
+        before running anything."""
         error = None
         for _ in range(2):
             try:
@@ -223,8 +225,8 @@ class TaskWorker:
             if task.status not in RUNNABLE:  # already ran, or was paused or cancelled meanwhile
                 return task
             return await self._tasks.run(task.task_id)
-        if job.kind == JobKind.RESUME:
-            return await self._tasks.resume(task.task_id)
+        if job.kind == JobKind.RESUME:  # named by the job: a retry of it does not run again what already ended
+            return await self._tasks.resume(task.task_id, run_id=job.job_id)
         if job.kind == JobKind.RECOVER:  # queued by the sweeper: continue only if the task is still mid-run
             if task.status not in STRANDED:
                 return task

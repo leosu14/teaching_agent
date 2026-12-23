@@ -303,8 +303,9 @@ class TaskService:
             inputs={LESSON_TASK: lesson_task_id}, metadata=metadata,
         )
 
-    async def resume(self, task_id: str) -> Task:
-        return await self._orchestrator.resume(task_id)
+    async def resume(self, task_id: str, *, run_id: str | None = None) -> Task:
+        """`run_id`: see `Orchestrator.resume` (a RESUME job passes its id, so its retry repeats no run that ended)."""
+        return await self._orchestrator.resume(task_id, run_id=run_id)
 
     def invalidate(self, task_id: str, node_ids: list[str]) -> list[str]:
         return self._orchestrator.invalidate(task_id, node_ids)

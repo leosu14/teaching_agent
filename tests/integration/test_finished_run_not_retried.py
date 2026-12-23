@@ -1,7 +1,7 @@
 """Issue #96: a database failure in the worker's last look at a lesson's release never makes a finished run run again.
 
 Once a run has stopped and its result is stored, the worker reads the release once more, for a departure during the
-last step. When that read failed, the job attempt counted as failed and was retried, and a retried RESUME runs again
+last step. When that read failed, the job attempt counted as failed and was retried, and a retried RESUME ran again
 what had already ended: a failed step, or a lesson that had just been paused.
 
 Mock providers. The failure is injected into exactly the reads that follow the end of the run; a wrongly retried job
@@ -108,8 +108,8 @@ def fail_reads_after_the_run(world: World, monkeypatch, times: int) -> None:
             raise OperationalError("SELECT lesson_releases", {}, Exception("connection lost: secret=sk-test-123"))
         return real_get(task_id)
 
-    async def resume(task_id):
-        task = await real_resume(task_id)
+    async def resume(task_id, **kwargs):
+        task = await real_resume(task_id, **kwargs)
         left.extend([None] * times)
         return task
 
