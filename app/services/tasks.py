@@ -128,12 +128,12 @@ class TaskService:
         if task.status not in RESUMABLE and not self._orchestrator.waiting_on_work(task):
             raise InvalidTransition(f"task {task_id} in status {task.status.value} cannot be resumed")
         # Before the enqueue: a job can be claimed as soon as it is stored.
-        if self._withdrawn(task_id):
+        if self.withdrawn(task_id):
             raise LessonHeld(WITHDRAWN_MESSAGE)
         with self._writes(task.learner_id, task_id):
             job = self._enqueue(task_id, JobKind.RESUME, {})
             # Again for a departure since that check: its settling ran before this job was stored, or failed.
-            if self._withdrawn(task_id):
+            if self.withdrawn(task_id):
                 try:
                     self.cancel(task_id)
                 except InvalidTransition:  # the settling cancelled the task: only this job is left
@@ -215,7 +215,7 @@ class TaskService:
         if self.releases is not None:
             self.releases.request(task_id, learner_id)
 
-    def _withdrawn(self, task_id: str) -> bool:
+    def withdrawn(self, task_id: str) -> bool:
         """Whether the task is a lesson its learner's departure withdrew (final: it is held for good)."""
         return self.releases is not None and self.releases.held(task_id) == ReleaseStatus.WITHDRAWN
 
@@ -224,7 +224,7 @@ class TaskService:
         lesson, cancel it, whatever state it was left in, and return it as stored now (one that already ended stays as
         it is). None when it is not withdrawn. Decided by the release alone, so it holds when the departure's own
         cleanup failed or has not run yet. TaskBusy while another worker's lease is live."""
-        if not self._withdrawn(task_id):
+        if not self.withdrawn(task_id):
             return None
         task = await self._orchestrator.stop(task_id)
         if task.status == TaskStatus.CANCELLED:
@@ -233,13 +233,13 @@ class TaskService:
 
     def stop_withdrawn_now(self, task_id: str) -> Task | None:
         """`stop_withdrawn` for synchronous callers (the sweeper)."""
-        return _run_sync(self.stop_withdrawn(task_id)) if self._withdrawn(task_id) else None
+        return _run_sync(self.stop_withdrawn(task_id)) if self.withdrawn(task_id) else None
 
     @contextmanager
     def withdrawal_stops(self) -> Iterator[None]:
         """A lesson run inside the block is cancelled once its release is withdrawn: before anything of it runs, or at
         its next step (the worker; a departure can land after `stop_withdrawn` looked)."""
-        with stopped_when(self._withdrawn):
+        with stopped_when(self.withdrawn):
             yield
 
     def _stop_if_withdrawn(self, task: Task) -> Task:
@@ -247,7 +247,7 @@ class TaskService:
         the release and the task (the departure withdrew a release of no task yet, so it had nothing to stop), cancel
         it before any of it runs, so a withdrawn lesson spends nothing (issues #59, #99). A departure after this point
         finds the task. Returns `task` itself when there is nothing to stop, else the task as stored now."""
-        if task.status != TaskStatus.CREATED or not self._withdrawn(task.task_id):
+        if task.status != TaskStatus.CREATED or not self.withdrawn(task.task_id):
             return task
         try:
             return self.cancel(task.task_id)

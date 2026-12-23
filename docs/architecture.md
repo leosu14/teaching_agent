@@ -183,7 +183,11 @@ fencing and checkpoints above still apply unchanged.
   ends CANCELLED, with no model call and no spend entry (a lesson that had already COMPLETED stays so). The release is
   read again under the task lease before anything runs (after a resume cleared earlier cancel requests), at every step
   boundary and once the run has stopped, so a later departure stops the task too, whether or not its own cleanup
-  worked. One that commits after the check before a step cancels the task after that step, like any cancel. In-process runs (a learning cycle's own lesson) do not use this check.
+  worked. One that commits after the check before a step cancels the task after that step, like any cancel.
+  The last of these reads comes after the run's result is stored: when it fails it is made once more, then given up, and
+  the job still ends with the run's outcome (a retried RESUME would run a failed step again or undo a pause). Each
+  failure is logged, and one that was given up stays in the DONE job's `error` for operators.
+  In-process runs (a learning cycle's own lesson) do not use this check.
 - **Recovery.** A worker that dies leaves its job RUNNING; once the job lease runs out, the next claim takes it as a
   new attempt and continues the task from its checkpoint (a RUN or RESUME runs the task again, which skips completed
   nodes). A job whose worker dies on its last allowed attempt (`TA_JOB_MAX_ATTEMPTS`) is not claimed

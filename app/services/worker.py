@@ -17,7 +17,8 @@ Guarantees, layered on the orchestrator's (see docs/architecture.md, background 
 - Withdrawn lessons (issue #96): a job of a lesson whose release is WITHDRAWN runs nothing, whatever its kind: the task
   is cancelled, and the job with it. The release is read when the job is picked up, again under the task's lease before
   anything runs, at every step and once the run has stopped, so neither a departure in between nor a failed departure
-  cleanup lets the lesson go on.
+  cleanup lets the lesson go on. The last of these reads comes after the run's result is stored, so its failure is
+  reported and the result stands: it is no reason to run the lesson again.
 - Failure handling: an unexpected error is retried with exponential backoff up to the job's `max_attempts`, then the
   job is FAILED (the task stays at its checkpoint and can be resumed). A busy task (another worker's live lease) is
   retried later without using an attempt. Work that no longer applies (the task moved on) fails at once.
@@ -161,7 +162,7 @@ class TaskWorker:
 
     async def _attempt(self, job: TaskJob) -> None:
         try:
-            task = await self._execute(job)
+            task, unchecked = await self._execute(job)
         except TaskBusy:  # another worker (or an in-process caller) is executing the task: nothing ran
             self._jobs.retry(job.job_id, self.worker_id, delay=timedelta(seconds=self._busy), count_attempt=False)
             logger.info("job %s: task %s is busy, retrying later", job.job_id, job.task_id)
@@ -184,16 +185,37 @@ class TaskWorker:
             self._failed_attempt(job, exc)
             return
         self._finish(job, JobStatus.CANCELLED if task.status == TaskStatus.CANCELLED else JobStatus.DONE,
-                     task_status=task.status)
+                     task_status=task.status, error=unchecked)
 
-    async def _execute(self, job: TaskJob) -> Task:
+    async def _execute(self, job: TaskJob) -> tuple[Task, str | None]:
+        """The task as the job left it, and the error that kept its release from being read once it had run (if any)."""
         stopped = await self._tasks.stop_withdrawn(job.task_id)
         if stopped is not None:
-            return stopped
+            return stopped, None
         with self._tasks.withdrawal_stops():
             task = await self._continue(job)
         # A run that stopped short of a step boundary (its last step waits for answers) has not looked again since.
-        return await self._tasks.stop_withdrawn(job.task_id) or task
+        return await self._stop_if_withdrawn_since(job, task)
+
+    async def _stop_if_withdrawn_since(self, job: TaskJob, task: Task) -> tuple[Task, str | None]:
+        """The last look at the release, once the run's result is stored. A read that fails is made once more (a dropped
+        connection must not hide a departure), then given up: raising would retry the job, and a retried RESUME runs a
+        failed step again or undoes a pause. What it may have missed still never runs in the worker, which reads the
+        release before running any later job. Only the read is given up: cancelling a lesson known to be withdrawn may
+        raise, because the retry finds it withdrawn before running anything."""
+        error = None
+        for _ in range(2):
+            try:
+                withdrawn = self._tasks.withdrawn(job.task_id)
+            except Exception as exc:  # noqa: BLE001 - whatever failed, the run is over and stored
+                error = redact_text(f"{type(exc).__name__}: {exc}")[:2000]
+                logger.warning("job %s (task %s): reading the lesson's release after the run failed: %s", job.job_id,
+                               job.task_id, error)
+                continue
+            return (await self._tasks.stop_withdrawn(job.task_id) or task) if withdrawn else task, None
+        logger.error("job %s (task %s): the release could not be read after the run; its outcome %s is kept",
+                     job.job_id, job.task_id, task.status.value)
+        return task, error
 
     async def _continue(self, job: TaskJob) -> Task:
         task = self._tasks.get(job.task_id)

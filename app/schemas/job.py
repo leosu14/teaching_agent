@@ -52,7 +52,8 @@ JOB_ERROR_MESSAGES: dict[JobErrorCategory, str] = {
 
 
 class TaskJob(Schema):
-    """The internal job record. `error` is redacted exception text for trusted diagnostics, never served."""
+    """The internal job record. `error` is redacted exception text for trusted diagnostics, never served. On a DONE job
+    it says what failed after the run had ended (the last read of the lesson's release, issue #96)."""
 
     job_id: str
     task_id: str
