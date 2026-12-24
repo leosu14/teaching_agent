@@ -26,6 +26,7 @@ from tests.resume_retry_fixtures import (
     check_late_worker_repeats_nothing,
     fail_job_result,
     fail_lease_release,
+    kill_after_outcome_write,
 )
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
@@ -64,7 +65,8 @@ def world(open_on):
 
 
 @ENDS
-@pytest.mark.parametrize("inject", [fail_lease_release, fail_job_result], ids=["lease-release", "job-result"])
+@pytest.mark.parametrize("inject", [kill_after_outcome_write, fail_lease_release, fail_job_result],
+                         ids=["killed-after-outcome", "lease-release", "job-result"])
 async def test_a_run_that_ended_is_not_repeated(world, monkeypatch, end, inject) -> None:
     await check_finished_run_is_not_repeated(world, monkeypatch, end, inject)
 

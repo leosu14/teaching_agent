@@ -30,6 +30,7 @@ from tests.resume_retry_fixtures import (
     fail_job_result,
     fail_lease_release,
     failed_lesson,
+    kill_after_outcome_write,
     kill_before_job_result,
     lost,
     resume_ending,
@@ -43,8 +44,9 @@ NOT_FINAL = pytest.mark.parametrize("end", ALL_ENDS[:3], ids=lambda s: s.value.l
 
 
 @ENDS
-@pytest.mark.parametrize("inject", [fail_lease_release, fail_job_result, kill_before_job_result],
-                         ids=["lease-release", "job-result", "worker-killed"])
+@pytest.mark.parametrize("inject", [kill_after_outcome_write, fail_lease_release, fail_job_result,
+                                    kill_before_job_result],
+                         ids=["killed-after-outcome", "lease-release", "job-result", "killed-before-job-result"])
 async def test_a_run_that_ended_is_not_repeated(world, monkeypatch, end, inject) -> None:  # noqa: F811
     await check_finished_run_is_not_repeated(world, monkeypatch, end, inject)
 
@@ -150,7 +152,8 @@ async def test_a_resume_interrupted_before_its_first_step_is_not_taken_for_finis
 @pytest.mark.parametrize(("request_", "end"), [("pause", TaskStatus.PAUSED), ("cancel", TaskStatus.CANCELLED)],
                          ids=["pause", "cancel"])
 async def test_a_request_made_before_the_worker_died_is_kept(world, monkeypatch, request_, end) -> None:  # noqa: F811
-    """The learner asks during a model call and the worker dies in it: the retry stops before any new call."""
+    """The learner asks during a model call and the worker dies in it: the retry stops before any new call. (One
+    that dies while the task is still being planned repeats the planning call first, like a retried RUN.)"""
     service = world.c.task_service
     task_id = await failed_lesson(world)
     service.enqueue_resume(task_id)

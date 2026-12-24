@@ -85,6 +85,22 @@ def kill_before_job_result(world: World, monkeypatch) -> list:
     return fail_once(monkeypatch, world.c.task_worker._jobs, "finish", WorkerKilled())
 
 
+def kill_after_outcome_write(world: World, monkeypatch) -> list:
+    """The process dies as soon as the write of the outcome has committed: no later write can add to it."""
+    tasks, seen, failed = world.c.orchestrator._tasks, [], []
+    real = tasks.save
+
+    def save(task, **kwargs):
+        real(task, **kwargs)
+        seen.append(task.status)
+        if not failed and task.status in STOPPED and TaskStatus.RUNNING in seen:
+            failed.append("save")
+            raise WorkerKilled()
+
+    monkeypatch.setattr(tasks, "save", save)
+    return failed
+
+
 def fail_outcome_write(world: World, monkeypatch) -> list:
     """The write of the state the run ended in; the one that starts the resume (it still has its old state) works."""
     seen = []
