@@ -185,8 +185,8 @@ fencing and checkpoints above still apply unchanged.
   boundary and once the run has stopped, so a later departure stops the task too, whether or not its own cleanup
   worked. One that commits after the check before a step cancels the task after that step, like any cancel.
   The last of these reads comes after the run's result is stored: when it fails it is made once more, then given up, and
-  the job still ends with the run's outcome (a retried RESUME would run a failed step again or undo a pause). Each
-  failure is logged, and one that was given up stays in the DONE job's `error` for operators.
+  the job still ends with the run's outcome instead of being retried. Each failure is logged, and one that was given up
+  stays in the DONE job's `error` for operators.
   In-process runs (a learning cycle's own lesson) do not use this check.
 - **Recovery.** A worker that dies leaves its job RUNNING; once the job lease runs out, the next claim takes it as a
   new attempt and continues the task from its checkpoint (a RUN or RESUME runs the task again, which skips completed
@@ -194,6 +194,15 @@ fencing and checkpoints above still apply unchanged.
   again: the next claim marks it FAILED (`worker_error`), so a job that kills its worker every time cannot loop. A SUBMIT_INPUT job carries the task version its answers were validated against: they are applied only while
   the task is still at that version and waiting at that node; if an earlier attempt already stored them, the job just
   continues the task, so answers are never applied twice or to a later diagnostic round.
+- **A retried RESUME never repeats a run that ended** (issue #96). The task's status cannot tell: a run that has just
+  failed or paused looks like one still to be resumed. So the task record names the RESUME job and whether its run
+  ended (`metadata["resume_run"]`), in the same fenced writes as the resumed task and as the state the run ended in.
+  Whatever fails after that last write (giving the lease back, storing the job's result, the process itself), the
+  retry returns the stored outcome and runs nothing, even while the lease is still live. A run interrupted before it
+  continues from the checkpoint without resuming anew, so a pause or cancel asked for meanwhile still holds. A
+  resume requested once that job has ended is a new job and resumes the task again; one requested while the job still
+  waits for its retry gets that same job, which then only records the outcome, so it must be requested again. This does
+  not cover a provider result whose own checkpoint could not be stored: that step is paid for again.
 - **Failure handling.** `TaskBusy` (another worker's live task lease, e.g. the dead worker's, still running out)
   re-queues the job after `TA_JOB_BUSY_RETRY_SECONDS` without using an attempt. Work that no longer applies (the task
   moved on, was cancelled, or refuses the answers under its lease) ends at once. Any other exception, `LeaseLost`
