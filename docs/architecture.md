@@ -199,9 +199,10 @@ fencing and checkpoints above still apply unchanged.
   ended (`metadata["resume_run"]`), in the same fenced writes as the resumed task and as the state the run ended in.
   Whatever fails after that last write (giving the lease back, storing the job's result, the process itself), the
   retry returns the stored outcome and runs nothing, even while the lease is still live. A run interrupted before it
-  continues from the checkpoint without resuming anew, so a pause or cancel asked for meanwhile still holds. A new
-  resume request is a new job. This does not cover a provider result whose own checkpoint could not be stored: that
-  step is paid for again.
+  continues from the checkpoint without resuming anew, so a pause or cancel asked for meanwhile still holds. A
+  resume requested once that job has ended is a new job and resumes the task again; one requested while the job still
+  waits for its retry gets that same job, which then only records the outcome, so it must be requested again. This does
+  not cover a provider result whose own checkpoint could not be stored: that step is paid for again.
 - **Failure handling.** `TaskBusy` (another worker's live task lease, e.g. the dead worker's, still running out)
   re-queues the job after `TA_JOB_BUSY_RETRY_SECONDS` without using an attempt. Work that no longer applies (the task
   moved on, was cancelled, or refuses the answers under its lease) ends at once. Any other exception, `LeaseLost`
