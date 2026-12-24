@@ -429,7 +429,8 @@ make belong to the writers and to the sweeper: refreshing each learner's curricu
 decay, completion of a mastered goal with D11's time, the curriculum following its goal), reconciling active
 learning cycles with their children, and publishing what a crash left in a cycle's events or a teaching session's
 outbox. It also queues the recovery of tasks a killed worker left mid-run, fails exhausted jobs and deletes expired
-shared-state rows ([Shared state](#shared-state)).
+shared-state rows ([Shared state](#shared-state)), and provider answers kept for a retry that is no longer needed
+([Privacy](privacy.md)).
 
 - **Coverage.** Curricula: every learner with a curriculum (so a curriculum whose goal was completed or cancelled by a
   writer that crashed before the curriculum followed it is repaired too). Cycles: every active one, and any with

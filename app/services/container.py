@@ -45,6 +45,7 @@ from app.observability.scope import ExecutionScope
 from app.schemas.lease import LearnerDataGone, LeaseLost
 from app.providers.core.http import HttpClient
 from app.providers.core.invoker import ProviderInvoker
+from app.providers.core.results import ProviderResults
 from app.providers.core.registry import ProviderRegistry
 from app.providers.core.selector import ProviderSelector
 from app.providers.image.base import ImageGenerationProvider
@@ -123,7 +124,7 @@ from app.services.worker import TaskWorker
 from app.services.assessment import AssessmentService
 from app.services.learning_cycles import LearningCycleService
 from app.services.teaching import TeachingSessionService
-from app.storage.db import create_db, dispose
+from app.storage.db import StoreError, create_db, dispose
 from app.storage.object_store import FilesystemObjectStore
 from app.providers.storage.s3 import S3ObjectStore
 from app.storage.repositories import (
@@ -539,7 +540,9 @@ def build_container(
                                   events=SqlLearningEventRepository(sessions, clock),
                                   goals=SqlGoalRepository(sessions, clock), config=pedagogy)
     object_store = build_object_store(settings)
-    artifacts = ArtifactService(SqlArtifactRepository(sessions, clock), object_store)
+    artifact_repo = SqlArtifactRepository(sessions, clock)
+    artifacts = ArtifactService(artifact_repo, object_store)
+    results = providers.invoker.results = ProviderResults(artifact_repo, object_store)
     curriculum = CurriculumEngine(SqlCurriculumRepository(sessions, clock), settings.curriculum_config())
 
     if retriever is None:
@@ -668,7 +671,8 @@ def build_container(
     planner = WorkflowPlanner([lesson_template(options), evaluation_template(), curriculum_template()], router, agents)
     orchestrator = Orchestrator(tasks=task_repo, engine=WorkflowEngine(agents, tools, router), planner=planner,
                                 agents=agents, tools=tools, router=router, events=events, observers=observers,
-                                spend=spend, budgets=budgets, clock=clock)
+                                spend=spend, budgets=budgets, clock=clock, results=results,
+                                store_errors=(StoreError,))
     jobs = SqlTaskJobRepository(sessions, clock)
     learner_repo = SqlLearnerRepository(sessions, clock)
     class_repo = SqlClassRepository(sessions)
@@ -687,7 +691,8 @@ def build_container(
                              sweeper=TaskSweeper(task_repo, jobs, task_service,
                                                  purge_objects=learner_deletion.purge_due,
                                                  shared_state=SharedStateSweeper(rate_limits, stream_store,
-                                                                                 cache_store).sweep),
+                                                                                 cache_store).sweep,
+                                                 provider_results=results.sweep),
                              sweep_seconds=settings.worker_sweep_seconds)
     learner_service = LearnerService(memory, RetrieverKnowledgeBase(retriever), pedagogy, strategies)
     curriculum_service = CurriculumService(memory, RetrieverKnowledgeBase(retriever), curriculum, task_service, events)

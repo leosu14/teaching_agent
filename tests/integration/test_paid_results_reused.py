@@ -1,0 +1,411 @@
+"""Issue #96: a provider answer that was paid for is not paid for again when the task cannot store its checkpoint.
+
+One failure is injected per test: a task write that fails (once, or until the run gives up), a failure after the
+answer and before the checkpoint, or a worker that dies there. The lesson must then finish with exactly the provider
+calls of an undisturbed one, and leave no stored answer behind. Mock providers; the retry waits are set to zero."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+from dataclasses import dataclass
+from datetime import timedelta
+
+import pytest
+
+from app.config.settings import Settings
+from app.providers.core.results import PREFIX, RESULT_TTL
+from app.providers.image.mock import MockImageGenerationProvider
+from app.providers.llm.mock import MockLLMProvider
+from app.providers.llm.mock_responders import default_responders
+from app.providers.tts.mock import MockTTSProvider
+from app.schemas.events import EventType
+from app.schemas.job import JobStatus
+from app.schemas.task import TaskStatus
+from app.schemas.workflow import NodeStatus
+from app.providers.storage.s3 import S3ObjectStore
+from app.services import container as container_module
+from app.services.container import Container, build_container
+from tests.conftest import LEARNER, add_demo_learner, answers_for
+from tests.deletion_residue import db_residue, learner_ids, stored_files
+from tests.fake_s3 import FakeS3
+from tests.integration.test_task_concurrency import AHEAD, Clock
+from tests.resume_retry_fixtures import WorkerKilled, lost
+
+PAID_NODES = ["diagnostic", "research", "plan", "teach_review", "visual", "slide_plan", "audio_plan",
+              "synthesize_audio"]
+
+
+class Images(MockImageGenerationProvider):
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def generate(self, request):
+        self.count += 1
+        return await super().generate(request)
+
+
+class Speech(MockTTSProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    async def synthesize(self, request):
+        self.count += 1
+        return await super().synthesize(request)
+
+
+@dataclass
+class Lesson:
+    c: Container
+    llm: MockLLMProvider
+    images: Images
+    speech: Speech
+    clock: Clock
+    learner: str = ""
+    task_id: str = ""
+
+    def calls(self) -> tuple[dict, int, int]:
+        return dict(self.llm.calls), self.images.count, self.speech.count
+
+    def task(self):
+        return self.c.task_service.get(self.task_id)
+
+    def paid(self) -> collections.Counter:
+        """Ledger entries by outcome. Image searches are left out: no configured provider charges for them, and their
+        answers are not kept."""
+        return collections.Counter((e.capability, e.operation, e.state.value)
+                                   for e in self.c.spend.entries(task_id=self.task_id)
+                                   if e.capability != "image_search")
+
+    def stored(self) -> list[str]:
+        return [key for key in stored_files(self.c) if key.startswith(PREFIX)]
+
+    def reused(self) -> int:
+        return sum(e.type == EventType.PROVIDER_RESULT_REUSED for e in self.c.task_service.events(self.task_id))
+
+    def start(self) -> None:
+        self.learner = add_demo_learner(self.c)
+        task, _ = self.c.task_service.enqueue_task(request=LEARNER["request"], learner_id=self.learner, user_id="u1")
+        self.task_id = task.task_id
+
+    async def finish(self) -> list:
+        """Run the lesson's jobs, answering its questions and waiting out every backoff and lease."""
+        jobs = []
+        for _ in range(12):
+            jobs += await self.c.task_worker.drain()
+            task = self.task()
+            if task.status == TaskStatus.COMPLETED:
+                break
+            if task.status == TaskStatus.WAITING:
+                self.c.task_service.enqueue_answers(self.task_id, answers_for(task))
+            elif task.status == TaskStatus.FAILED:
+                self.c.task_service.enqueue_resume(self.task_id)
+            else:
+                self.clock.offset += AHEAD
+        assert self.task().status == TaskStatus.COMPLETED, self.task().errors
+        return jobs
+
+
+def lesson(path, clock: Clock | None = None, **settings) -> Lesson:
+    llm, images, speech = MockLLMProvider(default_responders()), Images(), Speech()
+    clock = clock or Clock()
+    c = build_container(Settings(data_dir=path, log_json=False, **settings), llm_providers={"mock": llm},
+                        image_generation_provider=images, tts_provider=speech, clock=clock)
+    c.orchestrator._save_retries = (0.0, 0.0, 0.0)
+    return Lesson(c, llm, images, speech, clock)
+
+
+@pytest.fixture
+def world(tmp_path):
+    w = lesson(tmp_path / "data")
+    w.start()
+    yield w
+    w.c.close()
+
+
+@pytest.fixture(scope="module")
+def undisturbed(tmp_path_factory):
+    w = lesson(tmp_path_factory.mktemp("undisturbed"))
+    w.start()
+    asyncio.run(w.finish())
+    try:
+        assert w.images.count and w.speech.count and w.reused() == 0 and w.stored() == []
+        return w.calls(), w.paid(), summary(w)
+    finally:
+        w.c.close()
+
+
+def summary(w: Lesson) -> tuple:
+    cost = w.task().cost
+    return cost.llm_calls, cost.token_usage, cost.actual_cost_usd, {
+        name: line for name, line in cost.by_service.items() if name.startswith(("image_generation", "tts"))}
+
+
+def fail_saves(w: Lesson, monkeypatch, node: str, times: int, *, commit: bool = False) -> list:
+    """The next `times` task writes from the one that carries `node`'s output on fail (`commit`: after committing)."""
+    tasks, failed = w.c.orchestrator._tasks, []
+    real = tasks.save
+
+    def save(task, **kwargs):
+        state = task.workflow.node_states.get(node) if task.workflow else None
+        hit = len(failed) < times and (failed or (state is not None and state.status == NodeStatus.COMPLETED))
+        if not hit or commit:
+            real(task, **kwargs)
+        if hit:
+            failed.append(node)
+            raise lost("UPDATE tasks")
+
+    monkeypatch.setattr(tasks, "save", save)
+    return failed
+
+
+# --- the checkpoint cannot be stored ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["not-stored", "stored-but-answer-lost"])
+async def test_a_failed_checkpoint_is_stored_again(world, monkeypatch, undisturbed, commit) -> None:
+    failed = fail_saves(world, monkeypatch, "visual", times=2, commit=commit)
+    jobs = await world.finish()
+    assert len(failed) == 2
+    assert all((j.status, j.attempts) == (JobStatus.DONE, 1) for j in jobs)
+    assert (world.calls(), world.paid(), summary(world)) == undisturbed
+    assert world.reused() == 0 and world.stored() == []
+
+
+@pytest.mark.parametrize("node", PAID_NODES)
+async def test_a_step_whose_checkpoint_is_lost_is_not_paid_for_again(world, monkeypatch, undisturbed, node) -> None:
+    failed = fail_saves(world, monkeypatch, node, times=4)
+    jobs = await world.finish()
+    assert len(failed) == 4  # every retry of the write: the run stopped
+    assert [j.attempts for j in jobs].count(2) + sum(j.status == JobStatus.QUEUED for j in jobs) >= 1
+    assert not world.task().errors  # nothing was wrong with the step
+    calls, paid, usage = undisturbed
+    assert (world.calls(), world.paid()) == (calls, paid)
+    assert summary(world)[0] == usage[0]
+    assert world.stored() == []
+
+
+async def test_the_plan_is_not_paid_for_again(world, monkeypatch, undisturbed) -> None:
+    tasks, failed = world.c.orchestrator._tasks, []
+    real = tasks.save
+
+    def save(task, **kwargs):
+        if task.plan is not None and len(failed) < 4:
+            failed.append(1)
+            raise lost("UPDATE tasks")
+        return real(task, **kwargs)
+
+    monkeypatch.setattr(tasks, "save", save)
+    await world.finish()
+    assert len(failed) == 4 and world.reused() == 1
+    assert (world.calls(), world.paid()) == undisturbed[:2]
+    assert world.stored() == []
+
+
+async def test_answers_are_kept_and_deleted_in_a_bucket(tmp_path, monkeypatch, undisturbed) -> None:
+    fake = FakeS3()
+    monkeypatch.setattr(container_module, "S3ObjectStore",
+                        lambda config: S3ObjectStore(config, transport=fake.transport()))
+    w = lesson(tmp_path / "data", object_store="s3", s3_bucket=fake.bucket, s3_endpoint_url=f"https://{fake.host}",
+               s3_access_key_id=fake.access_key, s3_secret_access_key=fake.secret_key, s3_prefix="pilot")
+    try:
+        w.start()
+        fail_saves(w, monkeypatch, "visual", times=4)
+        await w.finish()
+        assert w.calls() == undisturbed[0] and w.reused() == 3
+        assert fake.objects and not any(PREFIX in key for key in fake.objects)
+    finally:
+        w.c.close()
+
+
+# --- something fails after the answer and before the checkpoint ------------------------------------------------------
+
+
+@pytest.mark.parametrize("media", ["image", "audio"])
+async def test_media_that_could_not_be_stored_is_not_generated_again(world, monkeypatch, undisturbed, media) -> None:
+    artifacts, failed = world.c.artifacts, []
+    real = artifacts.put_object
+
+    def put_object(content, media_type, **kwargs):
+        made = world.images.count if media == "image" else world.speech.count
+        if media_type.startswith(media) and made == 2 and not failed:
+            failed.append(media)
+            raise lost("INSERT object_holds")
+        return real(content, media_type, **kwargs)
+
+    monkeypatch.setattr(artifacts, "put_object", put_object)
+    await world.finish()
+    assert failed and world.reused() >= 1
+    assert (world.calls(), world.paid(), summary(world)) == undisturbed  # counted once in the task's usage, too
+    assert world.stored() == []
+
+
+@pytest.mark.parametrize("capability", ["llm", "image", "tts"])
+async def test_a_worker_that_dies_before_settling_does_not_pay_twice(world, monkeypatch, undisturbed,
+                                                                     capability) -> None:
+    spend, killed = world.c.spend, []
+    real = spend.settle
+
+    def settle(entry_id, body, **kwargs):
+        entry = next(e for e in spend.entries(task_id=world.task_id) if e.entry_id == entry_id)
+        if entry.capability == capability and not killed:
+            killed.append(entry_id)
+            raise WorkerKilled()
+        return real(entry_id, body, **kwargs)
+
+    monkeypatch.setattr(spend, "settle", settle)
+    with pytest.raises(WorkerKilled):
+        await world.finish()
+    world.clock.offset += AHEAD
+    await world.finish()
+    assert world.calls() == undisturbed[0] and world.reused() >= 1
+    assert sum(world.paid().values()) == sum(undisturbed[1].values())
+    assert world.stored() == []
+
+
+async def test_an_agent_that_timed_out_keeps_the_images_it_already_paid_for(world, monkeypatch, undisturbed) -> None:
+    real, timed_out = world.c.artifacts.put_object, []
+
+    def put_object(content, media_type, **kwargs):
+        if media_type.startswith("image") and world.images.count == 2 and not timed_out:
+            timed_out.append(1)
+            raise TimeoutError
+        return real(content, media_type, **kwargs)
+
+    monkeypatch.setattr(world.c.artifacts, "put_object", put_object)
+    await world.finish()
+    assert timed_out and world.calls() == undisturbed[0]
+
+
+# --- what cannot be, or must not be, reused --------------------------------------------------------------------------
+
+
+async def test_the_window_before_the_answer_is_stored_costs_one_more_call(world, monkeypatch, undisturbed) -> None:
+    """The documented limit: the worker dies between the answer and its storing, so the request is sent again."""
+    store, killed = world.c.artifacts._store, []
+    real = store.put
+
+    def put(key, data):
+        if key.startswith(PREFIX) and world.images.count == 1 and not killed:
+            killed.append(key)
+            raise WorkerKilled()
+        return real(key, data)
+
+    monkeypatch.setattr(store, "put", put)
+    with pytest.raises(WorkerKilled):
+        await world.finish()
+    world.clock.offset += AHEAD
+    await world.finish()
+    (llm, images, speech), _, _ = undisturbed
+    assert world.calls() == (llm, images + 1, speech)
+
+
+async def test_a_store_that_refuses_answers_does_not_stop_the_lesson(world, monkeypatch, undisturbed) -> None:
+    store = world.c.artifacts._store
+    real = store.put
+
+    def put(key, data):
+        if key.startswith(PREFIX):
+            raise OSError("object store PUT failed")
+        return real(key, data)
+
+    monkeypatch.setattr(store, "put", put)
+    await world.finish()
+    assert (world.calls(), world.paid(), summary(world)) == undisturbed
+
+
+@pytest.mark.parametrize("damage", [b"", b"{", b'{"result": {}}'], ids=["empty", "cut-off", "incomplete"])
+async def test_a_damaged_answer_is_asked_for_again(world, monkeypatch, undisturbed, damage) -> None:
+    fail_saves(world, monkeypatch, "research", times=4)
+    store = world.c.artifacts._store
+    real = store.get_key
+    monkeypatch.setattr(store, "get_key", lambda key: damage if key.startswith(PREFIX) else real(key))
+    await world.finish()
+    llm, images, speech = world.calls()
+    assert sum(llm.values()) == sum(undisturbed[0][0].values()) + 1 and world.reused() == 0
+
+
+async def test_rejected_output_is_not_replayed(world, undisturbed) -> None:
+    """Every attempt of the step was invalid: the resumed step asks the model again instead of failing for ever."""
+    world.llm.inject("research", *["not json"] * 6)
+    await world.finish()
+    assert world.task().errors[-1].node_id == "research" and world.reused() == 0
+    assert world.llm.calls["research"] == undisturbed[0][0]["research"] + 6
+    assert world.stored() == []
+
+
+# --- what is left is deleted -----------------------------------------------------------------------------------------
+
+
+async def interrupted(world: Lesson, monkeypatch) -> None:
+    """The lesson's run stopped with paid answers stored."""
+    with monkeypatch.context() as broken:
+        fail_saves(world, broken, "visual", times=1000)
+        for _ in range(4):
+            await world.c.task_worker.drain()
+            if world.task().status == TaskStatus.WAITING:
+                world.c.task_service.enqueue_answers(world.task_id, answers_for(world.task()))
+    assert world.task().status not in (TaskStatus.WAITING, TaskStatus.COMPLETED)
+    assert len(world.stored()) >= 3  # the visual plan and two images
+
+
+async def test_a_learners_deletion_removes_stored_answers(world, monkeypatch) -> None:
+    await interrupted(world, monkeypatch)
+    ids = learner_ids(world.c.task_service._tasks._sessions, world.learner)
+    for _ in range(4):  # the interrupted job uses up its attempts: nothing is in progress any more
+        world.clock.offset += AHEAD
+        with monkeypatch.context() as broken:
+            fail_saves(world, broken, "visual", times=1000)
+            await world.c.task_worker.drain()
+    world.c.learner_deletion.delete(world.learner)
+    assert world.stored() == []
+    assert db_residue(world.c.task_service._tasks._sessions, ids) == []
+
+
+async def test_the_sweeper_keeps_answers_until_they_are_useless(world, monkeypatch) -> None:
+    await interrupted(world, monkeypatch)
+    results = world.c.orchestrator._results
+    kept = world.stored()
+    assert results.sweep() == 0 and world.stored() == kept
+    world.clock.offset += RESULT_TTL + timedelta(minutes=1)
+    assert results.sweep() == len(kept) and world.stored() == []
+
+
+async def test_the_sweeper_deletes_a_cancelled_lessons_answers(world, monkeypatch) -> None:
+    await interrupted(world, monkeypatch)
+    await world.c.orchestrator.stop(world.task_id)
+    assert world.c.task_worker.sweep().results_deleted >= 3 and world.stored() == []
+
+
+async def test_a_cleanup_that_fails_is_done_by_the_sweeper(world, monkeypatch) -> None:
+    store = world.c.artifacts._store
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "delete", lambda uri: (_ for _ in ()).throw(OSError("object store DELETE failed")))
+        await world.finish()
+        assert world.stored()
+    world.c.task_worker.sweep()
+    assert world.stored() == []
+
+
+async def test_a_worker_that_lost_its_lease_leaves_no_answer_behind(world, monkeypatch) -> None:
+    """Its hold was removed by the worker that took over: what it then stores would be found by nobody."""
+    artifacts, answers, left = world.c.artifacts, [], []
+    generate, put_object = world.images.generate, artifacts.put_object
+
+    async def taken_over_meanwhile(request):
+        image = await generate(request)
+        if not answers:
+            answers.append(image)
+            artifacts._repo.drop_held(world.task_id, f"object:{PREFIX}/", artifacts._store.delete)
+        return image
+
+    def next_step(content, media_type, **kwargs):  # what the tool does with the answer, once it was stored
+        if answers and not left:
+            left.append(world.stored())
+        return put_object(content, media_type, **kwargs)
+
+    monkeypatch.setattr(world.images, "generate", taken_over_meanwhile)
+    monkeypatch.setattr(artifacts, "put_object", next_step)
+    await world.finish()
+    assert left == [[]]

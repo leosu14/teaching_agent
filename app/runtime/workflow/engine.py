@@ -24,6 +24,7 @@ from app.tools.manager import ToolManager
 from app.utils.retry import retry_async
 from app.runtime.failures import classify
 from app.runtime.workflow.nodes import (
+    CheckpointFailed,
     ConditionalNode,
     HumanApprovalNode,
     Node,
@@ -94,6 +95,12 @@ class EngineHooks(Protocol):
 
     def checkpoint(self, state: WorkflowState, current_step: str | None) -> None: ...
 
+    def forget_results(self, node_id: str) -> None:
+        """The node is checkpointed: the paid provider answers kept for it are not needed any more."""
+
+    def attempt_failed(self, node_id: str, exc: Exception) -> None:
+        """An execution attempt of the node failed; it may be tried again."""
+
     def control(self) -> TaskControl: ...
 
     def node_started(self, node: Node) -> None: ...
@@ -150,7 +157,7 @@ class WorkflowEngine:
 
             try:
                 result = await self._run_node(node, state, view, scope, hooks)
-            except LeaseLost:  # this worker is stale: it records nothing, not even the failure
+            except (LeaseLost, CheckpointFailed):  # a stale worker, or a store that is down: it records nothing more
                 raise
             except Exception as exc:  # BaseException (process kill, cancellation) propagates untouched
                 ns.status = NodeStatus.FAILED
@@ -195,6 +202,7 @@ class WorkflowEngine:
                 target_state.status = NodeStatus.SKIPPED
                 scope.for_node(target).emit(EventType.NODE_SKIPPED, reason=f"branch not taken at {node.id}")
         hooks.checkpoint(state, node.id)
+        hooks.forget_results(node.id)
         hooks.node_finished(node, ns)
         return None
 
@@ -220,9 +228,10 @@ class WorkflowEngine:
                     result = await asyncio.wait_for(node.execute(rt), node.timeout_seconds)
                 else:
                     result = await node.execute(rt)
-            except LeaseLost:
+            except (LeaseLost, CheckpointFailed):
                 raise
             except Exception as exc:
+                hooks.attempt_failed(node.id, exc)
                 ns.error = redact_text(f"{type(exc).__name__}: {exc}")
                 scope.emit(EventType.NODE_FAILED, kind=node.kind, attempt=ns.attempts, error=ns.error[:1000])
                 raise
@@ -259,6 +268,7 @@ class WorkflowEngine:
             if result.wait is not None:
                 raise WorkflowDefinitionError("human input nodes cannot run inside a parallel group")
             hooks.checkpoint(state, child.id)
+            hooks.forget_results(child.id)
             return child_state
 
         return NodeRuntime(

@@ -39,6 +39,7 @@ class LLMResponse(Schema):
     stop_reason: str = "end_turn"
     structured: bool = False  # True when the provider enforced `response_schema` natively
     vendor_request_id: str | None = None
+    reused: bool = False  # a stored answer whose usage the task already counts (app/providers/core/results.py)
 
 
 class LLMProvider(Provider, ABC):

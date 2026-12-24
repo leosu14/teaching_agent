@@ -1,0 +1,187 @@
+"""Paid provider results, kept until the checkpoint of the workflow step that paid for them commits (issue #96).
+
+A provider's answer otherwise exists only in memory until the step's checkpoint. When that write failed, or the worker
+died before it, the step ran again and paid for the same text, image or speech again. So each answer to a task worker
+is stored here first, before it is settled, parsed or validated, and a repeated identical request of the same step
+gets the stored answer: nothing is sent, reserved or charged.
+
+- **Where.** The object store, not the database: the fault that loses a checkpoint is usually the database's. The key
+  is derived from the task, the step (node), the operation, the provider chain with its configuration, and the whole
+  request, so a changed prompt, model or provider is a new request.
+- **Holds.** The task's hold on the object (`object_holds`) is recorded before the request is sent. So a learner's data
+  deletion finds every stored answer, and nothing between the answer and its storing needs the database. A worker whose
+  hold was removed meanwhile (it lost its lease) deletes what it stored.
+- **How long.** Until the step's checkpoint commits (`forget`). A step whose output was rejected forgets its answers
+  too, so running it again asks for new ones. The sweeper removes what is left (`sweep`): of finished tasks, and
+  anything older than `RESULT_TTL`.
+- **Private.** An answer can hold answer keys and learner text. It is never an artifact and no API reads it.
+
+Storing is best effort: when it fails the run goes on with the answer it has, unprotected. Between the provider
+accepting a request and the answer being stored, a crash still loses the answer: exactly-once is not possible there,
+because no provider used here offers idempotent requests.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+from collections.abc import Callable, Sequence
+from datetime import timedelta
+from typing import Generic, Protocol, TypeVar
+
+from pydantic import BaseModel
+
+from app.observability.scope import ExecutionScope
+from app.providers.core.base import Provider
+from app.schemas.events import EventType
+from app.schemas.lease import LearnerDataGone, LeaseLost
+from app.schemas.providers import Capability
+from app.utils.object_uri import SCHEME, object_uri
+
+logger = logging.getLogger(__name__)
+
+R = TypeVar("R", bound=BaseModel)
+PREFIX = "provider-results"
+FORMAT = 1  # part of every key: raise it when the stored form or the key's inputs change
+RESULT_TTL = timedelta(days=7)  # how long a failed task's answers wait for it to be resumed
+
+
+class ResultHolds(Protocol):
+    def hold(self, uri: str, owner_id: str) -> bool: ...
+
+    def still_held(self, uri: str, owner_id: str) -> bool: ...
+
+    def drop_held(self, owner_id: str, uri_prefix: str, delete_object: Callable[[str], None]) -> int: ...
+
+    def leftover_holds(self, uri_prefix: str, *, older_than: timedelta, limit: int) -> list[str]: ...
+
+
+class ResultObjects(Protocol):
+    def put(self, key: str, data: bytes) -> str: ...
+
+    def get_key(self, key: str) -> bytes | None: ...
+
+    def delete(self, uri: str) -> None: ...
+
+
+class ProviderResults:
+    def __init__(self, holds: ResultHolds, objects: ResultObjects) -> None:
+        self._holds = holds
+        self._objects = objects
+
+    def slot(self, scope: ExecutionScope | None, *, capability: Capability, operation: str,
+             providers: Sequence[Provider], request: BaseModel, result_type: type[R]) -> ResultSlot[R] | None:
+        """Where this request's answer is kept; None for a call that is not a task worker's."""
+        if scope is None or scope.fence is None or scope.task_id is None or scope.node_id is None:
+            return None
+        identity = {"format": FORMAT, "capability": capability.value, "operation": operation,
+                    "providers": [[p.name, p.configuration()] for p in providers],
+                    "request": request.model_dump(mode="json")}
+        digest = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        return ResultSlot(self._holds, self._objects, scope, f"{_prefix(scope.task_id, scope.node_id)}{digest}.json",
+                          capability, operation, result_type)
+
+    def forget(self, task_id: str, node_id: str) -> None:
+        """Delete the answers of one step. Best effort: the sweeper deletes what this could not."""
+        try:
+            self._holds.drop_held(task_id, SCHEME + _prefix(task_id, node_id), self._objects.delete)
+        except LeaseLost:  # the worker that took over uses them now
+            return
+        except Exception:  # noqa: BLE001 - e.g. the database or the store is down
+            logger.warning("task %s: deleting the stored provider results of %s failed; the sweeper deletes them",
+                           task_id, node_id, exc_info=True)
+
+    def sweep(self, *, limit: int = 100) -> int:
+        """Delete the answers of tasks that completed or were cancelled, and those older than RESULT_TTL of tasks
+        nobody is executing. Returns how many were deleted."""
+        deleted = 0
+        prefix = f"{SCHEME}{PREFIX}/"
+        for task_id in self._holds.leftover_holds(prefix, older_than=RESULT_TTL, limit=limit):
+            try:
+                deleted += self._holds.drop_held(task_id, prefix, self._objects.delete)
+            except Exception as exc:  # noqa: BLE001 - the next pass tries again
+                logger.warning("task %s: deleting its leftover provider results failed: %s", task_id,
+                               type(exc).__name__)
+        return deleted
+
+
+class ResultSlot(Generic[R]):
+    """One request's stored answer."""
+
+    def __init__(self, holds: ResultHolds, objects: ResultObjects, scope: ExecutionScope, key: str,
+                 capability: Capability, operation: str, result_type: type[R]) -> None:
+        self._holds = holds
+        self._objects = objects
+        self._scope = scope
+        self._key = key
+        self._capability = capability
+        self._operation = operation
+        self._type = result_type
+        self._held = False
+
+    def claim(self) -> R | None:
+        """Before the request is sent: record the task's hold, and return the answer when it is already stored."""
+        assert self._scope.task_id is not None
+        try:
+            new = self._holds.hold(object_uri(self._key), self._scope.task_id)
+            self._held = True
+        except (LeaseLost, LearnerDataGone):
+            raise
+        except Exception:  # noqa: BLE001 - without a hold the answer could not be found again to delete: not stored
+            logger.warning("provider result: recording the hold failed; this answer will not be stored",
+                           exc_info=True)
+            new = False
+        return None if new else self.stored()
+
+    def stored(self) -> R | None:
+        """The stored answer, or None (not stored, unreadable or corrupt: the request is then sent)."""
+        try:
+            data = self._objects.get_key(self._key)
+            if data is None:
+                return None
+            record = json.loads(data)
+            body = dict(record["result"])
+            if "content" in record:
+                body["content"] = base64.b64decode(record["content"], validate=True)
+            result = self._type.model_validate(body)
+            request_id = str(record["request_id"])
+        except Exception:  # noqa: BLE001 - a store failure or a damaged record: ask the provider
+            logger.warning("provider result: a stored answer could not be read; asking the provider again",
+                           exc_info=True)
+            return None
+        self._scope.emit(EventType.PROVIDER_RESULT_REUSED, capability=self._capability.value,
+                         operation=self._operation, provider=record.get("provider"), request_id=request_id)
+        # The task's usage summary already counts it, unless the summary was lost with the checkpoint.
+        counted = any(r.request_id == request_id for r in self._scope.usage.summary.provider_requests)
+        return result.model_copy(update={"reused": counted})
+
+    def store(self, result: R, provider: Provider, request_id: str) -> None:
+        """Keep an answer the provider just gave. Never raises: the run has the answer whatever happens here."""
+        if not self._held:
+            return
+        assert self._scope.task_id is not None
+        content = getattr(result, "content", None)
+        binary = isinstance(content, bytes)
+        try:
+            record = {"provider": provider.name, "request_id": request_id,
+                      "result": result.model_dump(mode="json", exclude={"content"} if binary else None)}
+            if "provider" in type(result).model_fields:
+                record["result"]["provider"] = provider.name
+            if binary:
+                record["content"] = base64.b64encode(content).decode("ascii")
+            uri = self._objects.put(self._key, json.dumps(record).encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            logger.warning("provider result: storing an answer failed; if this step's checkpoint is lost too, it "
+                           "is paid for again", exc_info=True)
+            return
+        try:
+            if not self._holds.still_held(uri, self._scope.task_id):
+                self._objects.delete(uri)
+        except Exception:  # noqa: BLE001 - the hold was recorded before the request: it is still there
+            logger.warning("provider result: checking the hold of a stored answer failed", exc_info=True)
+
+
+def _prefix(task_id: str, node_id: str) -> str:
+    return f"{PREFIX}/{task_id}/{hashlib.sha256(node_id.encode('utf-8')).hexdigest()[:16]}/"

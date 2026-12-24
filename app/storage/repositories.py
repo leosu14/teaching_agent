@@ -224,11 +224,13 @@ def _lock_object(s: Session, uri: str) -> None:
         s.execute(update(ObjectHoldRow).where(ObjectHoldRow.uri == uri).values(owner_id=ObjectHoldRow.owner_id))
 
 
-def _hold(s: Session, uri: str, owner_id: str, now: datetime) -> None:
-    """Record `owner_id`'s reference to the object (once); the caller holds the object's lock."""
-    if s.get(ObjectHoldRow, (uri, owner_id)) is None:
-        s.add(ObjectHoldRow(uri=uri, owner_id=owner_id, created_at=now))
-        s.flush()
+def _hold(s: Session, uri: str, owner_id: str, now: datetime) -> bool:
+    """Record `owner_id`'s reference to the object (once); the caller holds the object's lock. True when it is new."""
+    if s.get(ObjectHoldRow, (uri, owner_id)) is not None:
+        return False
+    s.add(ObjectHoldRow(uri=uri, owner_id=owner_id, created_at=now))
+    s.flush()
+    return True
 
 
 def _versioned_save(s: Session, row_type, key_column, key: str, stored: int | None, values: dict, conflict) -> int:
@@ -517,14 +519,51 @@ class SqlArtifactRepository:
             raise WriteConflict(f"artifact {artifact.task_id}/{artifact.name} v{artifact.version} already exists") \
                 from exc
 
-    def hold(self, uri: str, owner_id: str) -> None:
+    def hold(self, uri: str, owner_id: str) -> bool:
         """Record `owner_id`'s reference to a stored object before it is put or reused, under the object's lock and
         in its own transaction (fenced by the worker's lease, refused for a deleted learner like any write): from its
-        commit on, the object is not deleted until the owner's own data is."""
+        commit on, the object is not deleted until the owner's own data is. Returns whether the reference is new."""
         with self._sessions.begin() as s:
             _fence_current(s, self._time)  # the worker's lease (`fenced_writes`) and the learner (`learner_writes`)
             _lock_object(s, uri)
-            _hold(s, uri, owner_id, self._time.now(s))
+            return _hold(s, uri, owner_id, self._time.now(s))
+
+    # --- objects only their task uses: its stored provider results (app/providers/core/results.py) --------------
+
+    def still_held(self, uri: str, owner_id: str) -> bool:
+        """Whether the owner's hold is still there, read under the object's lock: a `drop_held` or a data deletion
+        either comes after this (and deletes the object just put) or removed the hold before."""
+        with self._sessions.begin() as s:
+            _lock_object(s, uri)
+            return s.get(ObjectHoldRow, (uri, owner_id)) is not None
+
+    def drop_held(self, owner_id: str, uri_prefix: str, delete_object: Callable[[str], None]) -> int:
+        """Delete the objects under `uri_prefix` that the owner holds, and their holds, under each object's lock and
+        fenced by the worker's lease. Only for objects nobody else can reference. Returns how many were deleted."""
+        with self._sessions() as s:
+            uris = list(s.scalars(select(ObjectHoldRow.uri).where(
+                ObjectHoldRow.owner_id == owner_id, ObjectHoldRow.uri.startswith(uri_prefix, autoescape=True))
+                .order_by(ObjectHoldRow.uri)))
+        for uri in uris:
+            with self._sessions.begin() as s:
+                _fence_current(s, self._time)
+                _lock_object(s, uri)
+                delete_object(uri)
+                s.execute(delete(ObjectHoldRow).where(ObjectHoldRow.uri == uri, ObjectHoldRow.owner_id == owner_id))
+        return len(uris)
+
+    def leftover_holds(self, uri_prefix: str, *, older_than: timedelta, limit: int) -> list[str]:
+        """Tasks nobody is executing that hold objects under `uri_prefix` they no longer need: the task completed or
+        was cancelled, or the hold is older than `older_than`."""
+        ended = [TaskStatus.COMPLETED.value, TaskStatus.CANCELLED.value]
+        with self._sessions() as s:
+            now = self._time.now(s)
+            return list(s.scalars(select(ObjectHoldRow.owner_id).distinct()
+                .join(TaskRow, TaskRow.task_id == ObjectHoldRow.owner_id)
+                .where(ObjectHoldRow.uri.startswith(uri_prefix, autoescape=True),
+                       or_(TaskRow.lease_owner.is_(None), TaskRow.lease_expires_ms <= _ms(now)),
+                       or_(TaskRow.status.in_(ended), ObjectHoldRow.created_at <= now - older_than))
+                .order_by(ObjectHoldRow.owner_id).limit(limit)))
 
     @staticmethod
     def _insert(s: Session, artifact: Artifact) -> None:

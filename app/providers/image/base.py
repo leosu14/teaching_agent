@@ -37,6 +37,7 @@ class GeneratedImage(Schema):
     # ImageSearchProvider, with the source's own attribution.
     origin: Literal["generated"] = "generated"
     provider: str | None = None  # set by the provider layer: the provider that actually produced it (fallback)
+    reused: bool = False  # a stored answer whose usage the task already counts (app/providers/core/results.py)
 
 
 class ImageGenerationProvider(Provider, ABC):

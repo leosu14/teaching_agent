@@ -19,6 +19,7 @@ from typing import Generic, TypeVar
 from app.providers.core.base import Provider
 from app.providers.core.errors import ProviderError
 from app.providers.core.invoker import ProviderInvoker
+from app.providers.core.results import ResultSlot
 from app.providers.image.base import GeneratedImage, ImageGenerationProvider, ProviderImageRequest
 from app.providers.image_search.base import (
     DownloadedImage,
@@ -123,7 +124,8 @@ class _Chain(Generic[P]):
 
     async def run(self, operation: str, fn: Callable[[P], Awaitable[T]],
                   usage: Callable[[P, T, str], ProviderUsage], model: str | None = None,
-                  estimate: Estimate | None = None, idempotency_key: str | None = None) -> tuple[P, T]:
+                  estimate: Estimate | None = None, idempotency_key: str | None = None,
+                  slot: ResultSlot | None = None) -> tuple[P, T]:
         failure: ProviderError | None = None
         for index, provider in enumerate(self.providers):
             if failure is not None:
@@ -133,7 +135,7 @@ class _Chain(Generic[P]):
                 result = await self.invoker.call(
                     provider, self.capability, operation, lambda p=provider: fn(p),
                     usage=lambda r, rid, p=provider: usage(p, r, rid), model=model, estimate=estimate,
-                    idempotency_key=idempotency_key)
+                    idempotency_key=idempotency_key, slot=slot)
             except ProviderError as exc:
                 if not exc.transient or index == len(self.providers) - 1:
                     raise
@@ -179,7 +181,20 @@ class ManagedLLMProvider(_Delegating, LLMProvider):
     def deadline_seconds(self) -> float:
         return self._invoker.policy(Capability.LLM).deadline_seconds()
 
+    def _slot(self, request: LLMRequest) -> ResultSlot[LLMResponse] | None:
+        return self._invoker.result_slot(Capability.LLM, "generate", [self.inner], request, LLMResponse)
+
+    def stored(self, request: LLMRequest) -> LLMResponse | None:
+        """The answer this provider already gave to this request of the current workflow step, if it is still kept."""
+        slot = self._slot(request)
+        return slot.stored() if slot is not None else None
+
     async def generate(self, request: LLMRequest) -> LLMResponse:
+        slot = self._slot(request)
+        kept = slot.claim() if slot is not None else None
+        if kept is not None:
+            return kept
+
         def usage(response: LLMResponse, request_id: str) -> ProviderUsage:
             priced_as = pricing_model(request.model, response.model)
             cost = self._cost(priced_as, response.usage) if self._cost and priced_as else None
@@ -194,7 +209,8 @@ class ManagedLLMProvider(_Delegating, LLMProvider):
             )
 
         return await self._invoker.call(self.inner, Capability.LLM, "generate", lambda: self.inner.generate(request),
-                                        usage=usage, model=request.model, estimate=llm_estimate(request, self._cost))
+                                        usage=usage, model=request.model, estimate=llm_estimate(request, self._cost),
+                                        slot=slot)
 
 
 class ManagedTTSProvider(_Delegating, TTSProvider):
@@ -223,6 +239,12 @@ class ManagedTTSProvider(_Delegating, TTSProvider):
         return voices
 
     async def synthesize(self, request: ProviderSpeechRequest) -> SynthesizedSpeech:
+        slot = self._chain.invoker.result_slot(Capability.TTS, "synthesize", self.providers, request,
+                                               SynthesizedSpeech)
+        kept = slot.claim() if slot is not None else None
+        if kept is not None:
+            return kept
+
         def usage(p: TTSProvider, speech: SynthesizedSpeech, request_id: str) -> ProviderUsage:
             u = speech.usage
             # the configured price of the characters billed (the provider's own estimate when none is configured)
@@ -241,7 +263,8 @@ class ManagedTTSProvider(_Delegating, TTSProvider):
         provider, speech = await self._chain.run("synthesize", lambda p: p.synthesize(request), usage,
                                                  estimate=Estimate(characters=chars,
                                                                    audio_seconds=chars / SPEECH_CHARS_PER_SECOND,
-                                                                   cost_usd=priced(chars, self.price_per_char)))
+                                                                   cost_usd=priced(chars, self.price_per_char)),
+                                                 slot=slot)
         return speech.model_copy(update={"provider": provider.name})
 
 
@@ -320,6 +343,10 @@ class ManagedImageGenerationProvider(_Delegating, ImageGenerationProvider):
         return round(charged, 6), reported_input, reported_output
 
     async def generate(self, request: ProviderImageRequest) -> GeneratedImage:
+        slot = self._chain.invoker.result_slot(Capability.IMAGE, "generate", self.providers, request, GeneratedImage)
+        kept = slot.claim() if slot is not None else None
+        if kept is not None:
+            return kept
         bound = len(request.prompt.encode("utf-8")) + TOKENS_PER_REQUEST
         reserved = self.image_cost(1, bound)
 
@@ -337,7 +364,7 @@ class ManagedImageGenerationProvider(_Delegating, ImageGenerationProvider):
             )
 
         provider, image = await self._chain.run("generate", lambda p: p.generate(request), usage,
-                                                estimate=Estimate(cost_usd=reserved))
+                                                estimate=Estimate(cost_usd=reserved), slot=slot)
         return image.model_copy(update={"provider": provider.name})
 
 

@@ -142,6 +142,11 @@ The deletion's log line records counts, not the learner id.
   not deleted with a learner. The provider's clip files it records are held by every lesson that used them (as are
   the image candidates the visual step stores before it chooses one), and deleted with the last learner holding them;
   a ledger entry whose object is gone is generated again when next needed.
+- **Provider answers kept for a retry.** Until a lesson step's checkpoint is stored, the model's answers for it (text,
+  image, speech) are kept under `provider-results/<task>/` (docs/architecture.md, background worker). They can hold
+  lesson answers and what the learner wrote. No API returns them. They are deleted with the step's checkpoint, by the
+  sweeper once the lesson finished or after a week, and with the learner's data: the lesson holds each one
+  (`object_holds`) from before it is asked for.
 - **Files after the commit.** The files go just after the rows, so for a moment (or, when the store refuses, until
   the sweeper's retry succeeds) a file can still be in the store although nothing leads to it: every request for it
   already answers `404`. The receipt's `objects_pending` says how many are left to the sweeper.

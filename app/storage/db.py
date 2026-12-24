@@ -8,11 +8,14 @@ from typing import Literal
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.storage.orm import Base
 
 logger = logging.getLogger(__name__)
+
+StoreError = SQLAlchemyError  # what every database failure is raised as, for layers that must not know SQLAlchemy
 
 # Columns added after a table first shipped, before schema migrations existed: `create_all` never alters an existing
 # table, so a database created by an earlier version gets them here (in `create` mode on SQLite, and when

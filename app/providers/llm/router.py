@@ -67,13 +67,9 @@ class ModelRouter:
     ) -> LLMResponse:
         failures: list[str] = []
         targets = self.targets(tier, agent_id)
-        for index, target in enumerate(targets):
-            if index:
-                previous = targets[index - 1]
-                scope.emit(EventType.PROVIDER_FALLBACK, capability="llm", operation="generate",
-                           from_provider=previous.provider, from_model=previous.model, to_provider=target.provider,
-                           to_model=target.model, error=failures[-1][:500])
-            request = LLMRequest(
+
+        def request_to(target: RoutingTarget) -> LLMRequest:
+            return LLMRequest(
                 model=target.model,
                 system=system,
                 messages=messages,
@@ -84,6 +80,21 @@ class ModelRouter:
                 attempt=attempt,
                 input_payload=input_payload,
             )
+
+        for target in targets[1:]:  # a fallback already answered this, before the step was interrupted
+            stored = getattr(self._providers[target.provider], "stored", None)
+            with active_scope(scope):
+                kept = stored(request_to(target)) if stored is not None else None
+            if kept is not None:
+                self._record(kept, target, agent_id, scope)
+                return kept
+        for index, target in enumerate(targets):
+            if index:
+                previous = targets[index - 1]
+                scope.emit(EventType.PROVIDER_FALLBACK, capability="llm", operation="generate",
+                           from_provider=previous.provider, from_model=previous.model, to_provider=target.provider,
+                           to_model=target.model, error=failures[-1][:500])
+            request = request_to(target)
             provider = self._providers[target.provider]
             # The agent's LLM timeout bounds the call, unless the provider's own policy (per-attempt timeout times
             # bounded retries) needs longer: then the provider layer's timeouts are the bound.
@@ -98,8 +109,9 @@ class ModelRouter:
                 failures.append(f"{target.provider}/{target.model}: {exc!r}")
                 scope.emit(EventType.LLM_FAILED, provider=target.provider, model=target.model, error=repr(exc))
                 continue
-            cost = self.cost(target.model, response.usage)
-            scope.usage.record(agent_id=agent_id, model=target.model, usage=response.usage, cost_usd=cost or 0.0)
+            cost = self._record(response, target, agent_id, scope)
+            if response.reused:
+                return response
             scope.emit(
                 EventType.LLM_CALL,
                 provider=target.provider,
@@ -113,3 +125,10 @@ class ModelRouter:
             )
             return response
         raise AllProvidersFailed(f"all providers failed for tier {tier.value}: {failures}")
+
+    def _record(self, response: LLMResponse, target: RoutingTarget, agent_id: str, scope: ExecutionScope) -> float | None:
+        """Count the response in the work's usage summary, once: a reused one may be counted already."""
+        cost = self.cost(target.model, response.usage)
+        if not response.reused:
+            scope.usage.record(agent_id=agent_id, model=target.model, usage=response.usage, cost_usd=cost or 0.0)
+        return cost

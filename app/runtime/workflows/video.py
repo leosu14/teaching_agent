@@ -20,8 +20,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from app.runtime.workflow.nodes import Node, NodeFatal, NodeResult, NodeRuntime, StateView
+from app.runtime.workflow.nodes import CheckpointFailed, Node, NodeFatal, NodeResult, NodeRuntime, StateView
 from app.schemas.artifact import Artifact
+from app.schemas.lease import LeaseLost
 from app.schemas.video import (
     VideoArtifactMetadata,
     VideoArtifactRequest,
@@ -92,6 +93,8 @@ class VideoNode(Node):
                 plan=plan, composed=composed, validation=report, parent_ids=data.parent_ids, name=data.name),
                 rt.scope)
             assert isinstance(artifact, Artifact)
+        except (CheckpointFailed, LeaseLost):  # the task could not be stored: nothing is wrong with the video
+            raise
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"[:1500]
             if self.policy == "fail":

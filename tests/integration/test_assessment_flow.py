@@ -597,7 +597,7 @@ async def test_a_takeover_between_the_lease_check_and_the_grade_write_in_the_eva
         assert done.status == TaskStatus.COMPLETED, done.errors
         stored = b.assessment_service.repository.attempt(attempt_id)
         assert stored is not None and stored.completed_at is not None
-        assert (a_llm.calls[GRADER], b_llm.calls[GRADER]) == (1, 1)
+        assert (a_llm.calls[GRADER], b_llm.calls[GRADER]) == (1, 0)  # B grades with the answer A paid for (issue #96)
         completed = Counter(e.data["attempt_id"] for e in b.task_service.events(task.task_id)
                             if e.type == "assessment.completed")
         assert completed[attempt_id] == 1 and all(n == 1 for n in completed.values()), completed

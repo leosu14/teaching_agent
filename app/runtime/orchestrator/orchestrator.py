@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from app.agents.base import AgentContext
 from app.agents.registry import AgentRegistry
@@ -20,15 +22,15 @@ from app.observability.redaction import redact_text
 from app.observability.scope import ExecutionScope, UsageLedger, task_usage
 from app.observability.spend import SpendStore, task_account, task_scope, usage_counters
 from app.providers.llm.router import ModelRouter
-from app.runtime.failures import classify
+from app.runtime.failures import classify, keeps_results
 from app.runtime.orchestrator.planner import WorkflowPlanner
 from app.runtime.tasks.repository import TaskRepository
 from app.runtime.tasks.state_machine import InvalidTransition, transition
 from app.runtime.workflow.engine import EngineOutcome, WorkflowDefinition, WorkflowEngine
-from app.runtime.workflow.nodes import HumanApprovalNode, Node, ReviewNode, StateView
+from app.runtime.workflow.nodes import CheckpointFailed, HumanApprovalNode, Node, ReviewNode, StateView
 from app.schemas.common import new_id, utcnow
 from app.schemas.events import EventType
-from app.schemas.lease import Lease, LeaseLost, fenced_writes
+from app.schemas.lease import LearnerDataGone, Lease, LeaseLost, WriteConflict, fenced_writes
 from app.schemas.lesson import InterpretRequest, LessonRequest
 from app.schemas.task import Task, TaskControl, TaskError, TaskPlan, TaskStatus
 from app.schemas.usage import BudgetDefaults
@@ -40,6 +42,12 @@ logger = logging.getLogger(__name__)
 # How long a worker's claim on a task lasts without renewal. A live worker renews it every third of this (heartbeat),
 # so it only runs out when the worker died or hung; then another request may claim the task and resume it.
 TASK_LEASE = timedelta(minutes=5)
+
+# The waits before a task write that failed is made again. Short: they block this process's event loop, and a store that
+# stays down longer stops the run, which then continues from its last checkpoint.
+SAVE_RETRY_SECONDS = (0.1, 0.4, 1.0)
+# Refused writes: made again they would be refused again.
+REFUSED = (LeaseLost, WriteConflict, LearnerDataGone, ValueError)
 
 RESUMABLE = frozenset({TaskStatus.CREATED, TaskStatus.PLANNING, TaskStatus.PAUSED, TaskStatus.RUNNING,
                        TaskStatus.REVIEWING, TaskStatus.FAILED})
@@ -82,6 +90,12 @@ def _must_stop(task_id: str) -> bool:
     return check is not None and check(task_id)
 
 
+class StoredResults(Protocol):
+    """The paid provider answers kept until their step's checkpoint commits (app/providers/core/results.py)."""
+
+    def forget(self, task_id: str, node_id: str) -> None: ...
+
+
 class InvalidInput(ValueError):
     pass
 
@@ -112,6 +126,9 @@ class Orchestrator:
         spend: SpendStore | None = None,
         budgets: BudgetDefaults | None = None,
         clock: Callable[[], datetime] = utcnow,
+        results: StoredResults | None = None,
+        store_errors: tuple[type[Exception], ...] = (),
+        save_retry_seconds: Sequence[float] = SAVE_RETRY_SECONDS,
     ) -> None:
         self._tasks = tasks
         self._engine = engine
@@ -127,6 +144,9 @@ class Orchestrator:
         self._spend = spend
         self._budgets = budgets or BudgetDefaults()
         self._clock = clock
+        self._results = results
+        self._store_errors = store_errors  # what the database raises when it fails, whatever the write
+        self._save_retries = tuple(save_retry_seconds)
 
     # --- commands ----------------------------------------------------------------------------
 
@@ -464,6 +484,7 @@ class Orchestrator:
         except LeaseLost:
             raise
         except Exception as exc:
+            self._attempt_failed(task.task_id, "interpret_request", exc)
             self._fail(task, ledger, lease, "planning", exc, node_id="interpret_request")
             return False
         estimate = self._planner.estimate(template)
@@ -475,6 +496,7 @@ class Orchestrator:
                           estimated_cost_usd=estimate, subject=lesson_request.subject, topic=lesson_request.topic,
                           fence=lease)
         self._save(task, ledger, lease)
+        self._forget_results(task.task_id, "interpret_request")
         return True
 
     async def _execute(self, task: Task, scope: ExecutionScope, ledger: UsageLedger, lease: Lease) -> Task:
@@ -552,13 +574,33 @@ class Orchestrator:
     def _save(self, task: Task, ledger: UsageLedger | None, lease: Lease,
               clear_control: Iterable[str] = ()) -> None:
         """A fenced write of the task (LeaseLost once `lease` is not the current, unexpired one). Pause and cancel
-        requests live in their own columns, so this never overwrites one another caller just made."""
+        requests live in their own columns, so this never overwrites one another caller just made. A write that failed
+        is made again a few times, then raises: under the same lease that is safe even when the first one did commit
+        and only its answer was lost, because it stores the same state."""
         if ledger is not None:
             task.cost = ledger.summary.model_copy(deep=True)
             if task.status in STOPPED and RESUME_RUN_KEY in task.metadata:  # a run's own write of how it ended
                 task.metadata[RESUME_RUN_KEY]["ended"] = True
         task.updated_at = utcnow()
-        self._tasks.save(task, lease=lease, clear_control=clear_control)
+        for wait in (*self._save_retries, None):
+            try:
+                return self._tasks.save(task, lease=lease, clear_control=clear_control)
+            except REFUSED:
+                raise
+            except Exception as exc:
+                if wait is None:
+                    raise
+                logger.warning("task %s: storing it failed, trying again in %.1fs: %s", task.task_id, wait,
+                               type(exc).__name__)
+                time.sleep(wait)
+
+    def _forget_results(self, task_id: str, node_id: str) -> None:
+        if self._results is not None:
+            self._results.forget(task_id, node_id)
+
+    def _attempt_failed(self, task_id: str, node_id: str, exc: Exception) -> None:
+        if not keeps_results(exc, self._store_errors):
+            self._forget_results(task_id, node_id)
 
     def _node_started(self, task: Task, ledger: UsageLedger, lease: Lease, node: Node) -> None:
         target = TaskStatus.REVIEWING if isinstance(node, ReviewNode) else TaskStatus.RUNNING
@@ -581,7 +623,24 @@ class _Hooks:
     def checkpoint(self, state: WorkflowState, current_step: str | None) -> None:
         self._task.workflow = state
         self._task.current_step = current_step
-        self._o._save(self._task, self._ledger, self._lease)
+        with self._storing():
+            self._o._save(self._task, self._ledger, self._lease)
+
+    @contextmanager
+    def _storing(self) -> Iterator[None]:
+        """A store that stays down is not a failure of the step that ran (its result may be paid for)."""
+        try:
+            yield
+        except REFUSED:
+            raise
+        except Exception as exc:
+            raise CheckpointFailed(f"the task could not be stored: {type(exc).__name__}: {exc}") from exc
+
+    def forget_results(self, node_id: str) -> None:
+        self._o._forget_results(self._task.task_id, node_id)
+
+    def attempt_failed(self, node_id: str, exc: Exception) -> None:
+        self._o._attempt_failed(self._task.task_id, node_id, exc)
 
     def control(self) -> TaskControl:
         control = self._o._tasks.control(self._task.task_id)
@@ -590,7 +649,8 @@ class _Hooks:
         return control
 
     def node_started(self, node: Node) -> None:
-        self._o._node_started(self._task, self._ledger, self._lease, node)
+        with self._storing():
+            self._o._node_started(self._task, self._ledger, self._lease, node)
 
     def node_finished(self, node: Node, state: NodeState) -> None:
         self._o._node_finished(self._task, node.id)

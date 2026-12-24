@@ -59,12 +59,14 @@ def during_the_next_call(world: World, monkeypatch, act) -> None:
     monkeypatch.setattr(world.llm, "generate", generate)
 
 
-def fail_once(monkeypatch, target, name: str, error: BaseException, when=lambda *args, **kwargs: True) -> list:
-    """The next call of `target.name` that `when` accepts raises `error` instead. Returns the failures so far."""
+def fail_once(monkeypatch, target, name: str, error: BaseException, when=lambda *args, **kwargs: True,
+              times: int = 1) -> list:
+    """The next call (or `times` calls) of `target.name` that `when` accepts raises `error` instead. Returns the
+    failures so far."""
     real, failed = getattr(target, name), []
 
     def call(*args, **kwargs):
-        if not failed and when(*args, **kwargs):
+        if len(failed) < times and when(*args, **kwargs):
             failed.append(name)
             raise error
         return real(*args, **kwargs)
@@ -102,14 +104,17 @@ def kill_after_outcome_write(world: World, monkeypatch) -> list:
 
 
 def fail_outcome_write(world: World, monkeypatch) -> list:
-    """The write of the state the run ended in; the one that starts the resume (it still has its old state) works."""
-    seen = []
+    """The write of the state the run ended in, and each time it is made again; the one that starts the resume (it
+    still has its old state) works."""
+    seen, orchestrator = [], world.c.orchestrator
+    orchestrator._save_retries = (0.0, 0.0, 0.0)
 
     def is_outcome(task, **_) -> bool:
         seen.append(task.status)
         return task.status in STOPPED and TaskStatus.RUNNING in seen
 
-    return fail_once(monkeypatch, world.c.orchestrator._tasks, "save", lost("UPDATE tasks"), is_outcome)
+    return fail_once(monkeypatch, orchestrator._tasks, "save", lost("UPDATE tasks"), is_outcome,
+                     times=1 + len(orchestrator._save_retries))
 
 
 async def drain_through(world: World, *errors: type[BaseException]) -> None:
@@ -147,7 +152,7 @@ async def check_interrupted_run_continues(world: World, monkeypatch, end: TaskSt
     task_id = await resume_ending(world, monkeypatch, end)
     failed = fail_outcome_write(world, monkeypatch)
     await world.c.task_worker.drain()
-    assert len(failed) == 1
+    assert len(failed) == 4
     task, job = service.get(task_id), service.job(task_id)
     assert task.status not in STOPPED and (job.status, job.attempts) == (JobStatus.QUEUED, 1)
     calls, spent = dict(world.llm.calls), world.c.spend.entries(task_id=task_id)
