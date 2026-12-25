@@ -8,11 +8,16 @@ from typing import Literal
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import InterfaceError, OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.storage.orm import Base
 
 logger = logging.getLogger(__name__)
+
+# The database is not available (lost, locked, no free connection), for layers that must not know SQLAlchemy. Not a
+# write it refused for its content (DataError, IntegrityError).
+STORE_OUTAGES: tuple[type[Exception], ...] = (OperationalError, InterfaceError, PoolTimeout)
 
 # Columns added after a table first shipped, before schema migrations existed: `create_all` never alters an existing
 # table, so a database created by an earlier version gets them here (in `create` mode on SQLite, and when

@@ -26,9 +26,11 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import TypeVar
+
+from pydantic import BaseModel
 
 from app.observability.budget import BudgetExceededError
 from app.observability.events import EventBus
@@ -48,12 +50,14 @@ from app.providers.core.errors import (
     is_retryable,
 )
 from app.providers.core.ratelimit import RateLimiter, SharedRateLimiter
+from app.providers.core.results import ProviderResults, ResultSlot
 from app.schemas.common import ProviderRequestRecord, new_id
 from app.schemas.events import EventType
 from app.schemas.providers import Capability, ProviderPolicy, ProviderUsage
 from app.schemas.spend import Estimate, SpendState
 
 T = TypeVar("T")
+R = TypeVar("R", bound=BaseModel)
 UsageOf = Callable[[T, str], ProviderUsage]  # (result, request id) -> usage
 # Builds the limiter of a (capability, provider) key from its policy: the shared one on a multi-process deployment.
 LimiterFactory = Callable[[Capability, str, ProviderPolicy], "RateLimiter | SharedRateLimiter"]
@@ -76,6 +80,8 @@ class ProviderInvoker:
         self._sleep = sleep
         self._limiter_factory = limiter_factory
         self._limiters: dict[tuple[Capability, str], RateLimiter | SharedRateLimiter] = {}
+        # Keeps task workers' paid answers until their checkpoint commits (set by the container; None: not kept).
+        self.results: ProviderResults | None = None
         self.usage_log: deque[ProviderUsage] = deque(maxlen=USAGE_LOG_SIZE)
 
     def policy(self, capability: Capability) -> ProviderPolicy:
@@ -91,6 +97,14 @@ class ProviderInvoker:
                 self._limiters[key] = RateLimiter(requests_per_minute=policy.requests_per_minute,
                                                   max_concurrency=policy.max_concurrency, sleep=self._sleep)
         return self._limiters[key]
+
+    def result_slot(self, capability: Capability, operation: str, providers: Sequence[Provider], request: BaseModel,
+                    result_type: type[R]) -> ResultSlot[R] | None:
+        """Where the answer to this request of the current workflow step is kept; None when it is not."""
+        if self.results is None:
+            return None
+        return self.results.slot(current_scope(), capability=capability, operation=operation, providers=providers,
+                                 request=request, result_type=result_type)
 
     def emit(self, type: str, **data: object) -> None:
         data = redact(data)
@@ -121,12 +135,13 @@ class ProviderInvoker:
 
     async def call(self, provider: Provider, capability: Capability, operation: str,
                    fn: Callable[[], Awaitable[T]], *, usage: UsageOf, model: str | None = None,
-                   estimate: Estimate | None = None, idempotency_key: str | None = None) -> T:
+                   estimate: Estimate | None = None, idempotency_key: str | None = None,
+                   slot: ResultSlot | None = None) -> T:
         """Run one provider operation. `estimate` is what each attempt is expected to use, known before it is sent
         (e.g. the characters of a speech request, an LLM request's token bound): it is reserved against the budgets
         of the work's account before the attempt is sent, and replaced by what the provider reports afterwards.
         `idempotency_key` identifies a paid result (e.g. a video generation key): at most one attempt for it may be
-        in flight."""
+        in flight. `slot` stores the answer as soon as it arrives, before anything else can fail."""
         self.check_offline(provider)
         policy = self.policy(capability)
         limiter = self.limiter(capability, provider.name)
@@ -164,7 +179,7 @@ class ProviderInvoker:
                 continue
             try:
                 return await self._attempt(provider, capability, operation, fn, usage=usage, model=model,
-                                           estimate=estimate, idempotency_key=idempotency_key, policy=policy,
+                                           estimate=estimate, idempotency_key=idempotency_key, slot=slot, policy=policy,
                                            base=base, scope=scope, ledger=ledger, operation_id=operation_id,
                                            attempt=attempt, request_id=request_id)
             except _Retry as again:
@@ -176,8 +191,8 @@ class ProviderInvoker:
 
     async def _attempt(self, provider: Provider, capability: Capability, operation: str,
                        fn: Callable[[], Awaitable[T]], *, usage: UsageOf, model: str | None,
-                       estimate: Estimate | None, idempotency_key: str | None, policy: ProviderPolicy, base: dict,
-                       scope, ledger: UsageLedger | None, operation_id: str, attempt: int, request_id: str) -> T:
+                       estimate: Estimate | None, idempotency_key: str | None, slot: ResultSlot | None,
+                       policy: ProviderPolicy, base: dict, scope, ledger: UsageLedger | None, operation_id: str, attempt: int, request_id: str) -> T:
         """One admitted attempt: reserve, send, settle. Raises `_Retry` when the attempt failed and may be retried."""
         reservation = None
         if ledger is not None:
@@ -246,7 +261,24 @@ class ProviderInvoker:
             release_request_id(token)
         latency = round((self._clock() - started) * 1000, 3)
         try:
-            record = usage(result, request_id).model_copy(update={"attempt": attempt, "latency_ms": latency})
+            try:
+                record = usage(result, request_id).model_copy(update={"attempt": attempt, "latency_ms": latency})
+            except Exception:
+                if slot is not None:
+                    slot.store(result, provider, request_id, None)
+                raise
+            request = ProviderRequestRecord(
+                request_id=request_id, provider=record.provider, capability=capability.value,
+                operation=operation, model=record.model or model, attempt=attempt,
+                vendor_request_id=record.vendor_request_id, latency_ms=latency, input_tokens=record.input_tokens,
+                output_tokens=record.output_tokens, characters=record.characters,
+                audio_seconds=record.audio_seconds, image_count=record.image_count,
+                result_count=record.result_count, video_seconds=record.video_seconds,
+                estimated_cost_usd=record.estimated_cost, actual_cost_usd=record.actual_cost,
+                node_id=scope.node_id if scope is not None else None,
+                agent_id=scope.agent_id if scope is not None else None)
+            if slot is not None:  # before anything else can fail
+                slot.store(result, provider, request_id, request)
         except Exception as exc:  # noqa: BLE001 - e.g. a vendor changed its usage payload
             # The provider did (and billed) the work, but what it used cannot be read. The attempt is settled at
             # once as unknown with its estimate charged, instead of staying reserved until the sweep, and is
@@ -265,15 +297,7 @@ class ProviderInvoker:
         self.emit(EventType.PROVIDER_REQUEST_COMPLETED, **base, request_id=request_id, attempt=attempt,
                   latency_ms=latency, usage=record.model_dump(mode="json", exclude_none=True))
         if ledger is not None:  # BudgetExceededError when the reported usage is over a limit (still recorded)
-            self._settle(ledger, scope, reservation, ProviderRequestRecord(
-                request_id=request_id, provider=record.provider, capability=capability.value,
-                operation=operation, model=record.model or model, attempt=attempt,
-                vendor_request_id=record.vendor_request_id, latency_ms=latency, input_tokens=record.input_tokens,
-                output_tokens=record.output_tokens, characters=record.characters,
-                audio_seconds=record.audio_seconds, image_count=record.image_count,
-                result_count=record.result_count, video_seconds=record.video_seconds,
-                estimated_cost_usd=record.estimated_cost, actual_cost_usd=record.actual_cost,
-                node_id=scope.node_id, agent_id=scope.agent_id), SpendState.SETTLED, None, base)
+            self._settle(ledger, scope, reservation, request, SpendState.SETTLED, None, base)
         return result
 
     def _settle(self, ledger: UsageLedger, scope, reservation: Reservation | None,

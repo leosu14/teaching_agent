@@ -55,17 +55,18 @@ class ImageGenerationTool(Tool[ImageGenerationRequest, ImageGenerationResult]):
                 f"image generation provider '{p.name}' failed: {exc}") from exc
         if not image.content:
             raise ToolError(f"image generation provider '{p.name}' returned no content")
-        obj = self._artifacts.put_object(image.content, image.media_type)
         provider = image.provider or p.name  # the provider that produced it, after any configured fallback
+        if not image.reused:
+            scope.usage.record_service(service=f"image_generation:{provider}", results=image.usage.images,
+                                       cost_usd=image.usage.cost_usd,
+                                       units={"images": image.usage.images, "megapixels": image.usage.megapixels})
+        obj = self._artifacts.put_object(image.content, image.media_type)
         metadata = GenerationAttribution(
             provider=provider, model=image.model, generated_at=self._clock(), prompt=data.prompt,
             prompt_hash=prompt_hash(data.prompt), negative_prompt=request.negative_prompt, style=request.style,
             seed=image.seed if p.supports_seed else None, width=image.width, height=image.height,
             ignored_parameters=ignored, provider_metadata=image.metadata,
         )
-        scope.usage.record_service(service=f"image_generation:{provider}", results=image.usage.images,
-                                   cost_usd=image.usage.cost_usd,
-                                   units={"images": image.usage.images, "megapixels": image.usage.megapixels})
         return ImageGenerationResult(
             asset_id="img_" + obj.checksum[:16], provider=provider, model=image.model, width=image.width,
             height=image.height, format=image.media_type, metadata=metadata, storage=obj, usage=image.usage,

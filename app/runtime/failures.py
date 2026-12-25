@@ -9,10 +9,14 @@ from __future__ import annotations
 
 from enum import Enum
 
+from app.agents.base import AgentOutputError
 from app.config.routing import ConfigError
 from app.observability.budget import BudgetExceededError
-from app.providers.core.errors import ProviderError
+from app.providers.core.errors import ProviderAuthenticationError, ProviderError, ProviderOfflineError
+from app.providers.llm.router import AllProvidersFailed
 from app.runtime.workflow.nodes import ReviewRejected
+from app.schemas.spend import SpendInFlight
+from app.tools.base import ToolTransientError
 
 
 class FailureCategory(str, Enum):
@@ -91,6 +95,27 @@ def causes(exc: BaseException) -> list[BaseException]:
         chain.append(current)
         current = current.__cause__ or current.__context__
     return chain
+
+
+# Failures of what is around the model's answers (a provider, a store, a budget, time), not of the answers themselves.
+INTERRUPTIONS = (TimeoutError, OSError, ProviderError, AllProvidersFailed, ToolTransientError, BudgetExceededError,
+                 SpendInFlight)
+
+
+def keeps_results(exc: BaseException, store_errors: tuple[type[Exception], ...] = ()) -> bool:
+    """Whether a failed step's paid provider answers are kept for its next run (app/providers/core/results.py). Only
+    when something else than an answer failed: replaying an answer that was rejected would fail the same way for ever,
+    so after any other failure the next run asks for new ones. `store_errors` say that the database is not available."""
+    chain = causes(exc)
+    return (not any(isinstance(e, AgentOutputError) or _refused(e) for e in chain)
+            and any(isinstance(e, INTERRUPTIONS + store_errors) for e in chain))
+
+
+def _refused(exc: BaseException) -> bool:
+    """A provider refused this very request for good. The request can come from an earlier answer (a correction that
+    quotes it, an image prompt it wrote), so replaying that answer would be refused the same way for ever."""
+    return (isinstance(exc, ProviderError) and not exc.transient
+            and not isinstance(exc, (ProviderAuthenticationError, ProviderOfflineError)))
 
 
 def classify(exc: BaseException, node_id: str | None) -> tuple[FailureCategory, FailureCategory]:

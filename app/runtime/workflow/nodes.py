@@ -45,6 +45,11 @@ class NodeFatal(Exception):
     """A node failed in a way that retrying the node cannot fix."""
 
 
+class CheckpointFailed(Exception):
+    """The task could not be stored, after retries. Not a failure of the step: the run stops here with nothing more
+    recorded, as if its worker had died, and continues from the last checkpoint (issue #96)."""
+
+
 class ReviewRejected(NodeFatal):
     pass
 

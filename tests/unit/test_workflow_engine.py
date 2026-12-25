@@ -59,6 +59,12 @@ class Hooks:
     def checkpoint(self, state, current_step) -> None:
         self.checkpoints += 1
 
+    def forget_results(self, node_id) -> None:
+        pass
+
+    def attempt_failed(self, node_id, exc) -> None:
+        pass
+
     def control(self) -> TaskControl:
         return self.control_state
 

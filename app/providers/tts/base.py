@@ -37,6 +37,7 @@ class SynthesizedSpeech(Schema):
     usage: TTSUsage
     metadata: dict = Field(default_factory=dict)  # anything else the provider returned, verbatim
     provider: str | None = None  # set by the provider layer: the provider that actually produced it (fallback)
+    reused: bool = False  # a stored answer whose usage the task already counts (app/providers/core/results.py)
 
 
 class TTSProvider(Provider, ABC):

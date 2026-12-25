@@ -201,8 +201,23 @@ fencing and checkpoints above still apply unchanged.
   retry returns the stored outcome and runs nothing, even while the lease is still live. A run interrupted before it
   continues from the checkpoint without resuming anew, so a pause or cancel asked for meanwhile still holds. A
   resume requested once that job has ended is a new job and resumes the task again; one requested while the job still
-  waits for its retry gets that same job, which then only records the outcome, so it must be requested again. This does
-  not cover a provider result whose own checkpoint could not be stored: that step is paid for again.
+  waits for its retry gets that same job, which then only records the outcome, so it must be requested again. A provider
+  result whose own checkpoint could not be stored is covered by the next point.
+- **A paid answer outlives a lost checkpoint** (issue #96; `app/providers/core/results.py`). A checkpoint that cannot
+  be stored is tried again (three more times within about 1.5 s), then stops the run (`CheckpointFailed`) without
+  marking the step FAILED: the job's retry continues from the last checkpoint. The answers the step paid for are not
+  lost with it. Each text, image and speech answer to a task worker is stored in the object store as soon as it
+  arrives, before it is settled, parsed or validated, under a key made of the task, the step, the provider chain with
+  its configuration and the whole request (`provider-results/<task>/...`). The same request made again by the same
+  step gets that answer (`provider.result_reused`): nothing is sent, reserved or charged. Identical requests a step
+  makes at the same time wait for the first one's answer. The answers are deleted once the step's checkpoint commits,
+  or when its output was rejected or a provider refused for good a request made from it (a retry then asks for a new
+  one); the sweeper deletes those of finished tasks and those older than a week. The one write that is not tried again
+  in place is one that clears a pause or cancel request: the learner may have made a new one meanwhile.
+  What stays possible, because no provider used here offers idempotent requests: a worker that dies between the
+  provider accepting a request and the answer being stored, a worker that is taken over while its request is on its
+  way, a lost response, or an object store that refuses the write together with a lost checkpoint. The request is then sent again, within the attempt limits and the budget, and
+  may be paid for twice. Generated video, teaching turns and answers graded outside a task do not use this store.
 - **Failure handling.** `TaskBusy` (another worker's live task lease, e.g. the dead worker's, still running out)
   re-queues the job after `TA_JOB_BUSY_RETRY_SECONDS` without using an attempt. Work that no longer applies (the task
   moved on, was cancelled, or refuses the answers under its lease) ends at once. Any other exception, `LeaseLost`

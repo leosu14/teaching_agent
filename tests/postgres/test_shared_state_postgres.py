@@ -414,9 +414,14 @@ def test_a_killed_processs_stream_slots_are_reusable_once_their_ttl_ran_out(db) 
     deadline = time.monotonic() + 10
     reused = None
     while reused is None and time.monotonic() < deadline:
-        reused = slots.acquire("carol", per_principal=4, total=200, ttl=SHORT)
+        reused = slots.acquire("carol", per_principal=4, total=200, ttl=timedelta(minutes=1))
         time.sleep(0.05)
-    assert reused is not None and slots.open_count("carol") == 1  # the dead process's slots were deleted
+    assert reused is not None
+    # The dead process took its slots one after another, so they run out one after another too: the first to go makes
+    # room for the new one while the others may still have a moment left.
+    while slots.open_count("carol") > 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert slots.open_count("carol") == 1  # only the new slot is left
 
 
 # --- migration 0006 ----------------------------------------------------------------------------------------------

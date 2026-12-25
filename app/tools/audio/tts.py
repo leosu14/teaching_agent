@@ -66,13 +66,14 @@ class TTSTool(Tool[TTSRequest, TTSResult]):
             raise (ToolTransientError if transient else ToolError)(f"TTS provider '{p.name}' failed: {exc}") from exc
         if not speech.content:
             raise ToolError(f"TTS provider '{p.name}' returned no audio")
-        obj = self._artifacts.put_object(speech.content, speech.media_type)
         provider = speech.provider or p.name  # the provider that produced it, after any configured fallback
         usage = speech.usage
         units = {"requests": usage.requests, "characters": usage.characters}
         units |= {k: v for k, v in (("tokens", usage.tokens), ("seconds", usage.seconds)) if v is not None}
-        scope.usage.record_service(service=f"tts:{provider}", results=1, cost_usd=usage.cost_usd,
-                                   estimated_cost_usd=usage.estimated_cost_usd, units=units)
+        if not speech.reused:
+            scope.usage.record_service(service=f"tts:{provider}", results=1, cost_usd=usage.cost_usd,
+                                       estimated_cost_usd=usage.estimated_cost_usd, units=units)
+        obj = self._artifacts.put_object(speech.content, speech.media_type)
         return TTSResult(
             audio=obj, duration=speech.duration, sample_rate=speech.sample_rate, channels=speech.channels,
             format=speech.format, media_type=speech.media_type, provider=provider, model=speech.model,

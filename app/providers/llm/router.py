@@ -5,11 +5,14 @@ request id, retry, rate limit, events and usage record."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
+from collections.abc import Awaitable, Callable
 
 from app.config.routing import RoutingConfig, RoutingTarget
 from app.observability.scope import ExecutionScope, active_scope
 from app.providers.core.errors import ProviderError
+from app.providers.core.results import Flights
 from app.providers.llm.base import LLMMessage, LLMProvider, LLMRequest, LLMResponse
 from app.schemas.common import ModelTier, TokenUsage
 from app.schemas.events import EventType
@@ -24,6 +27,7 @@ class ModelRouter:
         config.validate_against(set(providers))
         self._config = config
         self._providers = providers
+        self._flights = Flights()
 
     @property
     def provider_names(self) -> list[str]:
@@ -65,15 +69,10 @@ class ModelRouter:
         timeout_seconds: float,
         attempt: int = 1,
     ) -> LLMResponse:
-        failures: list[str] = []
         targets = self.targets(tier, agent_id)
-        for index, target in enumerate(targets):
-            if index:
-                previous = targets[index - 1]
-                scope.emit(EventType.PROVIDER_FALLBACK, capability="llm", operation="generate",
-                           from_provider=previous.provider, from_model=previous.model, to_provider=target.provider,
-                           to_model=target.model, error=failures[-1][:500])
-            request = LLMRequest(
+
+        def request_to(target: RoutingTarget) -> LLMRequest:
+            return LLMRequest(
                 model=target.model,
                 system=system,
                 messages=messages,
@@ -84,6 +83,36 @@ class ModelRouter:
                 attempt=attempt,
                 input_payload=input_payload,
             )
+
+        def send() -> Awaitable[LLMResponse]:
+            return self._send(targets, request_to, tier=tier, agent_id=agent_id, scope=scope,
+                              timeout_seconds=timeout_seconds, attempt=attempt)
+
+        if scope.fence is None or scope.task_id is None or scope.node_id is None:  # not a task worker's step
+            return await send()
+        # One at a time over the whole chain: a caller that waits must not ask a provider that just failed over.
+        request = hashlib.sha256(request_to(targets[0]).model_dump_json().encode("utf-8")).hexdigest()
+        response, waited = await self._flights.once(f"{scope.task_id}/{scope.node_id}/{tier.value}/{request}", send)
+        return response.model_copy(update={"reused": True}) if waited else response
+
+    async def _send(self, targets: list[RoutingTarget], request_to: Callable[[RoutingTarget], LLMRequest], *,
+                    tier: ModelTier, agent_id: str, scope: ExecutionScope, timeout_seconds: float,
+                    attempt: int) -> LLMResponse:
+        failures: list[str] = []
+        for target in targets[1:]:  # a fallback already answered this, before the step was interrupted
+            stored = getattr(self._providers[target.provider], "stored", None)
+            with active_scope(scope):
+                kept = stored(request_to(target)) if stored is not None else None
+            if kept is not None:
+                self._record(kept, target, agent_id, scope)
+                return kept
+        for index, target in enumerate(targets):
+            if index:
+                previous = targets[index - 1]
+                scope.emit(EventType.PROVIDER_FALLBACK, capability="llm", operation="generate",
+                           from_provider=previous.provider, from_model=previous.model, to_provider=target.provider,
+                           to_model=target.model, error=failures[-1][:500])
+            request = request_to(target)
             provider = self._providers[target.provider]
             # The agent's LLM timeout bounds the call, unless the provider's own policy (per-attempt timeout times
             # bounded retries) needs longer: then the provider layer's timeouts are the bound.
@@ -98,8 +127,9 @@ class ModelRouter:
                 failures.append(f"{target.provider}/{target.model}: {exc!r}")
                 scope.emit(EventType.LLM_FAILED, provider=target.provider, model=target.model, error=repr(exc))
                 continue
-            cost = self.cost(target.model, response.usage)
-            scope.usage.record(agent_id=agent_id, model=target.model, usage=response.usage, cost_usd=cost or 0.0)
+            cost = self._record(response, target, agent_id, scope)
+            if response.reused:
+                return response
             scope.emit(
                 EventType.LLM_CALL,
                 provider=target.provider,
@@ -113,3 +143,10 @@ class ModelRouter:
             )
             return response
         raise AllProvidersFailed(f"all providers failed for tier {tier.value}: {failures}")
+
+    def _record(self, response: LLMResponse, target: RoutingTarget, agent_id: str, scope: ExecutionScope) -> float | None:
+        """Count the response in the work's usage summary, once: a reused one may be counted already."""
+        cost = self.cost(target.model, response.usage)
+        if not response.reused:
+            scope.usage.record(agent_id=agent_id, model=target.model, usage=response.usage, cost_usd=cost or 0.0)
+        return cost

@@ -39,6 +39,7 @@ class EventType:
     PROVIDER_REQUEST_COMPLETED = "provider.request_completed"
     PROVIDER_REQUEST_FAILED = "provider.request_failed"
     PROVIDER_FALLBACK = "provider.fallback"
+    PROVIDER_RESULT_REUSED = "provider.result_reused"  # a paid answer stored before its checkpoint was lost: nothing sent
     PROVIDER_RATE_LIMITED = "provider.rate_limited"
     # Spend ledger (ids and numbers only; stored even when the emitting task worker has lost its lease)
     BUDGET_EXHAUSTED = "budget.exhausted"  # a reservation was refused: nothing was sent
