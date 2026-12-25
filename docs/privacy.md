@@ -146,7 +146,10 @@ The deletion's log line records counts, not the learner id.
   image, speech) are kept under `provider-results/<task>/` (docs/architecture.md, background worker). They can hold
   lesson answers and what the learner wrote. No API returns them. They are deleted with the step's checkpoint, by the
   sweeper once the lesson finished or after a week, and with the learner's data: the lesson holds each one
-  (`object_holds`) from before it is asked for.
+  (`object_holds`) from before it is asked for. One gap: an answer that arrives after its lesson was deleted or taken
+  over is deleted at once, or by the same worker's next cleanup when the store or the database fails at that moment. If
+  that worker dies first, the file stays under `provider-results/` with nothing leading to it; a lifecycle rule on that
+  prefix (two weeks) removes it.
 - **Files after the commit.** The files go just after the rows, so for a moment (or, when the store refuses, until
   the sweeper's retry succeeds) a file can still be in the store although nothing leads to it: every request for it
   already answers `404`. The receipt's `objects_pending` says how many are left to the sweeper.

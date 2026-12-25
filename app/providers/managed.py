@@ -187,7 +187,7 @@ class ManagedLLMProvider(_Delegating, LLMProvider):
     def stored(self, request: LLMRequest) -> LLMResponse | None:
         """The answer this provider already gave to this request of the current workflow step, if it is still kept."""
         slot = self._slot(request)
-        return slot.stored() if slot is not None else None
+        return slot.stored_before() if slot is not None else None
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         slot = self._slot(request)

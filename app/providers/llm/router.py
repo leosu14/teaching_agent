@@ -5,11 +5,14 @@ request id, retry, rate limit, events and usage record."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
+from collections.abc import Awaitable, Callable
 
 from app.config.routing import RoutingConfig, RoutingTarget
 from app.observability.scope import ExecutionScope, active_scope
 from app.providers.core.errors import ProviderError
+from app.providers.core.results import Flights
 from app.providers.llm.base import LLMMessage, LLMProvider, LLMRequest, LLMResponse
 from app.schemas.common import ModelTier, TokenUsage
 from app.schemas.events import EventType
@@ -24,6 +27,7 @@ class ModelRouter:
         config.validate_against(set(providers))
         self._config = config
         self._providers = providers
+        self._flights = Flights()
 
     @property
     def provider_names(self) -> list[str]:
@@ -65,7 +69,6 @@ class ModelRouter:
         timeout_seconds: float,
         attempt: int = 1,
     ) -> LLMResponse:
-        failures: list[str] = []
         targets = self.targets(tier, agent_id)
 
         def request_to(target: RoutingTarget) -> LLMRequest:
@@ -81,6 +84,21 @@ class ModelRouter:
                 input_payload=input_payload,
             )
 
+        def send() -> Awaitable[LLMResponse]:
+            return self._send(targets, request_to, tier=tier, agent_id=agent_id, scope=scope,
+                              timeout_seconds=timeout_seconds, attempt=attempt)
+
+        if scope.fence is None or scope.task_id is None or scope.node_id is None:  # not a task worker's step
+            return await send()
+        # One at a time over the whole chain: a caller that waits must not ask a provider that just failed over.
+        request = hashlib.sha256(request_to(targets[0]).model_dump_json().encode("utf-8")).hexdigest()
+        response, waited = await self._flights.once(f"{scope.task_id}/{scope.node_id}/{tier.value}/{request}", send)
+        return response.model_copy(update={"reused": True}) if waited else response
+
+    async def _send(self, targets: list[RoutingTarget], request_to: Callable[[RoutingTarget], LLMRequest], *,
+                    tier: ModelTier, agent_id: str, scope: ExecutionScope, timeout_seconds: float,
+                    attempt: int) -> LLMResponse:
+        failures: list[str] = []
         for target in targets[1:]:  # a fallback already answered this, before the step was interrupted
             stored = getattr(self._providers[target.provider], "stored", None)
             with active_scope(scope):

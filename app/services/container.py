@@ -124,7 +124,7 @@ from app.services.worker import TaskWorker
 from app.services.assessment import AssessmentService
 from app.services.learning_cycles import LearningCycleService
 from app.services.teaching import TeachingSessionService
-from app.storage.db import StoreError, create_db, dispose
+from app.storage.db import STORE_OUTAGES, create_db, dispose
 from app.storage.object_store import FilesystemObjectStore
 from app.providers.storage.s3 import S3ObjectStore
 from app.storage.repositories import (
@@ -672,7 +672,7 @@ def build_container(
     orchestrator = Orchestrator(tasks=task_repo, engine=WorkflowEngine(agents, tools, router), planner=planner,
                                 agents=agents, tools=tools, router=router, events=events, observers=observers,
                                 spend=spend, budgets=budgets, clock=clock, results=results,
-                                store_errors=(StoreError,))
+                                store_errors=STORE_OUTAGES)
     jobs = SqlTaskJobRepository(sessions, clock)
     learner_repo = SqlLearnerRepository(sessions, clock)
     class_repo = SqlClassRepository(sessions)

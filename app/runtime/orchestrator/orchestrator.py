@@ -145,7 +145,7 @@ class Orchestrator:
         self._budgets = budgets or BudgetDefaults()
         self._clock = clock
         self._results = results
-        self._store_errors = store_errors  # what the database raises when it fails, whatever the write
+        self._store_errors = store_errors  # what the database raises when it is not available
         self._save_retries = tuple(save_retry_seconds)
 
     # --- commands ----------------------------------------------------------------------------
@@ -576,13 +576,14 @@ class Orchestrator:
         """A fenced write of the task (LeaseLost once `lease` is not the current, unexpired one). Pause and cancel
         requests live in their own columns, so this never overwrites one another caller just made. A write that failed
         is made again a few times, then raises: under the same lease that is safe even when the first one did commit
-        and only its answer was lost, because it stores the same state."""
+        and only its answer was lost, because it stores the same state. A write that clears a pause or cancel request is
+        not repeated: it would also clear one the learner made after the first write did commit."""
         if ledger is not None:
             task.cost = ledger.summary.model_copy(deep=True)
             if task.status in STOPPED and RESUME_RUN_KEY in task.metadata:  # a run's own write of how it ended
                 task.metadata[RESUME_RUN_KEY]["ended"] = True
         task.updated_at = utcnow()
-        for wait in (*self._save_retries, None):
+        for wait in (*(() if clear_control else self._save_retries), None):
             try:
                 return self._tasks.save(task, lease=lease, clear_control=clear_control)
             except REFUSED:

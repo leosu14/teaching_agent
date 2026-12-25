@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from app.config.settings import Settings
+from app.providers.core.errors import ProviderInvalidRequest
 from app.providers.core.results import PREFIX, RESULT_TTL
 from app.providers.image.mock import MockImageGenerationProvider
 from app.providers.llm.mock import MockLLMProvider
@@ -21,6 +22,7 @@ from app.providers.llm.mock_responders import default_responders
 from app.providers.tts.mock import MockTTSProvider
 from app.schemas.events import EventType
 from app.schemas.job import JobStatus
+from app.schemas.lease import LeaseLost, fenced_writes
 from app.schemas.task import TaskStatus
 from app.schemas.workflow import NodeStatus
 from app.providers.storage.s3 import S3ObjectStore
@@ -333,7 +335,6 @@ async def test_two_learners_same_lesson_share_nothing(world, monkeypatch, undist
 async def test_a_worker_taken_over_mid_call_is_the_other_limit(world, undisturbed) -> None:
     """The documented limit: while a frozen worker's request is on its way its lease runs out, and the worker that
     takes over cannot know of the answer. One more call; the frozen worker's answer is not stored for good."""
-    from app.schemas.lease import LeaseLost
     other = lesson(world.c.settings.data_dir, world.clock)
     other.learner, other.task_id = world.learner, world.task_id
     real, taken = world.images.generate, []
@@ -375,6 +376,48 @@ async def test_a_withdrawn_lessons_stored_answers_do_not_let_it_go_on(world, mon
     assert (world.calls(), world.paid(), world.reused()) == (calls, paid, 0)
     world.c.task_worker.sweep()
     assert world.stored() == []
+
+
+@pytest.mark.parametrize("status", [TaskStatus.REVIEWING, TaskStatus.RUNNING])
+async def test_a_store_that_is_down_when_a_step_starts_fails_no_step(world, monkeypatch, undisturbed, status) -> None:
+    tasks, failed = world.c.orchestrator._tasks, []
+    real = tasks.save
+
+    def save(task, **kwargs):
+        teaching = task.workflow and task.workflow.node_states.get("plan")
+        done = teaching and teaching.status == NodeStatus.COMPLETED
+        if len(failed) < 4 and (failed or (done and task.status == status and world.task().status != status)):
+            failed.append(task.status)
+            raise lost("UPDATE tasks")
+        return real(task, **kwargs)
+
+    monkeypatch.setattr(tasks, "save", save)
+    await world.finish()
+    assert len(failed) == 4 and world.task().errors == []
+    assert world.calls() == undisturbed[0]
+
+
+async def test_an_optional_video_is_not_given_up_because_the_store_is_down(tmp_path, monkeypatch) -> None:
+    """The composed video's checkpoint cannot be stored: the lesson is retried, not completed without its video."""
+    w = lesson(tmp_path / "data", video_failure_policy="continue")
+    w.start()
+    tasks, failed = w.c.orchestrator._tasks, []
+    real = tasks.save
+
+    def save(task, **kwargs):
+        video = task.workflow.node_states.get("compose_video") if task.workflow else None
+        if len(failed) < 4 and (failed or (video is not None and "composed" in video.progress)):
+            failed.append(1)
+            raise lost("UPDATE tasks")
+        return real(task, **kwargs)
+
+    monkeypatch.setattr(tasks, "save", save)
+    try:
+        await w.finish()
+        assert len(failed) == 4 and w.task().errors == []
+        assert w.task().workflow.node_states["compose_video"].output["status"] == "complete"
+    finally:
+        w.c.close()
 
 
 # --- what cannot be, or must not be, reused --------------------------------------------------------------------------
@@ -432,6 +475,88 @@ async def test_rejected_output_is_not_replayed(world, undisturbed) -> None:
     assert world.task().errors[-1].node_id == "research" and world.reused() == 0
     assert world.llm.calls["research"] == undisturbed[0][0]["research"] + 6
     assert world.stored() == []
+
+
+async def test_an_answer_whose_correction_is_refused_is_not_replayed(world, undisturbed) -> None:
+    """The model answers nothing, and the provider refuses for good the correction that quotes it. RESUME asks anew."""
+    generate, world_llm = world.llm.generate, world.llm
+    world_llm.inject("research", "")
+
+    async def refusing(request):
+        if any(m.role == "assistant" and not m.content for m in request.messages):
+            raise ProviderInvalidRequest("messages: text content blocks must be non-empty")
+        return await generate(request)
+
+    world_llm.generate = refusing
+    await world.finish()
+    assert [e.node_id for e in world.task().errors] == ["research"]
+    assert world.reused() == 0 and world.stored() == []
+
+
+async def test_a_cancel_made_after_a_resumes_lost_commit_holds(world, monkeypatch) -> None:
+    """The resume's first write commits, its answer is lost, and the learner cancels before anything is repeated."""
+    world.llm.inject("research", *["not json"] * 6)
+    while world.task().status != TaskStatus.FAILED:
+        await world.c.task_worker.drain()
+        if world.task().status == TaskStatus.WAITING:
+            world.c.task_service.enqueue_answers(world.task_id, answers_for(world.task()))
+    tasks, cancelled = world.c.orchestrator._tasks, []
+    real, before = tasks.save, world.calls()
+
+    def save(task, **kwargs):
+        real(task, **kwargs)
+        if kwargs.get("clear_control") and not cancelled:
+            cancelled.append(1)
+            world.c.task_service.cancel(world.task_id)
+            raise lost("COMMIT")
+
+    monkeypatch.setattr(tasks, "save", save)
+    world.c.task_service.enqueue_resume(world.task_id)
+    for _ in range(3):
+        await world.c.task_worker.drain()
+        world.clock.offset += AHEAD
+    assert cancelled and world.task().status == TaskStatus.CANCELLED and world.calls() == before
+
+
+async def test_usage_is_counted_once_when_a_step_is_interrupted_twice(world, monkeypatch, undisturbed) -> None:
+    """Its checkpoint is lost, then its next run is interrupted too: each paid answer is in the summary once."""
+    fail_saves(world, monkeypatch, "visual", times=4)
+    put_object, interrupted_again = world.c.artifacts.put_object, []
+
+    def put(content, media_type, **kwargs):
+        if media_type.startswith("image") and world.reused() >= 3 and not interrupted_again:
+            interrupted_again.append(1)
+            raise TimeoutError
+        return put_object(content, media_type, **kwargs)
+
+    monkeypatch.setattr(world.c.artifacts, "put_object", put)
+    await world.finish()
+    assert interrupted_again and world.calls() == undisturbed[0]
+    assert summary(world) == undisturbed[2]
+    requests = [r.request_id for r in world.task().cost.provider_requests]
+    assert len(requests) == len(set(requests))
+
+
+@pytest.mark.parametrize("operation", ["hold", "drop_held"])
+async def test_a_worker_without_its_lease_changes_no_hold(world, monkeypatch, operation) -> None:
+    """A stale worker can neither start another request nor delete the answers the new worker needs."""
+    await interrupted(world, monkeypatch)
+    kept, repo, store = world.stored(), world.c.artifacts._repo, world.c.artifacts._store
+    tasks = world.c.orchestrator._tasks
+    world.clock.offset += AHEAD
+    stale = tasks.claim(world.task_id, "stale", timedelta(seconds=30))
+    world.clock.offset += AHEAD
+    assert tasks.claim(world.task_id, "new", AHEAD) is not None
+    with fenced_writes(stale), pytest.raises(LeaseLost):
+        if operation == "hold":
+            repo.hold(f"object:{PREFIX}/{world.task_id}/x.json", world.task_id)
+        else:
+            repo.drop_held(world.task_id, f"object:{PREFIX}/", store.delete)
+    assert world.stored() == kept
+    world.clock.offset += RESULT_TTL + timedelta(minutes=1)
+    claimed = tasks.claim(world.task_id, "newer", RESULT_TTL)
+    assert claimed is not None and world.c.orchestrator._results.sweep() == 0  # old, but a worker is executing it
+    assert world.stored() == kept
 
 
 # --- what is left is deleted -----------------------------------------------------------------------------------------

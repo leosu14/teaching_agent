@@ -530,12 +530,17 @@ class SqlArtifactRepository:
 
     # --- objects only their task uses: its stored provider results (app/providers/core/results.py) --------------
 
-    def still_held(self, uri: str, owner_id: str) -> bool:
-        """Whether the owner's hold is still there, read under the object's lock: a `drop_held` or a data deletion
-        either comes after this (and deletes the object just put) or removed the hold before."""
+    def held(self, uri: str, owner_id: str) -> bool:
+        with self._sessions() as s:
+            return s.get(ObjectHoldRow, (uri, owner_id)) is not None
+
+    def drop_unheld(self, uri: str, owner_id: str, delete_object: Callable[[str], None]) -> None:
+        """Delete an object just put if the owner's hold on it is gone, under the object's lock: a `drop_held` or a
+        data deletion either comes after this (and deletes the object) or removed the hold before."""
         with self._sessions.begin() as s:
             _lock_object(s, uri)
-            return s.get(ObjectHoldRow, (uri, owner_id)) is not None
+            if s.get(ObjectHoldRow, (uri, owner_id)) is None:
+                delete_object(uri)
 
     def drop_held(self, owner_id: str, uri_prefix: str, delete_object: Callable[[str], None]) -> int:
         """Delete the objects under `uri_prefix` that the owner holds, and their holds, under each object's lock and

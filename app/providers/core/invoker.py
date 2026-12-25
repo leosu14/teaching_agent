@@ -260,10 +260,25 @@ class ProviderInvoker:
         finally:
             release_request_id(token)
         latency = round((self._clock() - started) * 1000, 3)
-        if slot is not None:
-            slot.store(result, provider, request_id)
         try:
-            record = usage(result, request_id).model_copy(update={"attempt": attempt, "latency_ms": latency})
+            try:
+                record = usage(result, request_id).model_copy(update={"attempt": attempt, "latency_ms": latency})
+            except Exception:
+                if slot is not None:
+                    slot.store(result, provider, request_id, None)
+                raise
+            request = ProviderRequestRecord(
+                request_id=request_id, provider=record.provider, capability=capability.value,
+                operation=operation, model=record.model or model, attempt=attempt,
+                vendor_request_id=record.vendor_request_id, latency_ms=latency, input_tokens=record.input_tokens,
+                output_tokens=record.output_tokens, characters=record.characters,
+                audio_seconds=record.audio_seconds, image_count=record.image_count,
+                result_count=record.result_count, video_seconds=record.video_seconds,
+                estimated_cost_usd=record.estimated_cost, actual_cost_usd=record.actual_cost,
+                node_id=scope.node_id if scope is not None else None,
+                agent_id=scope.agent_id if scope is not None else None)
+            if slot is not None:  # before anything else can fail
+                slot.store(result, provider, request_id, request)
         except Exception as exc:  # noqa: BLE001 - e.g. a vendor changed its usage payload
             # The provider did (and billed) the work, but what it used cannot be read. The attempt is settled at
             # once as unknown with its estimate charged, instead of staying reserved until the sweep, and is
@@ -282,15 +297,7 @@ class ProviderInvoker:
         self.emit(EventType.PROVIDER_REQUEST_COMPLETED, **base, request_id=request_id, attempt=attempt,
                   latency_ms=latency, usage=record.model_dump(mode="json", exclude_none=True))
         if ledger is not None:  # BudgetExceededError when the reported usage is over a limit (still recorded)
-            self._settle(ledger, scope, reservation, ProviderRequestRecord(
-                request_id=request_id, provider=record.provider, capability=capability.value,
-                operation=operation, model=record.model or model, attempt=attempt,
-                vendor_request_id=record.vendor_request_id, latency_ms=latency, input_tokens=record.input_tokens,
-                output_tokens=record.output_tokens, characters=record.characters,
-                audio_seconds=record.audio_seconds, image_count=record.image_count,
-                result_count=record.result_count, video_seconds=record.video_seconds,
-                estimated_cost_usd=record.estimated_cost, actual_cost_usd=record.actual_cost,
-                node_id=scope.node_id, agent_id=scope.agent_id), SpendState.SETTLED, None, base)
+            self._settle(ledger, scope, reservation, request, SpendState.SETTLED, None, base)
         return result
 
     def _settle(self, ledger: UsageLedger, scope, reservation: Reservation | None,
