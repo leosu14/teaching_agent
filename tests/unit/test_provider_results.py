@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -53,10 +54,10 @@ def invoker(tmp_path) -> ProviderInvoker:
     return invoker
 
 
-def worker_scope(node_id: str = "research"):
+def worker_scope(node_id: str = "research", task_id: str = "task_1", learner_id: str | None = None):
     until = datetime.now(timezone.utc) + timedelta(minutes=5)
-    return replace(scope()[0], task_id="task_1", node_id=node_id,
-                   fence=Lease(resource_id="task_1", owner="w", fence=1, until=until))
+    return replace(scope()[0], task_id=task_id, node_id=node_id, learner_id=learner_id,
+                   fence=Lease(resource_id=task_id, owner="w", fence=1, until=until))
 
 
 def llm(invoker, name: str) -> ManagedLLMProvider:
@@ -110,3 +111,95 @@ async def test_calls_outside_a_task_worker_are_not_kept(invoker) -> None:
     for _ in range(2):
         await complete(router, replace(worker_scope(), fence=None))
     assert provider.inner.calls["a"] == 2 and not invoker.results._holds.held
+
+
+# --- identical requests at the same time -----------------------------------------------------------------------------
+
+
+class SlowLLM(MockLLMProvider):
+    """Answers only after every caller has had its turn, so that concurrent calls really overlap."""
+
+    async def generate(self, request):
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return await super().generate(request)
+
+
+def slow_router(invoker) -> tuple[ModelRouter, SlowLLM]:
+    inner = SlowLLM({"a": lambda _: {"ok": True}}, name="p1")
+    return ModelRouter(routing(("p1", "m1")), {"p1": ManagedLLMProvider(inner, invoker)}), inner
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "store-refuses"])
+async def test_concurrent_identical_requests_of_a_step_are_sent_once(invoker, monkeypatch, stored) -> None:
+    if not stored:
+        monkeypatch.setattr(invoker.results._objects, "put", lambda key, data: (_ for _ in ()).throw(OSError("down")))
+    router, inner = slow_router(invoker)
+    sc = worker_scope()
+    answers = await asyncio.gather(*(complete(router, sc) for _ in range(5)))
+    assert inner.calls["a"] == 1 and len({a.text for a in answers}) == 1
+    assert sc.usage.summary.llm_calls == 1 and len(sc.usage.summary.provider_requests) == 1
+    assert not invoker.results._flights
+
+
+async def test_a_waiting_request_is_sent_when_the_first_one_fails(invoker) -> None:
+    router, inner = slow_router(invoker)
+    inner.inject("a", ProviderError("bad request", transient=False))
+    sc = worker_scope()
+    first, *rest = await asyncio.gather(*(complete(router, sc) for _ in range(3)), return_exceptions=True)
+    assert isinstance(first, ProviderError) and [r.text for r in rest] == [rest[0].text] * 2
+    assert inner.calls["a"] == 2 and not invoker.results._flights
+
+
+async def test_a_cancelled_first_request_does_not_block_the_others(invoker) -> None:
+    router, inner = slow_router(invoker)
+    sc = worker_scope()
+    first, second = (asyncio.ensure_future(complete(router, sc)) for _ in range(2))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    first.cancel()
+    assert (await second).text and first.cancelled() and not invoker.results._flights
+
+
+async def test_other_tasks_learners_and_steps_never_share_an_answer(invoker) -> None:
+    """The same request, at the same time and afterwards: one call per task and step, none of them reused."""
+    router, inner = slow_router(invoker)
+    scopes = [worker_scope("research", "task_1", "ana"), worker_scope("research", "task_2", "ana"),
+              worker_scope("research", "task_3", "ben"), worker_scope("plan", "task_1", "ana")]
+    await asyncio.gather(*(complete(router, sc) for sc in scopes))
+    assert inner.calls["a"] == 4 and len(invoker.results._holds.held) == 4
+    await complete(router, worker_scope("plan", "task_2", "ana"))
+    assert inner.calls["a"] == 5
+    await complete(router, worker_scope("research", "task_3", "ben"))
+    assert inner.calls["a"] == 5  # its own
+
+
+# --- the database fails around an answer -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("failures", "kept"), [(2, True), (3, False)])
+async def test_a_hold_that_cannot_be_recorded(invoker, monkeypatch, failures, kept) -> None:
+    holds, failed = invoker.results._holds, []
+    real = holds.hold
+
+    def hold(uri, owner_id):
+        if len(failed) < failures:
+            failed.append(uri)
+            raise OSError("database down")
+        return real(uri, owner_id)
+
+    monkeypatch.setattr(holds, "hold", hold)
+    provider = llm(invoker, "p1")
+    router = ModelRouter(routing(("p1", "m1")), {"p1": provider})
+    assert (await complete(router, worker_scope())).text
+    # Without a hold nothing is stored: a learner's data deletion could not find it.
+    assert bool(list(invoker.results._objects._root.rglob("*.json"))) is kept
+
+
+async def test_an_answer_is_kept_when_the_database_fails_right_after_it(invoker, monkeypatch) -> None:
+    monkeypatch.setattr(invoker.results._holds, "still_held", lambda *a: (_ for _ in ()).throw(OSError("down")))
+    provider = llm(invoker, "p1")
+    router = ModelRouter(routing(("p1", "m1")), {"p1": provider})
+    await complete(router, worker_scope())
+    await complete(router, worker_scope())
+    assert provider.inner.calls["a"] == 1

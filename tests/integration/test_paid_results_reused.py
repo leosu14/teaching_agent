@@ -278,6 +278,105 @@ async def test_an_agent_that_timed_out_keeps_the_images_it_already_paid_for(worl
     assert timed_out and world.calls() == undisturbed[0]
 
 
+async def test_a_new_process_reuses_what_a_dead_one_paid_for(tmp_path, monkeypatch, undisturbed) -> None:
+    """The checkpoint of the visual step fails and the process dies. Another one, sharing only the database and the
+    object store, finishes the lesson."""
+    first = lesson(tmp_path / "data")
+    first.start()
+    tasks = first.c.orchestrator._tasks
+    real = tasks.save
+
+    def save(task, **kwargs):
+        if task.workflow and task.workflow.node_states["visual"].status == NodeStatus.COMPLETED:
+            raise WorkerKilled()
+        return real(task, **kwargs)
+
+    monkeypatch.setattr(tasks, "save", save)
+    with pytest.raises(WorkerKilled):
+        await first.finish()
+    paid = first.calls()
+    first.c.close()
+    second = lesson(tmp_path / "data")
+    try:
+        second.learner, second.task_id = first.learner, first.task_id
+        second.clock.offset = AHEAD
+        await second.finish()
+        llm, images, speech = second.calls()
+        assert images == 0 and paid[1] == undisturbed[0][1]
+        assert collections.Counter(paid[0]) + collections.Counter(llm) == collections.Counter(undisturbed[0][0])
+        assert paid[2] + speech == undisturbed[0][2]
+        assert second.paid() == undisturbed[1] and second.reused() == 3 and second.stored() == []
+    finally:
+        second.c.close()
+
+
+async def test_two_learners_same_lesson_share_nothing(world, monkeypatch, undisturbed) -> None:
+    """Two learners ask for the same lesson and both lose the visual step's checkpoint while the other's answers are
+    stored: each pays for its own lesson once, and reuses only its own answers."""
+    await interrupted(world, monkeypatch)
+    mine = set(world.stored())
+    before = world.calls()
+    other = Lesson(world.c, world.llm, world.images, world.speech, world.clock, learner="other-learner")
+    add_demo_learner(world.c, "other-learner")
+    task, _ = world.c.task_service.enqueue_task(request=LEARNER["request"], learner_id="other-learner", user_id="u2")
+    other.task_id = task.task_id
+    await interrupted(other, monkeypatch)
+    theirs = set(world.stored()) - mine
+    assert mine <= set(world.stored()) and theirs and all(other.task_id in key for key in theirs)
+    assert world.calls() == tuple(
+        {k: 2 * v for k, v in part.items()} if isinstance(part, dict) else 2 * part for part in before)
+    await other.finish()
+    assert other.reused() == world.reused() == 3
+    assert other.paid() == undisturbed[1]
+
+
+async def test_a_worker_taken_over_mid_call_is_the_other_limit(world, undisturbed) -> None:
+    """The documented limit: while a frozen worker's request is on its way its lease runs out, and the worker that
+    takes over cannot know of the answer. One more call; the frozen worker's answer is not stored for good."""
+    from app.schemas.lease import LeaseLost
+    other = lesson(world.c.settings.data_dir, world.clock)
+    other.learner, other.task_id = world.learner, world.task_id
+    real, taken = world.images.generate, []
+
+    async def generate(request):
+        if not taken:
+            taken.append(1)
+            world.clock.offset += AHEAD
+            await other.finish()
+        return await real(request)
+
+    world.images.generate = generate
+    try:
+        lost_lease = []
+        run = world.c.orchestrator._lease_lost
+        world.c.orchestrator._lease_lost = lambda lease: (lost_lease.append(LeaseLost), run(lease))
+        await world.finish()
+        assert taken and lost_lease
+        assert world.images.count + other.images.count == undisturbed[0][1] + 1
+        assert world.stored() == []
+    finally:
+        other.c.close()
+
+
+async def test_a_withdrawn_lessons_stored_answers_do_not_let_it_go_on(world, monkeypatch) -> None:
+    """The learner leaves the class while paid answers wait for the retry: it runs nothing, and they are deleted."""
+    created = world.c.classes.create(teacher_id="t", tenant_id=None, name="Spanish")
+    world.c.classes.join(world.learner, created.join_code, tenant_id=None)
+    world.c.classes.repository.set_lesson_approval(created.class_id, True)
+    task, _ = world.c.task_service.enqueue_task(request=LEARNER["request"], learner_id=world.learner, user_id="u1")
+    world.c.orchestrator._tasks.request_control(world.task_id, cancel=True)  # the fixture's own lesson
+    world.task_id = task.task_id
+    await interrupted(world, monkeypatch)
+    calls, paid = world.calls(), world.paid()
+    world.c.classes.remove(created.class_id, world.learner)
+    world.clock.offset += AHEAD
+    await world.c.task_worker.drain()
+    assert world.task().status == TaskStatus.CANCELLED
+    assert (world.calls(), world.paid(), world.reused()) == (calls, paid, 0)
+    world.c.task_worker.sweep()
+    assert world.stored() == []
+
+
 # --- what cannot be, or must not be, reused --------------------------------------------------------------------------
 
 

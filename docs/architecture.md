@@ -209,11 +209,13 @@ fencing and checkpoints above still apply unchanged.
   lost with it. Each text, image and speech answer to a task worker is stored in the object store as soon as it
   arrives, before it is settled, parsed or validated, under a key made of the task, the step, the provider chain with
   its configuration and the whole request (`provider-results/<task>/...`). The same request made again by the same
-  step gets that answer (`provider.result_reused`): nothing is sent, reserved or charged. The answers are deleted once
+  step gets that answer (`provider.result_reused`): nothing is sent, reserved or charged. Identical requests a step
+  makes at the same time wait for the first one's answer. The answers are deleted once
   the step's checkpoint commits, or when its output was rejected (a retry then asks for a new one); the sweeper deletes
   those of finished tasks and those older than a week.
   What stays possible, because no provider used here offers idempotent requests: a worker that dies between the
-  provider accepting a request and the answer being stored, a lost response, or an object store that refuses the
+  provider accepting a request and the answer being stored, a worker that is taken over while its request is on its
+  way, a lost response, or an object store that refuses the
   write together with a lost checkpoint. The request is then sent again, within the attempt limits and the budget, and
   may be paid for twice. Generated video, teaching turns and answers graded outside a task do not use this store.
 - **Failure handling.** `TaskBusy` (another worker's live task lease, e.g. the dead worker's, still running out)

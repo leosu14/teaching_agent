@@ -191,10 +191,9 @@ class ManagedLLMProvider(_Delegating, LLMProvider):
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         slot = self._slot(request)
-        kept = slot.claim() if slot is not None else None
-        if kept is not None:
-            return kept
+        return await self._send(request, slot) if slot is None else await slot.once(lambda: self._send(request, slot))
 
+    async def _send(self, request: LLMRequest, slot: ResultSlot[LLMResponse] | None) -> LLMResponse:
         def usage(response: LLMResponse, request_id: str) -> ProviderUsage:
             priced_as = pricing_model(request.model, response.model)
             cost = self._cost(priced_as, response.usage) if self._cost and priced_as else None
@@ -241,10 +240,10 @@ class ManagedTTSProvider(_Delegating, TTSProvider):
     async def synthesize(self, request: ProviderSpeechRequest) -> SynthesizedSpeech:
         slot = self._chain.invoker.result_slot(Capability.TTS, "synthesize", self.providers, request,
                                                SynthesizedSpeech)
-        kept = slot.claim() if slot is not None else None
-        if kept is not None:
-            return kept
+        return await self._send(request, slot) if slot is None else await slot.once(lambda: self._send(request, slot))
 
+    async def _send(self, request: ProviderSpeechRequest,
+                    slot: ResultSlot[SynthesizedSpeech] | None) -> SynthesizedSpeech:
         def usage(p: TTSProvider, speech: SynthesizedSpeech, request_id: str) -> ProviderUsage:
             u = speech.usage
             # the configured price of the characters billed (the provider's own estimate when none is configured)
@@ -344,9 +343,9 @@ class ManagedImageGenerationProvider(_Delegating, ImageGenerationProvider):
 
     async def generate(self, request: ProviderImageRequest) -> GeneratedImage:
         slot = self._chain.invoker.result_slot(Capability.IMAGE, "generate", self.providers, request, GeneratedImage)
-        kept = slot.claim() if slot is not None else None
-        if kept is not None:
-            return kept
+        return await self._send(request, slot) if slot is None else await slot.once(lambda: self._send(request, slot))
+
+    async def _send(self, request: ProviderImageRequest, slot: ResultSlot[GeneratedImage] | None) -> GeneratedImage:
         bound = len(request.prompt.encode("utf-8")) + TOKENS_PER_REQUEST
         reserved = self.image_cost(1, bound)
 
