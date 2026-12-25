@@ -103,9 +103,9 @@ def kill_after_outcome_write(world: World, monkeypatch) -> list:
     return failed
 
 
-def fail_outcome_write(world: World, monkeypatch) -> list:
-    """The write of the state the run ended in, and each time it is made again; the one that starts the resume (it
-    still has its old state) works."""
+def fail_outcome_write(world: World, monkeypatch, end: TaskStatus) -> list:
+    """The write of the state the run ended in, and each time it is made again in place (PAUSED never is: that write
+    clears the pause request); the one that starts the resume (it still has its old state) works."""
     seen, orchestrator = [], world.c.orchestrator
     orchestrator._save_retries = (0.0, 0.0, 0.0)
 
@@ -114,7 +114,7 @@ def fail_outcome_write(world: World, monkeypatch) -> list:
         return task.status in STOPPED and TaskStatus.RUNNING in seen
 
     return fail_once(monkeypatch, orchestrator._tasks, "save", lost("UPDATE tasks"), is_outcome,
-                     times=1 + len(orchestrator._save_retries))
+                     times=1 if end == TaskStatus.PAUSED else 1 + len(orchestrator._save_retries))
 
 
 async def drain_through(world: World, *errors: type[BaseException]) -> None:
@@ -150,9 +150,9 @@ async def check_interrupted_run_continues(world: World, monkeypatch, end: TaskSt
     asked for during it, and repeats no completed step."""
     service = world.c.task_service
     task_id = await resume_ending(world, monkeypatch, end)
-    failed = fail_outcome_write(world, monkeypatch)
+    failed = fail_outcome_write(world, monkeypatch, end)
     await world.c.task_worker.drain()
-    assert len(failed) == 4
+    assert len(failed) == (1 if end == TaskStatus.PAUSED else 4)
     task, job = service.get(task_id), service.job(task_id)
     assert task.status not in STOPPED and (job.status, job.attempts) == (JobStatus.QUEUED, 1)
     calls, spent = dict(world.llm.calls), world.c.spend.entries(task_id=task_id)

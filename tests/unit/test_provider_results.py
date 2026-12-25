@@ -90,6 +90,16 @@ async def test_a_fallbacks_answer_is_found_before_the_primary_is_asked_again(inv
     assert again.usage.summary.llm_calls == 1  # counted in the summary that lacked it
 
 
+async def test_an_undisturbed_call_reads_nothing_from_the_store_for_its_fallbacks(invoker, monkeypatch) -> None:
+    """A lookup in a bucket is a network request: none is made for an answer the task cannot have."""
+    reads, objects = [], invoker.results._objects
+    real = objects.get_key
+    monkeypatch.setattr(objects, "get_key", lambda key: reads.append(key) or real(key))
+    router = ModelRouter(routing(("p1", "m1"), ("p2", "m2")), {"p1": llm(invoker, "p1"), "p2": llm(invoker, "p2")})
+    await complete(router, worker_scope())
+    assert reads == []
+
+
 async def test_only_the_same_request_of_the_same_step_is_reused(invoker) -> None:
     provider = llm(invoker, "p1")
     request = LLMRequest(model="m1", system="s", messages=[LLMMessage(role="user", content="hi")],
