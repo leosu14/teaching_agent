@@ -214,7 +214,7 @@ accepted submission, ever and for all lessons: a reservation is refused, in its 
 under the key is `reserved`, `unknown` or `settled`.
 
 **Generated video.** A submission is retried, or sent to the fallback provider, only after a clear refusal: a rate
-limit, or a connection that was never made. After anything else that may have made a job (a timeout, a lost
+limit, or a connection that was never made (a connect timeout included). After anything else that may have made a job (a timeout, a lost
 connection, HTTP 408 or any 5xx including 503, a vendor error code we do not know) it is `unknown` with its estimate
 charged, and no lesson submits that clip again: the slide is shown instead. MiniMax offers neither idempotent
 submission nor a lookup by our own id, so such a clip may be paid for and lost. The entry of an accepted submission

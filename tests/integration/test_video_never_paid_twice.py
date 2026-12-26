@@ -17,6 +17,7 @@ from app.schemas.common import utcnow
 from app.schemas.spend import SpendState
 from app.schemas.task import TaskStatus
 from app.services.container import build_container
+from app.storage.orm import SpendEntryRow
 from app.tools.video.generation import LEDGER, GeneratedVideoService
 from tests.integration.test_generative_video_flow import FIXTURES, finish, generation, start
 
@@ -163,33 +164,63 @@ async def test_a_lost_record_is_rebuilt_from_the_spend_ledger_for_a_later_lesson
     assert vendor.per_clip == [1, 1] and len(generation(other).assets) == CLIPS
 
 
-async def test_a_lesson_that_loses_the_race_uses_the_winners_job(world, monkeypatch) -> None:
-    """Another lesson submits the same clip between this lesson's look into the ledgers and its reservation."""
-    vendor = Vendor()
-    c = world(vendor)
+def another_lesson_submits_first(monkeypatch) -> None:
+    """Another lesson's whole submission happens between this lesson's look into the ledgers and its reservation."""
     real, raced = GeneratedVideoService.submit, []
 
-    async def submit(self, segment, key):
+    async def submit(self, segment, key, spend_key=None):
         if not raced:
             raced.append(1)
-            await real(self, segment, key)  # the other lesson, whose record this one has not seen
-            monkeypatch.setattr(GeneratedVideoService, "lookup", unseen(GeneratedVideoService.lookup))
-        return await real(self, segment, key)
-
-    def unseen(lookup):
-        left = [1]
-
-        def patched(self, key):
-            found = lookup(self, key)
-            if left[0]:
-                left[0] -= 1
-                return found.model_copy(update={"job": None})
-            return found
-        return patched
+            await real(self, segment, key, spend_key)
+        return await real(self, segment, key, spend_key)
 
     monkeypatch.setattr(GeneratedVideoService, "submit", submit)
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["the winner's record is there", "only its spend entry"])
+async def test_a_lesson_that_loses_the_race_uses_the_winners_job(world, monkeypatch, recorded) -> None:
+    vendor = Vendor()
+    c = world(vendor)
+    if not recorded:
+        once(monkeypatch, GeneratedVideoService, "remember", OSError("the object store is down"), times=3)
+    another_lesson_submits_first(monkeypatch)
     task = await finish(c, await start(c))
     assert vendor.per_clip == [1, 1] and len(generation(task).assets) == CLIPS
+
+
+async def test_the_race_after_a_failed_job_also_submits_once(world, monkeypatch) -> None:
+    vendor = Vendor(fail_job=True)
+    c = world(vendor)
+    await finish(c, await start(c))
+    vendor.fail_job = False
+    another_lesson_submits_first(monkeypatch)
+    task = await finish(c, await start(c, learner_id="second"))
+    assert vendor.per_clip == [2, 2] and len(generation(task).assets) == CLIPS
+
+
+async def test_a_damaged_record_is_rebuilt_from_the_spend_ledger(world) -> None:
+    vendor = Vendor()
+    c = world(vendor)
+    await finish(c, await start(c))
+    for entry in submissions(c):
+        c.artifacts.put_record(LEDGER, entry.idempotency_key, {"job": {"job_id": "x"}})
+    other = await finish(c, await start(c, learner_id="another-learner"))
+    assert vendor.per_clip == [1, 1] and len(generation(other).assets) == CLIPS
+
+
+async def test_an_unclear_attempt_of_an_earlier_version_still_blocks_a_clip_whose_later_job_failed(world) -> None:
+    """Before #96 an unclear attempt was sent again under the same key, so both can stand beside a failed job."""
+    vendor = Vendor(fail_job=True)
+    c = world(vendor)
+    await finish(c, await start(c))
+    for entry in submissions(c):
+        with c.spend._sessions.begin() as s:
+            row = s.get(SpendEntryRow, entry.entry_id)
+            values = {col.name: getattr(row, col.name) for col in SpendEntryRow.__table__.columns}
+            s.add(SpendEntryRow(**{**values, "entry_id": f"old_{entry.entry_id}"[:64], "attempt": 2,
+                                   "state": SpendState.UNKNOWN.value, "vendor_request_id": None}))
+    other = await finish(c, await start(c, learner_id="another-learner"))
+    assert vendor.per_clip == [1, 1] and not generation(other).assets
 
 
 async def test_a_clip_whose_job_failed_can_be_submitted_once_more_per_failure(world) -> None:

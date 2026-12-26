@@ -34,6 +34,10 @@ class ProviderTimeout(ProviderError, TimeoutError):
     """The provider did not answer within the configured timeout."""
 
 
+class ProviderConnectTimeout(ProviderTimeout):
+    """No connection was made within the timeout: the request was never sent."""
+
+
 class ProviderRateLimit(ProviderError):
     """The provider rejected the call for exceeding a rate or quota limit (HTTP 429)."""
 

@@ -23,6 +23,7 @@ from app.observability.redaction import redact_text, register_secret
 from app.providers.core.base import current_request_id
 from app.providers.core.errors import (
     ProviderAuthenticationError,
+    ProviderConnectTimeout,
     ProviderError,
     ProviderInvalidRequest,
     ProviderOfflineError,
@@ -156,6 +157,9 @@ class HttpClient:
                     status, resp_headers = response.status_code, response.headers
         except ProviderError:
             raise
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise self._error(ProviderConnectTimeout, f"no connection after {self.timeout_seconds}s "
+                                                      f"({type(exc).__name__})") from None
         except httpx.TimeoutException as exc:
             raise self._error(ProviderTimeout, f"timed out after {self.timeout_seconds}s "
                                                f"({type(exc).__name__})") from None

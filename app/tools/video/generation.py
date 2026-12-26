@@ -28,6 +28,8 @@ import json
 import logging
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from app.artifacts.service import ArtifactService
 from app.observability.scope import ExecutionScope
 from app.providers.core.errors import ProviderError
@@ -122,7 +124,11 @@ class GeneratedVideoService:
 
     def lookup(self, key: str) -> GenerationLookup:
         record = self._record(key)
-        job = VideoGenerationJob.model_validate(record["job"]) if record.get("job") else None
+        try:
+            job = VideoGenerationJob.model_validate(record["job"]) if record.get("job") else None
+        except ValidationError:  # damaged: like a lost record, the spend ledger decides
+            logger.warning("the record of video generation %s is not a valid job; ignoring it", key)
+            job = None
         raw = StoredObject.model_validate(record["raw"]) if record.get("raw") else None
         if raw is not None:  # held for this task first, so that a deletion cannot remove it before it is used
             raw = self.artifacts.reuse_object(raw)
@@ -143,25 +149,29 @@ class GeneratedVideoService:
             return key
         return f"{key}:{hashlib.sha256(ended.provider_job_id.encode('utf-8')).hexdigest()[:16]}"
 
-    def known_job(self, segment: VideoSegmentPlan, key: str, scope: ExecutionScope) -> VideoGenerationJob | None:
-        """The job of an earlier submission of this clip, by any lesson; None when it may be submitted. Raises
+    def known_job(self, segment: VideoSegmentPlan, key: str,
+                  scope: ExecutionScope) -> tuple[VideoGenerationJob | None, str]:
+        """The job of an earlier submission of this clip, by any lesson, or None when it may be submitted, and the
+        spend key to submit it under. That key comes from the very record this decision was made on: read again later,
+        the record could name a job another lesson has just submitted, and lead to a key of its own. Raises
         SubmissionUnclear when an earlier submission may have been accepted and its job is not known."""
         recorded = self.lookup(key).job
         if recorded is not None and recorded.status in REUSABLE:
-            return recorded
+            return recorded, key
+        spend_key = self.spend_key(key, recorded)
         store = scope.usage.account.store
-        entries = store.entries(idempotency_key=self.spend_key(key, recorded))
+        entries = store.entries(idempotency_key=spend_key)
         paid = [e for e in entries if e.state == SpendState.SETTLED and e.vendor_request_id]
         if paid:
             job = self._recovered(paid[-1], segment, key)
             self._remember_submitted(job)
-            return job
+            return job, spend_key
         if recorded is not None:  # attempts from before the ended job, by a version that sent unclear ones again
             entries += [e for e in store.entries(idempotency_key=key) if e.state != SpendState.SETTLED]
         if any(e.state in MAYBE_ACCEPTED for e in entries):
             raise SubmissionUnclear(f"an earlier submission of this clip to '{entries[-1].provider}' may have been "
                                     "accepted; it is not sent again")
-        return None
+        return None, spend_key
 
     @staticmethod
     def _recovered(entry: SpendEntry, segment: VideoSegmentPlan, key: str) -> VideoGenerationJob:
@@ -171,10 +181,11 @@ class GeneratedVideoService:
                                   request=segment.request(), generation_key=key, model=entry.model,
                                   created_at=entry.created_at, metadata={"recovered": True})
 
-    async def submit(self, segment: VideoSegmentPlan, key: str) -> VideoGenerationJob:
+    async def submit(self, segment: VideoSegmentPlan, key: str, spend_key: str | None = None) -> VideoGenerationJob:
+        """Submit the clip under the spend key `known_job` gave (by default, that of a clip never submitted)."""
         request = segment.request()
         self.provider.check(request)
-        job = await self.provider.submit(request, generation_key=self.spend_key(key, self.lookup(key).job))
+        job = await self.provider.submit(request, generation_key=spend_key or key)
         job = job.model_copy(update={"generation_key": key, "job_id": job_id_for(key)})
         self._remember_submitted(job)
         return job
@@ -342,13 +353,13 @@ class VideoGenerationSubmitTool(Tool[GenerationSubmitRequest, VideoGenerationJob
         segment = data.segment
         key = data.generation_key or self._service.generation_key(segment)
         try:
-            known = self._service.known_job(segment, key, scope)
+            known, spend_key = self._service.known_job(segment, key, scope)
             if known is not None:
                 return self._reused(known, segment, scope)
             try:
-                job = await self._service.submit(segment, key)
+                job = await self._service.submit(segment, key, spend_key)
             except SpendInFlight as exc:  # another lesson submitted the same clip since: nothing was sent here
-                known = self._service.known_job(segment, key, scope)
+                known, _ = self._service.known_job(segment, key, scope)
                 if known is None:
                     raise SubmissionUnclear(str(exc)) from exc
                 return self._reused(known, segment, scope)

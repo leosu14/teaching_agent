@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Generic, TypeVar
 
 from app.providers.core.base import Provider
-from app.providers.core.errors import ProviderError, ProviderTimeout, ProviderUnavailable
+from app.providers.core.errors import ProviderConnectTimeout, ProviderError, ProviderTimeout, ProviderUnavailable
 from app.providers.core.invoker import ProviderInvoker, is_unclear
 from app.providers.core.results import ResultSlot
 from app.providers.image.base import GeneratedImage, ImageGenerationProvider, ProviderImageRequest
@@ -433,7 +433,7 @@ async def _submit_once(provider: VideoGenerationProvider, request: VideoGenerati
         return await provider.submit(request, generation_key=generation_key)
     except ProviderError as exc:
         if exc.transient and exc.possibly_billed is None and isinstance(exc, (ProviderTimeout, ProviderUnavailable)):
-            exc.possibly_billed = True
+            exc.possibly_billed = not isinstance(exc, ProviderConnectTimeout)
         raise
     except TimeoutError:
         raise  # typed as ProviderTimeout by the invoker: unclear
