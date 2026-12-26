@@ -680,7 +680,7 @@ function activeCycles(cycles) {
 
 function dueSoon(assignments, now = Date.now()) {
   return assignments.filter((a) => a.assignment_status === "ACTIVE" && a.progress.status !== "COMPLETED"
-    && a.progress.status !== "NOT_ASSIGNED" && new Date(a.due_at).getTime() - now < DUE_SOON_DAYS * 86400000)
+    && a.progress.status !== "NOT_ASSIGNED" && new Date(a.due_at).getTime() - now <= DUE_SOON_DAYS * 86400000)
     .sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
 }
 

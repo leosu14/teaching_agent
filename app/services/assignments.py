@@ -96,7 +96,8 @@ class AssignmentService:
                      teacher_id: str) -> tuple[AssignmentView, bool]:
         """Create the assignment and give it to every learner on the roster. Returns (view, created). The same
         idempotency key (or, without one, the same content) returns the stored assignment, and completes its
-        materialization; a key used for different content is AssignmentConflict (409)."""
+        materialization; a key used for different content is AssignmentConflict (409). A new assignment's deadline must
+        not have passed (InvalidAssignment); repeating the create of a stored one still works after its deadline."""
         framework = data.framework_id or self._framework(data.domain)
         if framework not in self._memory.frameworks.ids():
             raise InvalidAssignment(f"unknown level framework {framework!r}")
@@ -109,7 +110,7 @@ class AssignmentService:
             assignment_id=assignment_id, class_id=classroom.class_id, created_by=teacher_id, title=data.title,
             description=data.description, domain=data.domain, framework_id=framework, target_level=data.target_level,
             topics=topics, target_concepts=targets, due_at=data.due_at, created_at=now, updated_at=now)
-        stored, created = self.repository.create(assignment)
+        stored, created = self._store(assignment, now)
         if not created and not self._same(stored, assignment):
             raise AssignmentConflict("this idempotency key was used for a different assignment")
         while not created and not stored.is_active and data.idempotency_key is None:
@@ -117,13 +118,20 @@ class AssignmentService:
             # Its id follows from the cancelled one's, so a repeated request finds it again.
             assignment = assignment.model_copy(update={"assignment_id": stable_id("asg", stored.assignment_id,
                                                                                     "after-cancel")})
-            stored, created = self.repository.create(assignment)
+            stored, created = self._store(assignment, now)
         if created:
             self._emit(EventType.ASSIGNMENT_CREATED, stored, targets=len(targets), topics=len(topics))
         if stored.is_active:
             for member in self._classes.members(classroom.class_id):
                 await self._materialize(stored, member.learner_id, "created")
         return self._summary(stored, self._clock()), created
+
+    def _store(self, assignment: ClassAssignment, now: datetime) -> tuple[ClassAssignment, bool]:
+        """(the stored assignment, whether it is new). Only a new one is held to a deadline that has not passed
+        (exactly at it is not past, as for OVERDUE)."""
+        if now > assignment.due_at and self.repository.get(assignment.assignment_id) is None:
+            raise InvalidAssignment("The due date has already passed. Choose a later date and time.")
+        return self.repository.create(assignment)
 
     def for_class(self, classroom: Classroom, *, as_of: datetime | None = None) -> list[AssignmentView]:
         when = as_of or self._clock()
@@ -342,12 +350,12 @@ class AssignmentService:
         (D1, D6). InvalidAssignment for an unknown course, topic or level."""
         graph = await self._curriculum.graph(data.domain)
         if len(graph) == 0:
-            raise InvalidAssignment(f"the knowledge base has no course for {data.domain!r}")
+            raise InvalidAssignment(f'There is no course for "{data.domain}".')
         if data.target_level:
             try:
                 targets, _ = await self._curriculum.resolve_targets(data.domain, [], data.target_level, framework)
             except InvalidGoal as exc:
-                raise InvalidAssignment(str(exc)) from exc
+                raise InvalidAssignment(f'The {data.domain} course has no level "{data.target_level}" to assign.') from exc
             topics: list[AssignedTopic] = []
         else:
             by_topic: dict[str, list[str]] = {}
@@ -357,13 +365,14 @@ class AssignmentService:
             names = {c.topic.casefold(): c.topic for c in graph.concepts() if c.topic}
             unknown = [t for t in data.topics if t.casefold() not in by_topic]
             if unknown:
-                raise InvalidAssignment(f"the {data.domain} course has no topics {unknown}")
+                missing = ", ".join(f'"{t}"' for t in unknown)
+                raise InvalidAssignment(f"The {data.domain} course has no topic called {missing}.")
             topics = [AssignedTopic(topic=names[t.casefold()], concept_ids=graph.order(by_topic[t.casefold()]))
                       for t in data.topics]
             targets = list(dict.fromkeys(c for t in topics for c in t.concept_ids))
         if len(targets) > TARGETS_MAX:
-            raise InvalidAssignment(f"the assignment covers {len(targets)} concepts; at most {TARGETS_MAX} can be "
-                                    "assigned at once")
+            raise InvalidAssignment(f"This covers {len(targets)} skills, and one assignment can cover at most "
+                                    f"{TARGETS_MAX}. Choose fewer topics or a lower level.")
         return topics, targets
 
     @staticmethod

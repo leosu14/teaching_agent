@@ -133,20 +133,29 @@ class CreateAssignment(Schema):
     def _utc(cls, value: datetime) -> datetime:
         return utc(value)
 
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Give the assignment a title.")
+        return value
+
     @field_validator("topics")
     @classmethod
     def _topics(cls, value: list[str]) -> list[str]:
         cleaned = [t.strip() for t in value]
         if any(not t or len(t) > 200 for t in cleaned):
-            raise ValueError("each topic needs 1 to 200 characters")
+            raise ValueError("Each topic needs a name of 1 to 200 characters.")
         if len({t.casefold() for t in cleaned}) != len(cleaned):
-            raise ValueError("topics must be unique")
+            raise ValueError("Each topic can be chosen only once.")
         return cleaned
 
     @model_validator(mode="after")
     def _one_target(self) -> CreateAssignment:
-        if bool(self.target_level) == bool(self.topics):
-            raise ValueError("an assignment needs exactly one target: a target level, or course topics")
+        if self.target_level and self.topics:
+            raise ValueError("Choose either topics or a level for the assignment, not both.")
+        if not self.target_level and not self.topics:
+            raise ValueError("Choose at least one topic, or a level, for the assignment.")
         return self
 
 
@@ -257,7 +266,8 @@ class AssignmentNotFound(Exception):
 
 
 class InvalidAssignment(ValueError):
-    """The target cannot be resolved: an unknown domain, level or topic (422)."""
+    """The target cannot be resolved (an unknown domain, level or topic), or a new assignment's deadline has already
+    passed (422). The message is shown to the teacher as it is."""
 
 
 class GoalLocked(Exception):
