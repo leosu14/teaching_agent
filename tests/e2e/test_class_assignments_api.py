@@ -188,6 +188,7 @@ def test_a_repeated_create_completes_a_materialization_that_stopped_part_way(wor
     ({"topics": []}, "at least one topic, or a level"),
     ({"topics": ["no such topic"]}, "no topic called"),
     ({"topics": [], "target_level": "Z9", "framework_id": "cefr"}, "no level"),
+    ({"topics": [f"topic {i}" for i in range(51)]}, "at most 50 topics"),
     ({"title": " \t "}, "Give the assignment a title."),
     ({"due_at": "2020-01-01T10:00:00+09:00"}, "due date has already passed"),
     ({"domain": "klingon"}, "no course"),

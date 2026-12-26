@@ -1040,7 +1040,8 @@ async function renderClass(classId, opts = {}) {
     if (section === "lessons" && opts.decided) decided = await decidedLessons(classId);
   } catch (err) {
     if (err.status === 401) return;
-    return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }), errorBox(err));
+    return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }),
+      opts.created ? createdNotice(classId, opts.created) : null, errorBox(err)); // created, though the page cannot reload
   }
   // a repaint after a change stays on the view, without moving focus to its heading
   const again = onThisView((more) => renderClass(classId, { ...opts, focus: null, ...more }));
@@ -1255,27 +1256,35 @@ function assignmentList(classId, items) {
         h("span", { class: "muted", "data-testid": "assignment-totals" }, assignmentTotals(a.totals)))))))));
 }
 
-// What a create did, above the list: who has the assignment now, and what they do next. An empty class has nobody.
+// What a create did, above the list: who has the assignment now, and what they do next. `not_assigned`: on the
+// roster, but the course no longer has the topics (D12). An empty class has nobody.
 function createdNotice(classId, a) {
-  const given = a.totals.learners - a.totals.not_assigned;
+  const { learners, not_assigned: without } = a.totals;
+  const given = learners - without;
   return h("div", { class: "notice info", id: "assignment-created", role: "status", tabindex: "-1", "data-testid": "assignment-created" },
     h("strong", {}, "Assignment created: ", h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}` }, a.title)),
-    given
-      ? [h("p", { "data-testid": "created-count" }, `Assigned to ${plural(given, "current learner")}, due ${fmtDate(a.due_at)}.`),
+    without ? h("p", { "data-testid": "created-without" }, `${plural(without, "learner")} could not get it: the course no longer has its topics.`) : null,
+    given ? [h("p", { "data-testid": "created-count" }, `Assigned to ${plural(given, "current learner")}, due ${fmtDate(a.due_at)}.`),
         h("p", {}, "Next, let them know: they are not notified. ", PLAN_FIRST)]
-      : [h("p", { "data-testid": "created-count" }, "No learner has it yet, because this class is empty."),
+      : learners ? null : [h("p", { "data-testid": "created-count" }, "No learner has it yet, because this class is empty."),
         h("p", {}, `Learners who join get it then, due ${fmtDate(a.due_at)}. Share the class's join code to add them.`)]);
 }
 
-const PLAN_FIRST = "Each learner opens Today and presses \"Plan my path\" before any lesson is generated. " +
-  "Learners who already have a path press \"Start\" instead.";
+const PLAN_FIRST = "Each learner opens Today and presses \"Plan my path\", then \"Start\": no lesson is generated before that. " +
+  "Learners who already have a path only press \"Start\".";
 
 function assignmentsView(d, courses, again, created) {
   const { classId, assignments } = d;
   const formId = "new-assignment-form";
   const notice = created ? createdNotice(classId, created) : null;
   // the next submit takes the last confirmation away: only what was just created is ever confirmed
-  const form = newAssignmentForm(classId, courses, (view) => again({ created: view }), () => { if (notice) notice.remove(); });
+  const form = newAssignmentForm(classId, courses, (view) => again({ created: view }), () => { if (notice) notice.remove(); },
+    async () => {
+      const now = assignmentList(classId, await get(`/classes/${enc(classId)}/assignments`));
+      list.replaceWith(now);
+      list = now;
+    });
+  let list = assignmentList(classId, assignments);
   form.id = formId;
   const open = !assignments.length; // nothing assigned yet: the form is the next step
   form.hidden = !open;
@@ -1292,11 +1301,12 @@ function assignmentsView(d, courses, again, created) {
     },
   }, "New assignment");
   return [h("div", { class: "row spread section-head" }, h("h2", { id: "assignments", text: "Assignments" }), toggle),
-    notice, form, assignmentList(classId, assignments)];
+    notice, form, list];
 }
 
-// `done(view)` after a new assignment was created; `sending()` when one is about to be submitted.
-function newAssignmentForm(classId, courses, done, sending) {
+// `done(view)` after a new assignment was created; `sending()` when one is about to be submitted;
+// `refresh()` when the class turned out to have an assignment that the list may not show yet.
+function newAssignmentForm(classId, courses, done, sending, refresh) {
   const feedback = h("div", { id: "assignment-feedback", class: "form-feedback" }); // next to the button, so it is seen on a phone too
   const title = h("input", { type: "text", id: "assignment-title", maxlength: 200, required: true, "data-testid": "assignment-title" });
   const description = h("textarea", { id: "assignment-description", maxlength: 2000, rows: 2, "data-testid": "assignment-description" });
@@ -1334,13 +1344,18 @@ function newAssignmentForm(classId, courses, done, sending) {
   kind.addEventListener("change", fillTargets);
   if (courses.length) subject.addEventListener("change", fillTargets); // a course's own topics and levels
   fillTargets();
-  // What is missing, in the form's order, each field marked. Focus stays on the button: the message is beside it.
+  // Beside the button, and into view: Enter in the title field submits from far above it.
+  const say = (node) => {
+    feedback.replaceChildren(node);
+    feedback.scrollIntoView({ block: "nearest" });
+  };
+  // What is missing, in the form's order, each field marked. Focus stays where it is.
   const problems = (body, when) => {
     const found = [];
     const check = (field, ok, text) => {
-      if (field) {
+      if (field) { // a fieldset is only described: aria-invalid is not for groups
         if (ok) { field.removeAttribute("aria-invalid"); field.removeAttribute("aria-describedby"); }
-        else { field.setAttribute("aria-invalid", "true"); field.setAttribute("aria-describedby", "assignment-feedback"); }
+        else { if (field.tagName !== "FIELDSET") field.setAttribute("aria-invalid", "true"); field.setAttribute("aria-describedby", "assignment-feedback"); }
       }
       if (!ok) found.push(text);
     };
@@ -1373,7 +1388,7 @@ function newAssignmentForm(classId, courses, done, sending) {
         }
         const missing = problems(body, when);
         if (missing.length) {
-          feedback.replaceChildren(h("div", { class: "error", role: "alert", "data-testid": "error" },
+          say(h("div", { class: "error", role: "alert", "data-testid": "error" },
             missing.length === 1 ? missing[0] : h("ul", {}, missing.map((t) => h("li", {}, t)))));
           return;
         }
@@ -1382,13 +1397,14 @@ function newAssignmentForm(classId, courses, done, sending) {
           const { status, data } = await post(`/classes/${enc(classId)}/assignments`, body, { whole: true });
           if (status === 201) return done(data);
           // 200: the same assignment was already there. Nothing new was made, so nothing is confirmed.
-          feedback.replaceChildren(h("div", { class: "notice", role: "alert", "data-testid": "assignment-duplicate" },
+          say(h("div", { class: "notice", role: "alert", "data-testid": "assignment-duplicate" },
             "No new assignment was created. This class already has this one: ",
             h("a", { href: `#/class/${enc(classId)}/assignment/${enc(data.assignment_id)}` }, data.title),
             `, due ${fmtDate(data.due_at)}. To assign it again, change the title, instructions, topics or level, or due date.`));
           button.disabled = false;
+          refresh().catch(() => {}); // made in another tab, or by an earlier try whose answer was lost
         } catch (err) {
-          feedback.replaceChildren(errorBox(err));
+          say(errorBox(err));
           button.disabled = false;
         }
       },

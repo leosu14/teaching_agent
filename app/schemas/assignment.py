@@ -124,7 +124,7 @@ class CreateAssignment(Schema):
     domain: str = Field(min_length=1, max_length=128)
     framework_id: str | None = Field(default=None, min_length=1, max_length=64)
     target_level: str | None = Field(default=None, min_length=1, max_length=32)
-    topics: list[str] = Field(default_factory=list, max_length=TOPICS_MAX)
+    topics: list[str] = Field(default_factory=list)  # at most TOPICS_MAX
     due_at: AwareDatetime  # a naive time is refused (422): it names no instant (D3)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -143,6 +143,8 @@ class CreateAssignment(Schema):
     @field_validator("topics")
     @classmethod
     def _topics(cls, value: list[str]) -> list[str]:
+        if len(value) > TOPICS_MAX:
+            raise ValueError(f"One assignment can have at most {TOPICS_MAX} topics. Choose fewer.")
         cleaned = [t.strip() for t in value]
         if any(not t or len(t) > 200 for t in cleaned):
             raise ValueError("Each topic needs a name of 1 to 200 characters.")

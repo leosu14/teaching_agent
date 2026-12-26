@@ -322,3 +322,65 @@ def test_an_empty_class_is_not_told_that_learners_got_it(world, open_page) -> No
     text = page.get_by_test_id("assignment-created").inner_text()
     assert "No learner has it yet, because this class is empty." in text and "Learners who join get it then" in text
     assert "Assigned to" not in text and page.problems == []
+
+
+def test_enter_in_the_title_brings_the_message_into_view(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, viewport=PHONE, courses=[COURSE])
+    page.get_by_test_id("assignment-title").fill("The preterite")
+    page.get_by_test_id("assignment-title").press("Enter")  # the keyboard's Go: the button is far below the screen
+    page.get_by_test_id("error").wait_for()
+    assert page.get_by_test_id("error").inner_text() == "Choose at least one topic."
+    assert in_view(page, "error")
+
+
+def test_a_retry_after_a_lost_answer_shows_the_assignment_it_made(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+    lost = []
+
+    def lose_the_first_answer(route) -> None:
+        if route.request.method == "POST" and not lost:
+            lost.append(route.fetch().status)  # the server made it, and the answer never arrives
+            return route.abort()
+        route.continue_()
+
+    page.route("**/assignments", lose_the_first_answer)
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("error").wait_for()
+    assert lost == [201] and page.get_by_test_id("assignment-row").count() == 0
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-duplicate").wait_for()
+    page.get_by_test_id("assignment-row").wait_for()  # the list under the message shows it too
+    assert page.get_by_test_id("assignment-created").count() == 0
+
+
+@pytest.mark.parametrize("totals, says, never", [
+    ({"learners": 3, "not_assigned": 1}, ["Assigned to 2 current learners", "1 learner could not get it"], "empty"),
+    ({"learners": 1, "not_assigned": 1}, ["1 learner could not get it"], "empty"),
+])
+def test_the_confirmation_counts_only_learners_who_got_it(world, open_page, totals, says, never) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+
+    def answer(route) -> None:
+        if route.request.method != "POST":
+            return route.continue_()
+        made = route.fetch()
+        route.fulfill(response=made, json={**made.json(), "totals": totals})
+
+    page.route("**/assignments", answer)
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-created").wait_for()
+    text = page.get_by_test_id("assignment-created").inner_text()
+    assert all(s in text for s in says) and never not in text
+    assert ("Assigned to" in text) == (totals["learners"] > totals["not_assigned"])
+
+
+def test_a_new_assignment_is_confirmed_even_when_the_page_cannot_reload(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+    page.get_by_test_id("assignment-title").wait_for()
+    page.route("**/dashboard", lambda r: r.fulfill(status=503, json={}))
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("error").wait_for()
+    assert "Assigned to 1 current learner" in page.get_by_test_id("assignment-created").inner_text()

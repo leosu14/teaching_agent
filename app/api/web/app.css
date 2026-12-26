@@ -592,6 +592,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; 
 .notice h4 + ul { margin-top: var(--space-2); }
 /* The New assignment form: what happens next, then what came of the last submit, then its button. */
 .assign-next, .form-feedback { margin: var(--space-4) 0; }
+.form-feedback { scroll-margin: 96px 0 var(--space-4); } /* clear of the sticky header */
 .form-feedback:empty { margin: 0; }
 .form-feedback .error { margin: 0; }
 
