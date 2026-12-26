@@ -1261,7 +1261,7 @@ function assignmentList(classId, items) {
 function createdNotice(classId, a) {
   const { learners, not_assigned: without } = a.totals;
   const given = learners - without;
-  return h("div", { class: "notice info", id: "assignment-created", role: "status", tabindex: "-1", "data-testid": "assignment-created" },
+  return h("div", { class: "notice info assign-next", id: "assignment-created", role: "status", tabindex: "-1", "data-testid": "assignment-created" },
     h("strong", {}, "Assignment created: ", h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}` }, a.title)),
     without ? h("p", { "data-testid": "created-without" }, `${plural(without, "learner")} could not get it: the course no longer has its topics.`) : null,
     given ? [h("p", { "data-testid": "created-count" }, `Assigned to ${plural(given, "current learner")}, due ${fmtDate(a.due_at)}.`),
