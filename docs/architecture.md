@@ -1361,6 +1361,9 @@ on it unchanged (`app/schemas/assignment.py`, `app/services/assignments.py`).
   roster, and the teacher's later changes and cancellation no longer reach it. Joining again locks it again and
   brings its title, description and deadline back to the assignment's, while the assignment is open; an open goal of
   an assignment cancelled while they were away stays theirs, unlocked.
+- **A deadline that has passed.** A new assignment is refused (422) when its `due_at` is before now (exactly now is
+  not, as for `OVERDUE`). Repeating the create of a stored one still works after its deadline, late joiners still get
+  it, and a teacher's change of `due_at` may still name a past time.
 - **Repeating a create.** The same idempotency key (or, without one, the same content) with the same targets returns
   the stored assignment as it is now, even after its title or deadline changed; the same key with other targets is
   409. The same content after the assignment was cancelled is a new assignment.
@@ -1380,7 +1383,9 @@ on it unchanged (`app/schemas/assignment.py`, `app/services/assignments.py`).
 - **Events** `assignment.created|updated|cancelled|materialized` carry ids, the status and counts, never the title or
   description.
 - **UI.** The teacher's class page has an Assignments section (a form with the course, its topics or a level, and a
-  due date in the teacher's own time zone, default a week ahead at 23:59; no learner picker) and a page per assignment
+  due date in the teacher's own time zone, default the last 23:59 within the seven days that both apps count as due
+  soon; no learner picker; what is missing is said beside the submit button, a new assignment is confirmed with how
+  many learners have it, and a repeated create, answered 200, says that nothing new was created) and a page per assignment
   (each learner's status, progress by topic, completed late, a "Change due date" form and "Cancel assignment"). The
   student app's Today shows an assigned goal as "Assigned by your teacher in {class}", its due date, an Overdue or
   Completed late badge, and only Pause/Resume and Priority controls; Progress lists the assignments.

@@ -586,6 +586,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; 
 .notice.info { background: var(--teal-soft); color: var(--teal-text); border-color: var(--teal-soft); border-left-color: var(--teal-text); }
 .error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-soft); border-left-color: var(--danger); margin: 0 0 var(--space-4); }
 .notice a, .error a { color: inherit; font-weight: 600; }
+.notice h4, .notice p, .notice ul, .error ul { margin: 0; }
+.notice p { margin-top: var(--space-2); }
+.notice ul, .error ul { padding-left: var(--space-5); }
+.notice h4 + ul { margin-top: var(--space-2); }
+/* New assignment: the confirmation, and in the form what happens next, what came of the last submit, its button. */
+.assign-next, .form-feedback { margin: var(--space-4) 0; }
+.form-feedback { scroll-margin: 96px 0 var(--space-4); } /* clear of the sticky header */
+.form-feedback:empty { margin: 0; }
+.form-feedback .error { margin: 0; }
 
 /* Nothing here yet: a calm panel with a title, a line of text and at most one action. */
 .empty-state {

@@ -266,7 +266,8 @@ async function api(method, path, body, { allow = [] } = {}) {
 }
 
 const get = (path) => api("GET", path).then((r) => r.data);
-const post = (path, body) => api("POST", path, body).then((r) => r.data);
+// `whole`: the status too, for a create that answers 201 for a new thing and 200 for one that already existed
+const post = (path, body, { whole } = {}) => api("POST", path, body).then((r) => (whole ? r : r.data));
 const patch = (path, body) => api("PATCH", path, body).then((r) => r.data);
 const enc = encodeURIComponent;
 
@@ -1039,17 +1040,20 @@ async function renderClass(classId, opts = {}) {
     if (section === "lessons" && opts.decided) decided = await decidedLessons(classId);
   } catch (err) {
     if (err.status === 401) return;
-    return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }), errorBox(err));
+    return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }),
+      opts.created ? createdNotice(classId, opts.created) : null, errorBox(err)); // created, though the page cannot reload
   }
   // a repaint after a change stays on the view, without moving focus to its heading
   const again = onThisView((more) => renderClass(classId, { ...opts, focus: null, ...more }));
-  const body = section === "assignments" ? assignmentsView(d, courses, again)
+  const body = section === "assignments" ? assignmentsView(d, courses, again, opts.created)
     : section === "lessons" ? lessonsView(d, opts, decided, again)
       : section === "review" ? reviewView(d, opts, again)
         : section === "settings" ? settingsView(d, again)
           : learnersView(d, again);
   if (!show(classHeader(d, section), body)) return;
   painted(opts, section ? SECTIONS[section] : null);
+  const confirmation = document.getElementById("assignment-created");
+  if (confirmation) confirmation.focus(); // the form it answers has gone: say what happened, from here
 }
 
 // Learners: the roster, sorted and filtered here (no new read).
@@ -1217,10 +1221,13 @@ function localInput(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function defaultDue() {
-  const d = new Date();
-  d.setDate(d.getDate() + 7);
+// The end of the last day that is still within "due soon" (DUE_SOON_DAYS x 24 hours, as this dashboard and the
+// student's Today count it), so a new assignment with the default date is counted there at once.
+function defaultDue(now = new Date()) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + DUE_SOON_DAYS);
   d.setHours(23, 59, 0, 0);
+  while (d.getTime() - now.getTime() > DUE_SOON_DAYS * 86400000) d.setDate(d.getDate() - 1); // twice when the clocks go back
   return localInput(d.toISOString());
 }
 
@@ -1249,10 +1256,35 @@ function assignmentList(classId, items) {
         h("span", { class: "muted", "data-testid": "assignment-totals" }, assignmentTotals(a.totals)))))))));
 }
 
-function assignmentsView(d, courses, again) {
+// What a create did, above the list: who has the assignment now, and what they do next. `not_assigned`: on the
+// roster, but the course no longer has the topics (D12). An empty class has nobody.
+function createdNotice(classId, a) {
+  const { learners, not_assigned: without } = a.totals;
+  const given = learners - without;
+  return h("div", { class: "notice info assign-next", id: "assignment-created", role: "status", tabindex: "-1", "data-testid": "assignment-created" },
+    h("strong", {}, "Assignment created: ", h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}` }, a.title)),
+    without ? h("p", { "data-testid": "created-without" }, `${plural(without, "learner")} could not get it: the course no longer has its topics.`) : null,
+    given ? [h("p", { "data-testid": "created-count" }, `Assigned to ${plural(given, "current learner")}, due ${fmtDate(a.due_at)}.`),
+        h("p", {}, "Next, let them know: they are not notified. ", PLAN_FIRST)]
+      : learners ? null : [h("p", { "data-testid": "created-count" }, "No learner has it yet, because this class is empty."),
+        h("p", {}, `Learners who join get it then, due ${fmtDate(a.due_at)}. Share the class's join code to add them.`)]);
+}
+
+const PLAN_FIRST = "Each learner opens Today and presses \"Plan my path\", then \"Start\": no lesson is generated before that. " +
+  "Learners who already have a path only press \"Start\".";
+
+function assignmentsView(d, courses, again, created) {
   const { classId, assignments } = d;
   const formId = "new-assignment-form";
-  const form = newAssignmentForm(classId, courses, again);
+  const notice = created ? createdNotice(classId, created) : null;
+  // the next submit takes the last confirmation away: only what was just created is ever confirmed
+  const form = newAssignmentForm(classId, courses, (view) => again({ created: view }), () => { if (notice) notice.remove(); },
+    async () => {
+      const now = assignmentList(classId, await get(`/classes/${enc(classId)}/assignments`));
+      list.replaceWith(now);
+      list = now;
+    });
+  let list = assignmentList(classId, assignments);
   form.id = formId;
   const open = !assignments.length; // nothing assigned yet: the form is the next step
   form.hidden = !open;
@@ -1269,11 +1301,13 @@ function assignmentsView(d, courses, again) {
     },
   }, "New assignment");
   return [h("div", { class: "row spread section-head" }, h("h2", { id: "assignments", text: "Assignments" }), toggle),
-    form, assignmentList(classId, assignments)];
+    notice, form, list];
 }
 
-function newAssignmentForm(classId, courses, done) {
-  const feedback = h("div");
+// `done(view)` after a new assignment was created; `sending()` when one is about to be submitted;
+// `refresh()` when the class turned out to have an assignment that the list may not show yet.
+function newAssignmentForm(classId, courses, done, sending, refresh) {
+  const feedback = h("div", { id: "assignment-feedback", class: "form-feedback" }); // next to the button, so it is seen on a phone too
   const title = h("input", { type: "text", id: "assignment-title", maxlength: 200, required: true, "data-testid": "assignment-title" });
   const description = h("textarea", { id: "assignment-description", maxlength: 2000, rows: 2, "data-testid": "assignment-description" });
   const due = h("input", { type: "datetime-local", id: "assignment-due", required: true, value: defaultDue(), "data-testid": "assignment-due-input" });
@@ -1310,15 +1344,40 @@ function newAssignmentForm(classId, courses, done) {
   kind.addEventListener("change", fillTargets);
   if (courses.length) subject.addEventListener("change", fillTargets); // a course's own topics and levels
   fillTargets();
+  // Beside the button, and into view: Enter in the title field submits from far above it.
+  const say = (node) => {
+    feedback.replaceChildren(node);
+    feedback.scrollIntoView({ block: "nearest" });
+  };
+  // What is missing, in the form's order, each field marked. Focus stays where it is.
+  const problems = (body, when) => {
+    const found = [];
+    const check = (field, ok, text) => {
+      if (field) { // a fieldset is only described: aria-invalid is not for groups
+        if (ok) { field.removeAttribute("aria-invalid"); field.removeAttribute("aria-describedby"); }
+        else { if (field.tagName !== "FIELDSET") field.setAttribute("aria-invalid", "true"); field.setAttribute("aria-describedby", "assignment-feedback"); }
+      }
+      if (!ok) found.push(text);
+    };
+    check(title, Boolean(body.title), "Give the assignment a title.");
+    check(subject, Boolean(body.domain), "Choose a course.");
+    check(targets.querySelector("fieldset, select, input"), Boolean(body.target_level || (body.topics && body.topics.length)),
+      kind.value === "level" ? "Choose a level." : "Choose at least one topic.");
+    check(due, when > Date.now(), isNaN(when) ? "Choose a due date and time."
+      : "The due date has already passed. Choose a later date and time.");
+    return found;
+  };
   const form = h("form", {
+    novalidate: true, // the checks below, said beside the button
     on: {
       submit: async (e) => {
         e.preventDefault();
         const button = form.querySelector("button[type=submit]");
         const when = new Date(due.value); // read in the teacher's own time zone
-        if (!title.value.trim() || isNaN(when)) return;
+        sending();
+        feedback.replaceChildren();
         const body = { title: title.value.trim(), description: description.value.trim(), domain: subject.value.trim(),
-          due_at: when.toISOString() };
+          due_at: isNaN(when) ? null : when.toISOString() };
         if (kind.value === "level") {
           body.target_level = targets.querySelector("#assignment-level").value.trim();
           if (course()) body.framework_id = course().framework;
@@ -1327,18 +1386,30 @@ function newAssignmentForm(classId, courses, done) {
           const typed = targets.querySelector("#assignment-topics");
           body.topics = typed ? typed.value.split(",").map((t) => t.trim()).filter(Boolean) : boxes;
         }
+        const missing = problems(body, when);
+        if (missing.length) {
+          say(h("div", { class: "error", role: "alert", "data-testid": "error" },
+            missing.length === 1 ? missing[0] : h("ul", {}, missing.map((t) => h("li", {}, t)))));
+          return;
+        }
         button.disabled = true;
         try {
-          await post(`/classes/${enc(classId)}/assignments`, body);
-          done();
+          const { status, data } = await post(`/classes/${enc(classId)}/assignments`, body, { whole: true });
+          if (status === 201) return done(data);
+          // 200: the same assignment was already there. Nothing new was made, so nothing is confirmed.
+          say(h("div", { class: "notice", role: "alert", "data-testid": "assignment-duplicate" },
+            "No new assignment was created. This class already has this one: ",
+            h("a", { href: `#/class/${enc(classId)}/assignment/${enc(data.assignment_id)}` }, data.title),
+            `, due ${fmtDate(data.due_at)}. To assign it again, change the title, instructions, topics or level, or due date.`));
+          button.disabled = false;
+          refresh().catch(() => {}); // made in another tab, or by an earlier try whose answer was lost
         } catch (err) {
-          feedback.replaceChildren(errorBox(err));
+          say(errorBox(err));
           button.disabled = false;
         }
       },
     },
-  }, feedback,
-  h("label", { for: "assignment-title", text: "Title" }), title,
+  }, h("label", { for: "assignment-title", text: "Title" }), title,
   h("label", { for: "assignment-description", text: "Instructions (optional)" }), description,
   h("div", { class: "form-grid" },
     h("div", {}, h("label", { for: "assignment-subject", text: "Course" }), subject),
@@ -1347,7 +1418,15 @@ function newAssignmentForm(classId, courses, done) {
   h("label", { for: "assignment-due", text: "Due (your time)" }), due,
   h("span", { class: "hint" }, "Every learner in the class gets it as a goal, and so does anyone who joins later, with this due date. " +
     "Past the due date it shows as overdue; nothing is locked or cancelled."),
-  h("p", {}),
+  h("section", { class: "notice info small assign-next", "aria-labelledby": "assignment-after", "data-testid": "assignment-explained" },
+    h("h4", { id: "assignment-after" }, "What happens after you assign"),
+    h("ul", {},
+      h("li", {}, "Learners are not notified. Tell them it is there."),
+      h("li", {}, PLAN_FIRST),
+      h("li", {}, "It is completed when a learner has mastered the assigned skills, not when they finish a lesson."),
+      h("li", {}, "If lesson approval is on for this class, lessons may wait for your approval before learners see them."),
+      h("li", {}, "Topics and levels cannot be changed afterwards. To change them, cancel the assignment and assign again."))),
+  feedback,
   h("button", { type: "submit", "data-testid": "create-assignment" }, "Assign to the class"));
   return h("div", { class: "card", "data-testid": "new-assignment" }, h("h3", { text: "New assignment" }), form);
 }

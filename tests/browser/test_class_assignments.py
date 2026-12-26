@@ -8,6 +8,7 @@ only), and cancels it. Every click goes through the pages' own scripts against t
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -48,6 +49,10 @@ def world(cycle_env_at):
         teacher = token_for(auth, user_id="teacher-web", roles=(TEACHER,))
         student = token_for(auth, LEARNER)
 
+        def new_class(self, name: str) -> str:
+            with TestClient(app) as client:
+                return client.post("/classes", json={"name": name}, headers=teacher_headers).json()["class_id"]
+
         def assign(self, body: dict) -> dict:
             with TestClient(app) as client:  # its own thread and event loop, not the browser's
                 r = client.post(f"/classes/{made['class_id']}/assignments", json=body, headers=teacher_headers)
@@ -62,10 +67,17 @@ def world(cycle_env_at):
 def open_page(browser):
     contexts = []
 
-    def opener(url: str, path: str, token: str, viewport: dict | None = None):
-        context = browser.new_context(viewport=viewport) if viewport else browser.new_context()
+    def opener(url: str, path: str, token: str, viewport: dict | None = None, *, now: datetime | None = None,
+               tz: str | None = None, courses: list | None = None):
+        """`now`: the time the page's own clock shows (the server keeps the real one); `courses`: GET /courses."""
+        options = {k: v for k, v in (("viewport", viewport), ("timezone_id", tz)) if v}
+        context = browser.new_context(**options)
         contexts.append(context)
         page = context.new_page()
+        if now is not None:
+            page.clock.set_fixed_time(now)
+        if courses is not None:
+            page.route("**/courses", lambda r: r.fulfill(json=courses))
         page.set_default_timeout(TIMEOUT)
         page.problems = []
         page.on("console", lambda m: page.problems.append(m.text)
@@ -107,7 +119,7 @@ def test_a_teacher_assigns_a_topic_and_the_learner_works_on_it(world, open_page)
     teacher.get_by_test_id("assignment-topics").fill("no such topic")
     teacher.get_by_test_id("create-assignment").click()
     teacher.get_by_test_id("error").wait_for()
-    assert "no topics" in teacher.get_by_test_id("error").inner_text()
+    assert "no topic called" in teacher.get_by_test_id("error").inner_text()
 
     student = open_page(world.url, "/app/#/learning", world.student)  # goals in full are on My Learning
     card = assigned_card(student)
@@ -167,3 +179,208 @@ def test_the_assignment_pages_fit_a_phone(world, open_page) -> None:
     student = open_page(world.url, "/app/#/learning", world.student, viewport=PHONE)
     assigned_card(student).wait_for()
     assert student.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+# --- the New assignment form (#62, UX) -------------------------------------------------------------------------------
+
+COURSE = {"course_id": "es", "title": "Spanish", "subject": "spanish", "framework": "cefr", "levels": ["A2", "B1"],
+          "units": 14, "concepts": 14, "probes": 0, "concepts_per_level": {},
+          "topics": ["preterite", "subjunctive", *(f"another topic {i}" for i in range(12))]}
+FORM = "/app/teacher.html#/class/{}/assignments"
+
+
+def fill(page, title: str = "The preterite", topic: str = "preterite") -> None:
+    page.get_by_test_id("assignment-title").fill(title)
+    page.get_by_test_id("assignment-topic").and_(page.locator(f"[value='{topic}']")).check()
+
+
+def due_soon(page) -> str:
+    """The Assignments page's own count, e.g. "1 due in 7 days"."""
+    page.get_by_test_id("assignment-group").first.wait_for()
+    return page.locator("main").inner_text().split("overdue · ")[1].split("\n")[0]
+
+
+def listed_today(page) -> bool:
+    page.get_by_test_id("today-tasks").wait_for()
+    return page.get_by_test_id("task-assignment").count() == 1
+
+
+def in_view(page, testid: str) -> bool:
+    return page.get_by_test_id(testid).evaluate(
+        "e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }")
+
+
+@pytest.mark.parametrize("tz, now, due", [
+    # the last end of day within 7 x 24 hours: six days ahead, or seven in the day's last minute
+    ("UTC", "2030-06-10T12:00:00Z", "2030-06-16T23:59"),
+    ("Asia/Tokyo", "2030-06-10T14:59:30Z", "2030-06-17T23:59"),  # 23:59:30 there
+    ("America/New_York", "2030-10-28T04:30:00Z", "2030-11-02T23:59"),  # 00:30, and the clocks go back on 3 November
+    ("America/New_York", "2030-03-05T05:30:00Z", "2030-03-11T23:59"),  # 00:30, and they go forward on 10 March
+])
+def test_the_default_due_date_counts_as_due_soon_for_teacher_and_student(world, open_page, tz, now, due) -> None:
+    now = datetime.fromisoformat(now)
+    teacher = open_page(world.url, FORM.format(world.class_id), world.teacher, now=now, tz=tz, courses=[COURSE])
+    assert teacher.get_by_test_id("assignment-due-input").input_value() == due
+    fill(teacher)
+    teacher.get_by_test_id("create-assignment").click()
+    teacher.get_by_test_id("assignment-created").wait_for()
+    everywhere = open_page(world.url, "/app/teacher.html#/assignments", world.teacher, now=now, tz=tz)
+    assert due_soon(everywhere) == "1 due in 7 days"
+    # the student counts the same instant, in whatever time zone they are
+    student = open_page(world.url, "/app/#/", world.student, now=now, tz="Pacific/Auckland")
+    assert listed_today(student)
+
+
+def test_teacher_and_student_share_the_exact_seven_day_boundary(world, open_page) -> None:
+    due = datetime(2030, 6, 17, 12, 0, tzinfo=timezone.utc)
+    world.assign({"title": "The preterite", "domain": "spanish", "topics": ["preterite"], "due_at": due.isoformat()})
+    for early, soon in ((timedelta(0), True), (timedelta(milliseconds=1), False)):
+        now = due - timedelta(days=7) - early
+        teacher = open_page(world.url, "/app/teacher.html#/assignments", world.teacher, now=now, tz="Asia/Tokyo")
+        assert due_soon(teacher) == f"{int(soon)} due in 7 days"
+        student = open_page(world.url, "/app/#/", world.student, now=now, tz="America/New_York")
+        assert listed_today(student) is soon
+
+
+def test_what_is_missing_is_said_beside_the_button_on_a_phone(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, viewport=PHONE, courses=[COURSE])
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+    submit, error = page.get_by_test_id("create-assignment"), page.get_by_test_id("error")
+
+    page.get_by_test_id("assignment-title").fill("   ")  # only spaces, and no topic
+    submit.click()
+    assert error.locator("li").all_inner_texts() == ["Give the assignment a title.", "Choose at least one topic."]
+    assert in_view(page, "error") and in_view(page, "create-assignment")
+    assert page.get_by_test_id("assignment-title").get_attribute("aria-invalid") == "true"
+
+    fill(page)
+    page.get_by_test_id("assignment-due-input").fill("2020-01-01T09:00")
+    submit.click()
+    assert error.inner_text() == "The due date has already passed. Choose a later date and time."
+    assert in_view(page, "error")
+    assert page.get_by_test_id("assignment-title").get_attribute("aria-invalid") is None  # that one is right now
+    page.get_by_test_id("assignment-due-input").fill("")
+    submit.click()
+    assert error.inner_text() == "Choose a due date and time."
+    assert sent == []  # none of these reached the API
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and page.problems == []
+
+
+def test_the_servers_refusal_of_a_past_due_date_is_shown_beside_the_button(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, viewport=PHONE, courses=[COURSE],
+                     now=datetime(2020, 1, 1, tzinfo=timezone.utc))  # a computer whose clock is wrong
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("error").wait_for()
+    assert page.get_by_test_id("error").inner_text() == "The due date has already passed. Choose a later date and time."
+    assert in_view(page, "error") and page.get_by_test_id("create-assignment").is_enabled()
+    assert page.get_by_test_id("assignment-created").count() == 0
+
+
+def test_a_new_assignment_is_confirmed_and_a_repeated_one_is_not(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, viewport=PHONE, courses=[COURSE])
+    explained = page.get_by_test_id("assignment-explained").inner_text()
+    for text in ("not notified", "Plan my path", "mastered the assigned skills, not when they finish a lesson",
+                 "wait for your approval", "cannot be changed afterwards", "cancel the assignment and assign again"):
+        assert text in explained
+    due = page.get_by_test_id("assignment-due-input").input_value()
+
+    def submit() -> None:
+        fill(page)
+        page.get_by_test_id("assignment-due-input").fill(due)
+        page.get_by_test_id("create-assignment").click()
+
+    submit()
+    created = page.get_by_test_id("assignment-created")
+    created.wait_for()
+    text = created.inner_text()
+    assert "Assignment created: The preterite" in text and "Assigned to 1 current learner, due " in text
+    assert "not notified" in text and "Plan my path" in text
+    assert in_view(page, "assignment-created")
+    assert page.evaluate("document.activeElement.id") == "assignment-created"
+
+    page.get_by_test_id("new-assignment-toggle").click()
+    submit()  # the same content again
+    duplicate = page.get_by_test_id("assignment-duplicate")
+    duplicate.wait_for()
+    assert "No new assignment was created." in duplicate.inner_text() and in_view(page, "assignment-duplicate")
+    assert created.count() == 0  # not even the first one's confirmation
+    assert page.get_by_test_id("assignment-row").count() == 1
+    fill(page, title="The preterite, again")  # what the message says to do
+    page.get_by_test_id("create-assignment").click()
+    created.wait_for()
+    assert page.get_by_test_id("assignment-row").count() == 2 and duplicate.count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and page.problems == []
+
+
+def test_an_empty_class_is_not_told_that_learners_got_it(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.new_class("Nobody yet")), world.teacher, courses=[COURSE])
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-created").wait_for()
+    text = page.get_by_test_id("assignment-created").inner_text()
+    assert "No learner has it yet, because this class is empty." in text and "Learners who join get it then" in text
+    assert "Assigned to" not in text and page.problems == []
+
+
+def test_enter_in_the_title_brings_the_message_into_view(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, viewport=PHONE, courses=[COURSE])
+    page.get_by_test_id("assignment-title").fill("The preterite")
+    page.get_by_test_id("assignment-title").press("Enter")  # the keyboard's Go: the button is far below the screen
+    page.get_by_test_id("error").wait_for()
+    assert page.get_by_test_id("error").inner_text() == "Choose at least one topic."
+    assert in_view(page, "error")
+
+
+def test_a_retry_after_a_lost_answer_shows_the_assignment_it_made(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+    lost = []
+
+    def lose_the_first_answer(route) -> None:
+        if route.request.method == "POST" and not lost:
+            lost.append(route.fetch().status)  # the server made it, and the answer never arrives
+            return route.abort()
+        route.continue_()
+
+    page.route("**/assignments", lose_the_first_answer)
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("error").wait_for()
+    assert lost == [201] and page.get_by_test_id("assignment-row").count() == 0
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-duplicate").wait_for()
+    page.get_by_test_id("assignment-row").wait_for()  # the list under the message shows it too
+    assert page.get_by_test_id("assignment-created").count() == 0
+
+
+@pytest.mark.parametrize("totals, says, never", [
+    ({"learners": 3, "not_assigned": 1}, ["Assigned to 2 current learners", "1 learner could not get it"], "empty"),
+    ({"learners": 1, "not_assigned": 1}, ["1 learner could not get it"], "empty"),
+])
+def test_the_confirmation_counts_only_learners_who_got_it(world, open_page, totals, says, never) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+
+    def answer(route) -> None:
+        if route.request.method != "POST":
+            return route.continue_()
+        made = route.fetch()
+        route.fulfill(response=made, json={**made.json(), "totals": totals})
+
+    page.route("**/assignments", answer)
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-created").wait_for()
+    text = page.get_by_test_id("assignment-created").inner_text()
+    assert all(s in text for s in says) and never not in text
+    assert ("Assigned to" in text) == (totals["learners"] > totals["not_assigned"])
+
+
+def test_a_new_assignment_is_confirmed_even_when_the_page_cannot_reload(world, open_page) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+    page.get_by_test_id("assignment-title").wait_for()
+    page.route("**/dashboard", lambda r: r.fulfill(status=503, json={}))
+    fill(page)
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("error").wait_for()
+    assert "Assigned to 1 current learner" in page.get_by_test_id("assignment-created").inner_text()

@@ -70,6 +70,14 @@ class World:
         assert r.status_code == 201, r.text
         return r.json()
 
+    def create_overdue(self, a, due: datetime) -> dict:
+        """An assignment whose deadline has passed since: a new one cannot start like that, so it is moved there."""
+        aid = self.create(a, utcnow() + timedelta(days=1))["assignment_id"]
+        r = a.patch(f"/classes/{self.class_id}/assignments/{aid}", json={"due_at": iso(due)},
+                    headers=teacher(self.auth))
+        assert r.status_code == 200, r.text
+        return r.json()
+
     def detail(self, a, assignment_id: str) -> dict:
         r = a.get(f"/classes/{self.class_id}/assignments/{assignment_id}", headers=teacher(self.auth))
         assert r.status_code == 200, r.text
@@ -176,19 +184,46 @@ def test_a_repeated_create_completes_a_materialization_that_stopped_part_way(wor
 @pytest.mark.parametrize("body, detail", [
     ({"learner_ids": [B]}, "extra"),  # D2: whole class only
     ({"due_at": "2026-12-01T10:00:00"}, "timezone"),  # D3: a naive time names no instant
-    ({"target_level": "A2"}, "exactly one target"),  # a level and topics
-    ({"topics": []}, "exactly one target"),
-    ({"topics": ["no such topic"]}, "no topics"),
+    ({"target_level": "A2"}, "either topics or a level"),  # a level and topics
+    ({"topics": []}, "at least one topic, or a level"),
+    ({"topics": ["no such topic"]}, "no topic called"),
+    ({"topics": [], "target_level": "Z9", "framework_id": "cefr"}, "no level"),
+    ({"topics": [f"topic {i}" for i in range(51)]}, "at most 50 topics"),
+    ({"title": " \t "}, "Give the assignment a title."),
+    ({"due_at": "2020-01-01T10:00:00+09:00"}, "due date has already passed"),
     ({"domain": "klingon"}, "no course"),
-    ({"topics": ["preterite", "Preterite"]}, "unique"),
+    ({"topics": ["preterite", "Preterite"]}, "only once"),
 ])
 def test_an_invalid_assignment_is_refused(world, body, detail) -> None:
     with world.client() as a:
-        r = a.post(f"/classes/{world.class_id}/assignments", json={**assignment_body(utcnow()), **body},
+        r = a.post(f"/classes/{world.class_id}/assignments", json={**assignment_body(utcnow() + timedelta(days=1)), **body},
                    headers=teacher(world.auth))
         assert r.status_code == 422, r.text
         assert detail in r.text
         assert a.get(f"/classes/{world.class_id}/assignments", headers=teacher(world.auth)).json() == []
+
+
+def test_only_a_new_assignment_is_held_to_a_deadline_that_has_not_passed(world, monkeypatch) -> None:
+    due = utcnow() + timedelta(days=1)
+    url = f"/classes/{world.class_id}/assignments"
+    at = {"now": due}
+    monkeypatch.setattr(world.c.assignments, "_clock", lambda: at["now"])
+    with world.client() as a:
+        def post(**kw):
+            return a.post(url, json=assignment_body(due, **kw), headers=teacher(world.auth))
+
+        made = post()
+        assert made.status_code == 201  # exactly at the deadline is not past it, as for OVERDUE
+        at["now"] = due + timedelta(microseconds=1)
+        late = post(title="Too late")
+        assert late.status_code == 422 and "due date has already passed" in late.json()["detail"]
+        again = post()  # the stored one, past its deadline: a retry still finds (and completes) it
+        assert again.status_code == 200 and again.json()["assignment_id"] == made.json()["assignment_id"]
+        assert again.json()["overdue"] is True
+        # cancelled: the same content would be a new assignment, and that one is too late
+        assert a.post(f"{url}/{made.json()['assignment_id']}/cancel", headers=teacher(world.auth)).status_code == 200
+        assert post().status_code == 422
+        assert len(a.get(url, headers=teacher(world.auth)).json()) == 1
 
 
 def test_a_level_assignment_targets_the_concepts_up_to_the_level(world) -> None:
@@ -289,7 +324,7 @@ def test_d13_a_cancelled_assigned_goal_cannot_be_resumed(world) -> None:
 def test_d4_overdue_is_display_only(world) -> None:
     due = utcnow() - timedelta(hours=1)  # a deadline already past
     with world.client() as a:
-        view = world.create(a, due)
+        view = world.create_overdue(a, due)
         aid = view["assignment_id"]
         assert view["overdue"] is True and view["totals"]["overdue"] == 2
         goal = world.assigned_goal(LEARNER, aid)
@@ -555,7 +590,7 @@ async def test_d11_mastery_reached_after_the_deadline_is_late(world) -> None:
     c = world.c
     due = utcnow() - timedelta(minutes=1)
     with world.client() as a:
-        aid = world.create(a, due)["assignment_id"]
+        aid = world.create_overdue(a, due)["assignment_id"]
         goal = world.assigned_goal(LEARNER, aid)
         start = utcnow()
         await master(world, goal.goal_id, start)
