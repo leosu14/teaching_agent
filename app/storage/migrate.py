@@ -143,6 +143,8 @@ def _adopt(engine: Engine) -> None:
 # Indexes an earlier `create` mode added that the baseline expresses otherwise: SQLite's upgrade path created
 # uq_artifact_version_idx for databases older than the uq_artifact_version constraint (the same rule).
 EXTRA_INDEXES = {"uq_artifact_version_idx"}
+# Indexes on the baseline's tables that a later revision adds: a database from before them is adopted without them.
+LATER_INDEXES = {"ix_spend_entries_idempotency_key"}
 
 
 def _drop_redundant_indexes(engine: Engine) -> None:
@@ -159,7 +161,8 @@ def _drop_redundant_indexes(engine: Engine) -> None:
 
 
 def _ignorable(diff) -> bool:
-    return isinstance(diff, tuple) and diff[0] == "remove_index" and diff[1].name in EXTRA_INDEXES
+    return isinstance(diff, tuple) and ((diff[0] == "remove_index" and diff[1].name in EXTRA_INDEXES)
+                                        or (diff[0] == "add_index" and diff[1].name in LATER_INDEXES))
 
 
 def _describe(diff) -> str:

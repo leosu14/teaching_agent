@@ -62,6 +62,7 @@ from app.schemas.learner import (
     ProfileConflict,
 )
 from app.schemas.spend import (
+    MAYBE_ACCEPTED,
     CounterTotals,
     ReservationRefused,
     SettleResult,
@@ -1320,9 +1321,10 @@ def _ensure_counter(s: Session, scope_key: str, metric: str, now: datetime, sett
 class SqlSpendRepository:
     """The spend ledger and its budget counters (`SpendStore`).
 
-    Reservation is one transaction: the task lease check (when fenced), then one conditional increment per counter
+    Reservation is one transaction: the task lease check (when fenced), the entry insert (which claims its idempotency
+    key: refused once another attempt was or may have been accepted), then one conditional increment per counter
     (`settled + reserved + check <= limit` in the UPDATE's own WHERE, so concurrent reservations can never both pass
-    on the same old value), in sorted (scope, metric) order, then the entry insert. Settlement is one transaction too:
+    on the same old value), in sorted (scope, metric) order. Settlement is one transaction too:
     a conditional state change of the entry (`WHERE state = 'reserved'`, or 'unknown' for a late real result) and the
     counter adjustments; a repeated settlement matches no row and changes nothing. Settlement is never fenced.
 
@@ -1350,16 +1352,8 @@ class SqlSpendRepository:
                 with self._sessions.begin() as s:
                     if fence is not None:  # a worker that lost its task lease cannot start a paid call
                         _require_fence(s, fence, self._time.database_now(s) or now)
-                    for c in sorted(r.charges, key=lambda c: (c.scope_key, c.metric)):
-                        _ensure_counter(s, c.scope_key, c.metric, now)
-                        where = [SpendCounterRow.scope_key == c.scope_key, SpendCounterRow.metric == c.metric]
-                        if c.limit is not None:
-                            where.append(SpendCounterRow.settled + SpendCounterRow.reserved + c.check <= c.limit)
-                        done = s.execute(update(SpendCounterRow).where(*where).values(
-                            reserved=SpendCounterRow.reserved + c.amount, updated_at=now))
-                        if done.rowcount != 1:
-                            row = s.get(SpendCounterRow, (c.scope_key, c.metric))
-                            raise ReservationRefused(c, row.reserved if row else 0, row.settled if row else 0)
+                    # The entry before the counters, the order in which settlement locks them: an attempt that waits
+                    # for its idempotency key holds no counter that the key's owner needs to settle.
                     s.add(SpendEntryRow(
                         entry_id=r.entry_id, operation_id=r.operation_id, attempt=r.attempt,
                         idempotency_key=r.idempotency_key, capability=r.capability, operation=r.operation,
@@ -1371,20 +1365,43 @@ class SqlSpendRepository:
                         charged="{}", usage_source="none", estimated_cost_microusd=r.estimated_cost_microusd,
                         cost_source="none", created_at=now, reserved_until_ms=_ms(r.reserved_until)))
                     s.flush()
+                    # Our row now holds the key's only reserved place (unique index), so an attempt that left it before
+                    # us has committed its outcome, and this statement sees it.
+                    self._refuse_repeat(s, r)
+                    for c in sorted(r.charges, key=lambda c: (c.scope_key, c.metric)):
+                        _ensure_counter(s, c.scope_key, c.metric, now)
+                        where = [SpendCounterRow.scope_key == c.scope_key, SpendCounterRow.metric == c.metric]
+                        if c.limit is not None:
+                            where.append(SpendCounterRow.settled + SpendCounterRow.reserved + c.check <= c.limit)
+                        done = s.execute(update(SpendCounterRow).where(*where).values(
+                            reserved=SpendCounterRow.reserved + c.amount, updated_at=now))
+                        if done.rowcount != 1:
+                            row = s.get(SpendCounterRow, (c.scope_key, c.metric))
+                            raise ReservationRefused(c, row.reserved if row else 0, row.settled if row else 0)
                 return
             except IntegrityError:
                 with self._sessions() as s:
                     if s.get(SpendEntryRow, r.entry_id) is not None:
                         return  # this attempt was already reserved: reserving it again changes nothing
-                    if r.idempotency_key and s.scalar(select(SpendEntryRow.entry_id).where(
-                            SpendEntryRow.idempotency_key == r.idempotency_key,
-                            SpendEntryRow.state == SpendState.RESERVED.value)) is not None:
-                        raise SpendInFlight(r.idempotency_key) from None
+                    self._refuse_repeat(s, r)
+                if r.idempotency_key and attempt < self.TRIES:
+                    continue  # the attempt that was in flight has just been refused by the provider
                 raise
             except DBAPIError as exc:
                 if attempt < self.TRIES and _retryable(exc):
                     continue
                 raise
+
+    @staticmethod
+    def _refuse_repeat(s: Session, r: SpendReservation) -> None:
+        """Raise SpendInFlight when another attempt with the same idempotency key was accepted, or may have been."""
+        if not r.idempotency_key:
+            return
+        state = s.scalar(select(SpendEntryRow.state).where(
+            SpendEntryRow.idempotency_key == r.idempotency_key, SpendEntryRow.entry_id != r.entry_id,
+            SpendEntryRow.state.in_([m.value for m in MAYBE_ACCEPTED])).limit(1))
+        if state is not None:
+            raise SpendInFlight(r.idempotency_key, SpendState(state))
 
     def settle(self, entry_id: str, settlement: SpendSettlement, *, now: datetime) -> SettleResult:
         st = settlement
@@ -1456,9 +1473,11 @@ class SqlSpendRepository:
                                entry.entry_id, exc_info=True)
         return swept
 
-    def entries(self, *, task_id: str | None = None, session_id: str | None = None,
-                attempt_ref: str | None = None) -> list[SpendEntry]:
+    def entries(self, *, task_id: str | None = None, session_id: str | None = None, attempt_ref: str | None = None,
+                idempotency_key: str | None = None) -> list[SpendEntry]:
         q = select(SpendEntryRow)
+        if idempotency_key is not None:
+            q = q.where(SpendEntryRow.idempotency_key == idempotency_key)
         if task_id is not None:
             q = q.where(SpendEntryRow.task_id == task_id)
         if session_id is not None:

@@ -13,12 +13,13 @@ import pytest
 
 from app.observability.events import EventBus
 from app.observability.scope import ExecutionScope, UsageLedger, active_scope
-from app.providers.core.errors import ProviderUnavailable
+from app.providers.core.errors import ProviderError, ProviderUnavailable
 from app.providers.core.invoker import ProviderInvoker
 from app.providers.llm.base import LLMMessage, LLMRequest
 from app.providers.llm.openai_compatible import OpenAICompatibleLLMProvider
 from app.providers.managed import ManagedLLMProvider, ManagedVideoGenerationProvider
 from app.providers.video_generation.minimax import MiniMaxVideoGenerationProvider
+from app.providers.video_generation.mock import MockVideoGenerationProvider
 from app.schemas.common import TokenUsage
 from app.schemas.generative_video import VideoGenerationRequest
 from app.schemas.providers import Capability, ProviderPolicy
@@ -127,9 +128,65 @@ async def test_video_submission_failures_are_classified_the_same_way(handler, st
     with active_scope(scope), pytest.raises(ProviderUnavailable):
         await video.submit(request, generation_key="k1")
     es = entries(ledger)
-    assert es and all(e.state == state for e in es)
+    # never sent again when the job may exist; retried when it was clearly refused
+    assert len(es) == (1 if state == SpendState.UNKNOWN else ATTEMPTS) and all(e.state == state for e in es)
     if state == SpendState.UNKNOWN:  # the job may exist at the vendor: its seconds and cost are charged
         assert all(e.charged["video_ms"] == 6000 and e.charged["video_cost_microusd"] == 3_000_000 for e in es)
         assert counters(ledger, "video_ms") == (0, 6000 * len(es))
     else:
         assert counters(ledger, "video_ms") == (0, 0) and counters(ledger, "video_segments") == (0, len(es))
+
+
+def vendor_code(code: int):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"base_resp": {"status_code": code, "status_msg": "x"}})
+    return handler
+
+
+def no_answer(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("no answer", request=request)
+
+
+def no_job_id(_request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"base_resp": {"status_code": 0}})
+
+
+CLEAR, UNCLEAR, FINAL = "clear refusal", "unclear", "refused for good"
+
+
+@pytest.mark.parametrize("handler,outcome", [
+    (unreachable, CLEAR), (status(429), CLEAR), (vendor_code(1002), CLEAR), (vendor_code(1039), CLEAR),
+    (no_answer, UNCLEAR), (cut_off, UNCLEAR), (status(408), UNCLEAR), (status(500), UNCLEAR), (status(502), UNCLEAR),
+    (status(503), UNCLEAR), (status(529), UNCLEAR), (vendor_code(1000), UNCLEAR), (vendor_code(1001), UNCLEAR),
+    (no_job_id, UNCLEAR),
+    (status(401), FINAL), (status(400), FINAL), (vendor_code(1004), FINAL), (vendor_code(1008), FINAL),
+    (vendor_code(2013), FINAL),
+], ids=["dns", "429", "1002", "1039", "timeout", "cut-off", "408", "500", "502", "503", "529", "1000", "1001",
+        "no-job-id", "401", "400", "1004", "1008", "2013"])
+async def test_a_video_goes_to_another_attempt_or_provider_only_after_a_clear_refusal(handler, outcome) -> None:
+    inv, scope, ledger = setup()
+    sent = []
+
+    def counted(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return handler(request)
+
+    primary = MiniMaxVideoGenerationProvider(http_client("minimax", "https://api.minimax.example/v1", counted))
+    fallback = MockVideoGenerationProvider()
+    video = ManagedVideoGenerationProvider([primary, fallback], inv, price_per_second=0.5)
+    request = VideoGenerationRequest(prompt="Educational clip of evaporation.", duration=6.0, width=1920,
+                                     height=1080, fps=24, seed=3)
+    with active_scope(scope):
+        if outcome == CLEAR:
+            assert (await video.submit(request, generation_key="k1")).provider == "mock"
+        else:
+            with pytest.raises(ProviderError):
+                await video.submit(request, generation_key="k1")
+    states = [e.state for e in entries(ledger)]
+    if outcome == CLEAR:
+        assert (len(sent), fallback.submits) == (ATTEMPTS, 1)
+        assert states == [SpendState.FAILED] * ATTEMPTS + [SpendState.SETTLED]
+    else:
+        assert (len(sent), fallback.submits) == (1, 0)
+        assert states == [SpendState.UNKNOWN if outcome == UNCLEAR else SpendState.FAILED]
+        assert (entries(ledger)[0].charged.get("video_ms") == 6000) == (outcome == UNCLEAR)

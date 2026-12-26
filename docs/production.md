@@ -205,13 +205,22 @@ Usage and cost carry their source (`usage_source`, `cost_source`: `reported`, `p
 an estimate is never presented as provider-reported spend. Entries hold ids and numbers only: no prompt, answer,
 learner text or provider payload.
 
-**Atomicity.** A reservation is one transaction: the task lease check (task workers only), then one conditional
-increment per counter in sorted order (`settled + reserved + estimate <= limit` in the UPDATE's WHERE), then the
-entry. Two concurrent reservations cannot both pass on the same old value. Settlement is one transaction too: a
+**Atomicity.** A reservation is one transaction: the task lease check (task workers only), then the entry, then one
+conditional increment per counter in sorted order (`settled + reserved + estimate <= limit` in the UPDATE's WHERE). Two concurrent reservations cannot both pass on the same old value. Settlement is one transaction too: a
 conditional state change of the entry (from `reserved`, or from `unknown` to `settled` once) and the counter
 adjustments; a repeated settlement matches no row and changes nothing (`duplicate`), a different one is refused
-(`conflict`; the first stands). Reserving the same entry id again is a no-op. A video generation job's generation key
-allows at most one reserved attempt at a time (a partial unique index).
+(`conflict`; the first stands). Reserving the same entry id again is a no-op. A generated clip's key allows one
+accepted submission, ever and for all lessons: a reservation is refused, in its own transaction, once another attempt
+under the key is `reserved`, `unknown` or `settled`.
+
+**Generated video.** A submission is retried, or sent to the fallback provider, only after a clear refusal: a rate
+limit, or a connection that was never made. After anything else that may have made a job (a timeout, a lost
+connection, HTTP 408 or any 5xx including 503, a vendor error code we do not know) it is `unknown` with its estimate
+charged, and no lesson submits that clip again: the slide is shown instead. MiniMax offers neither idempotent
+submission nor a lookup by our own id, so such a clip may be paid for and lost. The entry of an accepted submission
+holds the provider's job id (`vendor_request_id`), from which a lesson finds the job again if its record is lost.
+Changing the clip's prompt, settings, provider or model makes a new key. Stop old workers before starting new ones:
+an old worker still sends unclear submissions again.
 
 **Lease loss.** A task worker that lost its lease cannot reserve (the reservation is fenced like its other writes),
 but an attempt it already sent is settled and kept: settlement is never fenced and does not depend on the task's state
@@ -412,6 +421,7 @@ In development (`create` mode, the default) tables are created on startup, and o
 - Trace linkage is per workflow node: a node's artifacts are linked to all of that node's provider requests.
 - The real adapters are tested against faithful in-process fakes of the vendor APIs; the live test is opt-in.
 - Generated video segments: only MiniMax (16:9, 6 or 10 second clips) is implemented, and it has no cancel endpoint,
-  so a cancelled job is recorded as cancelled locally and may still finish (and bill) at MiniMax. Only the
+  so a cancelled job is recorded as cancelled locally and may still finish (and bill) at MiniMax; a later lesson with
+  the same clip then submits it again. Only the
   `full_frame_replace` and `inset` strategies exist. `RUN_VIDEO_PROVIDER_SMOKE_TESTS=true pytest
   tests/smoke/test_video_provider_smoke.py` generates one real clip.

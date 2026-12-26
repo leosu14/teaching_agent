@@ -277,7 +277,8 @@ class SpendEntryRow(Base):
     __table_args__ = (
         UniqueConstraint("operation_id", "attempt", name="uq_spend_operation_attempt"),
         Index("ix_spend_state_until", "state", "reserved_until_ms"),
-        # At most one in-flight (reserved) attempt per idempotency key.
+        # At most one in-flight (reserved) attempt per idempotency key. (SqlSpendRepository.reserve also refuses one
+        # after an unknown or settled attempt; older rows can hold several of those, so no constraint says it.)
         Index("uq_spend_inflight_key", "idempotency_key", unique=True,
               sqlite_where=text("state = 'reserved' AND idempotency_key IS NOT NULL"),
               postgresql_where=text("state = 'reserved' AND idempotency_key IS NOT NULL")),
@@ -285,7 +286,7 @@ class SpendEntryRow(Base):
     entry_id: Mapped[str] = mapped_column(String(64), primary_key=True)  # our request id (preq_...)
     operation_id: Mapped[str] = mapped_column(String(64))
     attempt: Mapped[int] = mapped_column(Integer)
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
     capability: Mapped[str] = mapped_column(String(32))
     operation: Mapped[str] = mapped_column(String(32))
     provider: Mapped[str] = mapped_column(String(64))
