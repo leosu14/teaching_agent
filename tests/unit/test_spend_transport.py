@@ -11,6 +11,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from app.config.providers import ProviderSettings
+from app.config.settings import Settings
 from app.observability.events import EventBus
 from app.observability.scope import ExecutionScope, UsageLedger, active_scope
 from app.providers.core.errors import ProviderError, ProviderTimeout, ProviderUnavailable
@@ -24,6 +26,7 @@ from app.schemas.common import TokenUsage
 from app.schemas.generative_video import VideoGenerationRequest
 from app.schemas.providers import Capability, ProviderPolicy
 from app.schemas.spend import SpendState
+from app.services.container import _minimax_video
 from tests.fake_vendors import http_client
 
 ATTEMPTS = 3
@@ -205,3 +208,22 @@ async def test_a_connect_timeout_is_still_charged_as_before_for_other_calls() ->
     with active_scope(scope), pytest.raises(ProviderTimeout):
         await llm.generate(request)
     assert [e.state for e in entries(ledger)] == [SpendState.UNKNOWN] * ATTEMPTS
+
+
+@pytest.mark.parametrize("attempt_timeout,connect", [(60.0, 10.0), (4.0, 2.0)])
+async def test_the_wired_video_client_gives_up_connecting_well_before_the_attempt_times_out(
+        monkeypatch, attempt_timeout, connect) -> None:
+    """With equal limits the attempt's own timeout fires first, and a connection never made looks unclear."""
+    provider = _minimax_video(Settings(providers=ProviderSettings(
+        teaching_agent_mode="production", video_generation_provider="minimax", minimax_api_key="k" * 20,
+        video_generation_timeout_seconds=attempt_timeout, llm_routes={})))
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"task_id": "t", "base_resp": {"status_code": 0}})
+
+    monkeypatch.setattr(provider._http, "_transport", httpx.MockTransport(handler))
+    await provider.submit(VideoGenerationRequest(prompt="Clip.", duration=6.0, width=1920, height=1080, fps=24),
+                          generation_key="k")
+    assert (seen[0]["connect"], seen[0]["read"]) == (connect, attempt_timeout)

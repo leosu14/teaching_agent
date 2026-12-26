@@ -102,13 +102,17 @@ class HttpClient:
     def __init__(self, *, provider: str, base_url: str, headers: Mapping[str, str] | None = None,
                  secrets: tuple[str, ...] = (), timeout_seconds: float = 60.0, offline: bool = False,
                  max_request_bytes: int = 4_000_000, max_response_bytes: int = 32_000_000,
-                 request_id_header: str = "X-Request-Id", transport=None) -> None:
+                 request_id_header: str = "X-Request-Id", transport=None,
+                 connect_timeout_seconds: float | None = None) -> None:
         self.provider = provider
         self.base_url = validate_base_url(base_url)
         self._headers = dict(headers or {})
         for secret in secrets:
             register_secret(secret)
         self.timeout_seconds = timeout_seconds
+        # Shorter than the caller's own limit where it matters that a connection was never made: that limit would
+        # otherwise end the call first, and nobody would know.
+        self.connect_timeout_seconds = timeout_seconds if connect_timeout_seconds is None else connect_timeout_seconds
         self.offline = offline
         self.max_request_bytes = max_request_bytes
         self.max_response_bytes = max_response_bytes
@@ -117,6 +121,10 @@ class HttpClient:
 
     def __repr__(self) -> str:  # never show headers: they carry credentials
         return f"HttpClient(provider={self.provider!r}, base_url={self.base_url!r})"
+
+    def _timeout(self, httpx):
+        return httpx.Timeout(self.timeout_seconds, connect=self.connect_timeout_seconds,
+                             pool=self.connect_timeout_seconds)
 
     def _error(self, cls: type[ProviderError], message: str, **kwargs) -> ProviderError:
         return cls(redact_text(f"{self.provider}: {message}"), provider=self.provider, **kwargs)
@@ -142,7 +150,7 @@ class HttpClient:
         url = f"{self.base_url}/{path.lstrip('/')}"
         started = False  # the response's status line and headers arrived: the vendor received the request
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds), follow_redirects=False,
+            async with httpx.AsyncClient(timeout=self._timeout(httpx), follow_redirects=False,
                                          transport=self._transport) as client:
                 async with client.stream(method, url, content=body, headers=headers, params=params) as response:
                     started = True
@@ -158,7 +166,7 @@ class HttpClient:
         except ProviderError:
             raise
         except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise self._error(ProviderConnectTimeout, f"no connection after {self.timeout_seconds}s "
+            raise self._error(ProviderConnectTimeout, f"no connection after {self.connect_timeout_seconds}s "
                                                       f"({type(exc).__name__})") from None
         except httpx.TimeoutException as exc:
             raise self._error(ProviderTimeout, f"timed out after {self.timeout_seconds}s "
@@ -187,7 +195,7 @@ class HttpClient:
         httpx = _httpx()
         started = False
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds), follow_redirects=False,
+            async with httpx.AsyncClient(timeout=self._timeout(httpx), follow_redirects=False,
                                          transport=self._transport) as client:
                 async with client.stream("GET", url, headers={"Accept": "*/*"}) as response:
                     started = True
