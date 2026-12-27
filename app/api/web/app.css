@@ -1255,7 +1255,9 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
 }
 @media (min-width: 768px) and (max-width: 1023.98px) {
   .tabbar a .icon { display: none; } /* the brand, the four places, the language and Sign out on one line */
-  body.student .top { gap: var(--space-2); }
+  body.student .top { gap: var(--space-1); }
+  body.student .tabbar a, body.student .top-action { padding: 0 var(--space-2); }
+  body.student .lang-face { padding: 0 var(--space-2); gap: 6px; } /* it fits in a wide system font too */
   body.student .lang-name { display: none; }
   body.student .lang-code { display: inline; }
 }
