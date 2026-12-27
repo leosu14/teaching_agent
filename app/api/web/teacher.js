@@ -1285,11 +1285,11 @@ function assignmentsView(d, courses, again, { created, compose }) {
   const formId = "new-assignment-form";
   const notice = created ? createdNotice(classId, created) : null;
   // the next submit takes the last confirmation away: only what was just created is ever confirmed
-  const done = (view) => {
+  const done = onThisView((view) => { // a late answer must not rewrite the address of where the teacher went
     // the form's own address has served: a reload, or Back to here, shows the list and not an empty form
     if (compose) history.replaceState(null, "", `#/class/${enc(classId)}/assignments`);
     again({ created: view, compose: false });
-  };
+  });
   const form = newAssignmentForm(classId, courses, done, () => { if (notice) notice.remove(); },
     async () => {
       const now = assignmentList(classId, await get(`/classes/${enc(classId)}/assignments`));
@@ -1323,7 +1323,7 @@ function levelScope(courses, c, level) {
   const lower = upTo.slice(0, -1);
   const same = courses.filter((o) => o.subject === c.subject);
   if (same.some((o) => o.framework === c.framework && o.levels.some((l) => !c.levels.includes(l)))) {
-    return `${level} includes every lower level of ${c.subject}.`;
+    return `${level} includes every ${c.subject} skill up to that level.`;
   }
   const skills = same.reduce((n, o) => n + upTo.reduce((m, l) => m + (o.concepts_per_level[l] || 0), 0), 0);
   const names = lower.length > 1 ? `${lower.slice(0, -1).join(", ")} and ${lower[lower.length - 1]}` : lower[0];

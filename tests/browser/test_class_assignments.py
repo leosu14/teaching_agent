@@ -434,6 +434,28 @@ def test_new_assignment_on_the_all_classes_page_opens_that_classs_form(world, op
     assert page.evaluate("location.hash") == f"#/class/{other}/assignments/new" and page.problems == []
 
 
+@pytest.mark.parametrize("leave, address, heading", [("nav-classes", "#/", "Overview"), (None, "#/assignments", "Assignments")])
+def test_a_late_answer_leaves_the_page_the_teacher_went_to_alone(world, open_page, leave, address, heading) -> None:
+    page = open_page(world.url, "/app/teacher.html#/assignments", world.teacher, courses=[COURSE])
+    held = []
+    page.route(f"**/classes/{world.class_id}/assignments",
+               lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    page.get_by_role("link", name="New assignment in Spanish B1").click()
+    expect(page.get_by_test_id("assignment-title")).to_be_focused()
+    fill(page)
+    with page.expect_request(lambda r: r.method == "POST"):
+        page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id(leave).click() if leave else page.go_back()
+    expect(page.locator("main h1")).to_have_text(heading)
+    with page.expect_response(lambda r: r.request.method == "POST") as answered:
+        held[0].continue_()
+    assert answered.value.status == 201
+    answered.value.finished()
+    page.evaluate("() => new Promise((r) => setTimeout(r, 200))")  # the page has handled the answer
+    assert page.evaluate("location.hash") == address
+    assert page.locator("main h1").inner_text() == heading and page.problems == []
+
+
 def test_the_classs_own_assignments_link_still_leaves_the_form_closed(world, open_page) -> None:
     world.assign({"title": "Already there", "domain": "spanish", "topics": ["preterite"],
                   "due_at": "2099-01-01T12:00:00Z"})
@@ -478,7 +500,7 @@ def test_a_level_says_which_levels_and_how_many_skills_it_covers(world, open_pag
     # a level covers the whole subject: a second course of it adds its skills up to that level
     ({"levels": ["A2", "B1"], "concepts_per_level": {"A2": 2, "B1": 3}}, "A2 includes A1: 14 skills."),
     # levels the chosen course does not have: their order is not known here, so no number is claimed
-    ({"levels": ["B2", "C1"], "concepts_per_level": {"B2": 2, "C1": 3}}, "A2 includes every lower level of spanish."),
+    ({"levels": ["B2", "C1"], "concepts_per_level": {"B2": 2, "C1": 3}}, "A2 includes every spanish skill up to that level."),
 ])
 def test_a_level_counts_every_course_of_the_subject(world, open_page, second, says) -> None:
     page = open_page(world.url, FORM.format(world.class_id), world.teacher,
