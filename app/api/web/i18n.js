@@ -262,6 +262,8 @@ const I18N = (() => {
     requiredFields();
     // the other app, or another tab, changed it
     window.addEventListener("storage", (e) => { if (e.key === STORAGE_KEY || e.key === null) apply(preferred()); });
+    // or did while this page was kept aside for the Back button, when it hears of nothing
+    window.addEventListener("pageshow", (e) => { if (e.persisted) apply(preferred()); });
   });
 
   return { Live, live, register, has, tr, label, subjectLabel, join, list, percent, date, dateTime, relative, server, bind, textNode, text,

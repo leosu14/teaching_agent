@@ -201,6 +201,17 @@ def test_an_older_browser_starts(container, site, visit) -> None:  # noqa: F811
     assert page.problems == []
 
 
+def test_a_page_the_back_button_restores_follows_the_choice(container, site, visit) -> None:  # noqa: F811
+    """Chromium under test keeps no page aside, so the event that such a page gets is sent by hand."""
+    url, token = site(container, "someone")
+    page = visit(url, "/app/", token)
+    expect(page.locator("main h1")).to_have_text("Welcome")
+    page.evaluate("""localStorage.setItem("ta.lang", "es");
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));""")
+    expect(page.locator("main h1")).to_have_text("Te damos la bienvenida")
+    expect(page.get_by_test_id("language-select")).to_have_value("es")
+
+
 def test_the_menu_is_operable_by_keyboard(done, visit) -> None:
     url, token, _ = done
     page = visit(url, "/app/#/progress", token)
