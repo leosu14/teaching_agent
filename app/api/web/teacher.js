@@ -1207,7 +1207,7 @@ function defaultDue(now = new Date()) {
 }
 
 function assignmentTotals(t) {
-  return join(" · ", tr("assign.completed", { done: t.completed, n: t.learners }), t.overdue ? tr("count.overdue", { n: t.overdue }) : null,
+  return join(" · ", tr("assign.completed", { done: t.completed, n: t.learners }), t.overdue ? tr("dist.OVERDUE", { n: t.overdue }) : null,
     t.not_assigned ? tr("assign.not_assigned", { n: t.not_assigned }) : null);
 }
 

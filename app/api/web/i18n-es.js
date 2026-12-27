@@ -420,7 +420,7 @@ I18N.register({
     "dist.COMPLETED": { one: "{n} completada", other: "{n} completadas" },
     "dist.IN_PROGRESS": "{n} en curso",
     "dist.NOT_STARTED": "{n} sin empezar",
-    "dist.OVERDUE": { one: "{n} atrasada", other: "{n} atrasadas" },
+    "dist.OVERDUE": "{n} con atraso",
     "dist.NOT_ASSIGNED": "{n} sin asignar",
     "dist.CANCELLED": { one: "{n} cancelada", other: "{n} canceladas" },
     "source.api": "Evaluación",

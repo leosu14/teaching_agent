@@ -180,7 +180,7 @@ const I18N = (() => {
 
   // --- the choice ---------------------------------------------------------------------------------------------------
 
-  let chosen = null; // the choice made on this page, for when it could not be stored
+  let unsaved = null; // a choice that could not be stored: it lasts for this page load, whatever older one is stored
 
   function stored() {
     try {
@@ -196,7 +196,7 @@ const I18N = (() => {
     return languages.has(code) ? code : FALLBACK;
   }
 
-  const preferred = () => (languages.has(stored()) ? stored() : chosen || detected());
+  const preferred = () => unsaved || (languages.has(stored()) ? stored() : detected());
 
   function apply(code) {
     if (code === current || !languages.has(code)) return;
@@ -207,10 +207,12 @@ const I18N = (() => {
 
   function choose(code) {
     if (!languages.has(code)) return;
-    chosen = code;
     try {
       window.localStorage.setItem(STORAGE_KEY, code);
-    } catch (_) { /* as in stored() */ }
+      unsaved = null;
+    } catch (_) {
+      unsaved = code;
+    }
     apply(code);
   }
 
@@ -264,7 +266,11 @@ const I18N = (() => {
     menu();
     requiredFields();
     // the other app, or another tab, changed it
-    window.addEventListener("storage", (e) => { if (e.key === STORAGE_KEY || e.key === null) apply(preferred()); });
+    window.addEventListener("storage", (e) => {
+      if (e.key !== STORAGE_KEY && e.key !== null) return;
+      unsaved = null; // a newer choice
+      apply(preferred());
+    });
     // or did while this page was kept aside for the Back button, when it hears of nothing
     window.addEventListener("pageshow", (e) => { if (e.persisted) apply(preferred()); });
   });

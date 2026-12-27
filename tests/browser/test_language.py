@@ -214,6 +214,16 @@ def test_a_page_the_back_button_restores_follows_the_choice(container, site, vis
     expect(page.get_by_test_id("language-select")).to_have_value("es")
 
 
+def test_a_choice_that_cannot_be_saved_wins_over_an_older_one(container, site, visit) -> None:  # noqa: F811
+    url, token = site(container, "someone")
+    page = visit(url, "/app/", token, language="es", before=lambda p: p.add_init_script(
+        "window.addEventListener('DOMContentLoaded', () => { Storage.prototype.setItem = () => { throw new Error('full'); }; })"))
+    expect(page.locator("main h1")).to_have_text("Te damos la bienvenida")
+    choose(page, "en")
+    page.evaluate('window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))')
+    expect(page.locator("main h1")).to_have_text("Welcome")
+
+
 def test_the_menu_is_operable_by_keyboard(done, visit) -> None:
     url, token, _ = done
     page = visit(url, "/app/#/progress", token)
