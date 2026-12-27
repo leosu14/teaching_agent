@@ -19,6 +19,7 @@ Settings (`#/class/{id}/{section}`); a learner and an assignment have their own 
 "use strict";
 
 const TOKEN_KEY = "ta.token";
+const NOTE_KEY = "ta.note."; // + a lesson's task id: a rejection note typed but not sent, kept for this tab only
 const SOURCE_LABELS = { api: "Assessment", teaching_session: "Practice session", evaluation: "Check" };
 // A learning session's state as a teacher reads it: what the learner is doing, not what the system is doing.
 const STATUS_LABELS = {
@@ -40,7 +41,7 @@ const ERROR_MESSAGES = {
 const app = {
   me: null, view: 0, painted: null, classNames: {}, lessonsOn: {}, counts: null, joinCode: null, routes: 0,
   focusNewClass: false, roster: { sort: "name", attention: false },
-  undecided: new Map(), // by lesson: the rejection note typed so far and the last failure, kept across repaints
+  undecided: new Map(), // by lesson, kept across repaints: its decision in flight, last failure and rejection note
 };
 
 // A class's sections: `#/class/{id}/{section}`. The value is the id of the section's heading in its view.
@@ -177,6 +178,12 @@ function store(key, value) {
   return null;
 }
 
+function forgetNotes() {
+  try {
+    for (const key of Object.keys(window.sessionStorage)) if (key.startsWith(NOTE_KEY)) store(key, null);
+  } catch (_) { /* no storage: nothing was kept */ }
+}
+
 function statusBadge(status) {
   if (!status) return h("span", { class: "muted small" }, "no sessions yet");
   const cls = status === "COMPLETED" ? "badge good" : status === "FAILED" ? "badge bad"
@@ -205,14 +212,14 @@ function emptyState(title, text, action, testid) {
 
 // A styled confirmation (no window.confirm or window.prompt): a modal <dialog> that traps focus, closes on Escape and
 // gives focus back to the control that opened it. Resolves with { note } when confirmed, null when cancelled.
-// `draft` ({ note }): what the note starts with, kept up to date with what is typed, however the dialog closes.
+// `draft` ({ note, keep(text) }): what the note starts with, told of each change, however the dialog closes.
 function confirmDialog({ title, text, confirm, danger = false, note = null, draft = null }) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
     const field = note ? h("textarea", { id: "dialog-note", maxlength: NOTE_MAX, rows: 3, "data-testid": "dialog-note" }) : null;
     if (field && draft) {
       field.value = draft.note;
-      field.addEventListener("input", () => { draft.note = field.value; });
+      field.addEventListener("input", () => draft.keep(field.value));
     }
     const dialog = h("dialog", { class: "dialog", "aria-labelledby": "dialog-title", "aria-describedby": "dialog-text", "data-testid": "dialog" });
     dialog.append(h("form", { method: "dialog" },
@@ -282,6 +289,7 @@ const enc = encodeURIComponent;
 async function boot() {
   document.getElementById("sign-out").addEventListener("click", () => {
     store(TOKEN_KEY, null);
+    forgetNotes();
     location.hash = "#/";
     location.reload();
   });
@@ -1661,11 +1669,9 @@ function lessonQueue(groups, done) {
     if (showing !== card) return;
     pane.dataset.task = l.task_id;
     pane.replaceChildren(node);
-    if (reading) {
-      read = card;
-      card.name(reading.title);
-      placeDecisions();
-    }
+    read = reading ? card : null;
+    if (reading) card.name(reading.title);
+    placeDecisions();
   };
   const list = h("div", { class: "lesson-list", "data-testid": "pending-lessons" }, groups.filter((g) => g.items.length).map((g) => [
     g.name ? h("h2", { class: "group-title" }, h("a", { href: `#/class/${enc(g.classId)}/lessons` }, g.name)) : null,
@@ -1690,16 +1696,38 @@ function lessonQueue(groups, done) {
 const NOT_READY = {
   FAILED: ["badge bad", "failed", "This lesson could not be prepared, so there is nothing to approve."],
   CANCELLED: ["badge neutral", "cancelled", "This lesson was cancelled before it was ready, so there is nothing to approve."],
-  PAUSED: ["badge neutral", "paused", "Its preparation is paused. You can preview it if it is finished."],
-  WAITING: ["badge info", "waiting for the learner", "The learner has questions to answer before it can be prepared."],
+  PAUSED: ["badge neutral", "paused", "Its preparation is paused. You can preview it once it is resumed and ready."],
+  WAITING: ["badge neutral", "on hold", "Its preparation is waiting, usually for the learner's answers. You can preview it once it is ready."],
 };
 const PREPARING = ["badge neutral", "being prepared", "Still being prepared. You can preview it once it is ready."];
+
+// What is kept of a lesson's decision until it is taken. `feedback` and `buttons` are its newest card's: a request that
+// ends after a repaint reports there.
+function undecided(taskId) {
+  let kept = app.undecided.get(taskId);
+  if (!kept) {
+    const key = NOTE_KEY + taskId;
+    kept = {
+      note: store(key) || "", error: null, sending: false, feedback: null, buttons: [],
+      keep(text) {
+        kept.note = text;
+        store(key, text || null);
+      },
+      show() {
+        kept.feedback.replaceChildren(...(kept.error ? [errorBox(kept.error)] : []));
+        for (const b of kept.buttons) b.disabled = kept.sending;
+      },
+    };
+    app.undecided.set(taskId, kept);
+  }
+  return kept;
+}
 
 // One waiting lesson: its card (`item`), and where its decision is (`place`): in the card on a desktop, else at the
 // end of the pane that shows this lesson, else nowhere. `name`: the title its preview shows.
 function pendingLesson(classId, l, open, done) {
-  const kept = app.undecided.get(l.task_id) || { note: "", error: null };
-  const feedback = h("div", {}, kept.error ? errorBox(kept.error) : null);
+  const kept = undecided(l.task_id);
+  const feedback = h("div");
   const ready = l.task_status === "COMPLETED";
   const [badge, status, why] = ready ? ["badge warn", "waiting for you", null] : NOT_READY[l.task_status] || PREPARING;
   const title = h("strong", { "data-testid": "decision-lesson", text: l.topic });
@@ -1707,7 +1735,6 @@ function pendingLesson(classId, l, open, done) {
     const wide = window.matchMedia(DESKTOP).matches;
     const which = `"${title.textContent}" for ${l.display_name}`;
     let note = null;
-    app.undecided.set(l.task_id, kept);
     if (verb === "reject") {
       const answer = await confirmDialog({
         title: wide ? "Reject this lesson?" : `Reject ${which}?`, confirm: "Reject lesson", danger: true,
@@ -1722,18 +1749,17 @@ function pendingLesson(classId, l, open, done) {
       if (!answer) return;
     }
     kept.error = null;
+    kept.sending = true; // one decision at a time: the other button could only be refused
+    kept.show();
     try {
       await post(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/${verb}`, { note: note || null });
+      kept.keep("");
       app.undecided.delete(l.task_id);
       done();
-    } catch (err) {
-      // the note is kept for the next try. The error shows by the buttons, or on the lesson's card if they have gone
-      // since (another lesson's preview, or a repaint after another decision)
+    } catch (err) { // the note is kept for the next try
       kept.error = err;
-      feedback.replaceChildren(errorBox(err));
-      if (feedback.isConnected) return;
-      const now = [...document.querySelectorAll(".pending-lesson")].find((el) => el.dataset.task === l.task_id);
-      if (now) now.append(feedback);
+      kept.sending = false;
+      kept.show();
     }
   };
   const approve = h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, "Approve");
@@ -1745,6 +1771,12 @@ function pendingLesson(classId, l, open, done) {
     h("p", { class: "muted small" }, [l.display_name, l.subject].filter(Boolean).join(" · "), " · ", when(l.requested_at, "requested ")),
     why ? h("p", { class: "hint" }, why) : null,
     buttons, feedback);
+  if (ready) {
+    kept.feedback = feedback;
+    kept.buttons = [approve, reject];
+    kept.show();
+  }
+  const first = h("p", { class: "hint" }, "Open the preview to approve or reject this lesson.");
   const names = `decision-${l.task_id}`;
   const row = h("div", { class: "row" });
   const decision = h("div", { class: "decide", role: "group", "aria-labelledby": names, "data-testid": "lesson-decision", "data-task": l.task_id },
@@ -1753,6 +1785,8 @@ function pendingLesson(classId, l, open, done) {
     row);
   const place = (wide, pane) => {
     decision.remove();
+    first.remove();
+    if (ready && !wide && !pane) buttons.after(first);
     if (wide) buttons.append(approve, reject);
     else row.append(approve, reject);
     if (wide || !pane) item.append(feedback);

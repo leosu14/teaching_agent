@@ -130,6 +130,7 @@ def test_only_the_lesson_being_read_can_be_decided_and_it_is_named(world, lesson
     page = open_lessons(world, open_page, viewport)
     expect(page.get_by_test_id("approve")).to_have_count(0)  # nothing read yet: nothing to decide
     expect(page.get_by_test_id("reject")).to_have_count(0)
+    expect(card(page, "task-ana").locator(".hint")).to_have_text("Open the preview to approve or reject this lesson.")
     for task_id in ("task-ben", "task-ana", "task-chi"):  # down, up and past the lesson read before
         read(page, task_id)
         name, _, title = LESSONS[task_id]
@@ -268,14 +269,60 @@ def test_a_rejection_that_fails_after_a_repaint_says_so_and_keeps_its_note(world
     read(page, "task-ana")
     page.get_by_test_id("reject").click()
     expect(page.get_by_test_id("dialog-note")).to_have_value(NOTE)
+    with page.expect_request("**/task-ana/reject"):
+        page.get_by_test_id("dialog-confirm").click()
+    expect(page.get_by_test_id("error")).to_have_count(0)  # the old failure is not shown beside the new try
+    refuse(held[1])
+    expect(page.get_by_test_id("error")).to_have_count(1)
     assert lessons.statuses() == {"task-ana": "PENDING", "task-ben": "APPROVED", "task-chi": "PENDING"}
+
+
+def test_a_note_survives_an_expired_sign_in_but_not_a_sign_out(world, lessons, open_page) -> None:
+    page = open_lessons(world, open_page, {"width": 390, "height": 844})
+    page.route("**/reject", lambda r: r.fulfill(status=401, content_type="application/json", body="{}"))
+    read(page, "task-ana")
+    page.get_by_test_id("reject").click()
+    page.get_by_test_id("dialog-note").fill(NOTE)
+    page.get_by_test_id("dialog-confirm").click()
+    page.get_by_test_id("token").fill(world.teacher)
+    page.get_by_test_id("sign-in").click()  # reloads the page
+    read(page, "task-ana")
+    page.get_by_test_id("reject").click()
+    expect(page.get_by_test_id("dialog-note")).to_have_value(NOTE)
+    page.keyboard.press("Escape")
+    notes = "Object.keys(sessionStorage).filter((k) => k.startsWith('ta.note.')).length"
+    assert page.evaluate(notes) == 1
+    page.get_by_test_id("menu-toggle").click()
+    with page.expect_navigation():
+        page.locator("#sign-out").click()
+    assert page.evaluate(notes) == 0
+
+
+@pytest.mark.parametrize("viewport", [{"width": 375, "height": 667}, DESKTOP], ids=["375", "desktop"])
+def test_one_decision_at_a_time(world, lessons, open_page, viewport) -> None:
+    """While a decision is sent, its lesson takes no other; after a failure it can be tried again."""
+    page = open_lessons(world, open_page, viewport)
+    held = []
+    page.route("**/task-ana/approve", lambda r: held.append(r))
+    read(page, "task-ana")
+    scope = card(page, "task-ana") if viewport is DESKTOP else page.get_by_test_id("lesson-decision")
+    with page.expect_request("**/task-ana/approve"):
+        scope.get_by_test_id("approve").click()
+        if viewport is not DESKTOP:
+            page.get_by_test_id("dialog-confirm").click()
+    expect(scope.get_by_test_id("approve")).to_be_disabled()
+    expect(scope.get_by_test_id("reject")).to_be_disabled()
+    refuse(held[0])
+    expect(scope.get_by_test_id("error")).to_be_visible()
+    expect(scope.get_by_test_id("approve")).to_be_enabled()
+    expect(scope.get_by_test_id("reject")).to_be_enabled()
 
 
 @pytest.mark.parametrize("viewport", [{"width": 375, "height": 667}, DESKTOP], ids=["375", "desktop"])
 def test_a_lesson_that_cannot_be_decided_says_why(world, lessons, open_page, viewport) -> None:
     says = {TaskStatus.RUNNING: ("being prepared", "Still being prepared"),
-            TaskStatus.WAITING: ("waiting for the learner", "The learner has questions to answer"),
-            TaskStatus.PAUSED: ("paused", "Its preparation is paused"),
+            TaskStatus.WAITING: ("on hold", "waiting, usually for the learner's answers. You can preview it once it is ready."),
+            TaskStatus.PAUSED: ("paused", "Its preparation is paused. You can preview it once it is resumed and ready."),
             TaskStatus.FAILED: ("failed", "could not be prepared"),
             TaskStatus.CANCELLED: ("cancelled", "was cancelled before it was ready")}
     for status in says:
