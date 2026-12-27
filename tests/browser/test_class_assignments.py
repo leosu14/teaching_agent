@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from app.api.app import create_app
 from app.api.auth import TEACHER
+from app.content.course import concepts_of, read_course, summarize
+from app.curriculum.planner import targets_for_level
 from tests.auth import TestAuth
 from tests.browser.conftest import serve
 from tests.learning_cycle_fixtures import LEARNER
+
+expect = pytest.importorskip("playwright.sync_api").expect
 
 TIMEOUT = 30000
 PHONE = {"width": 390, "height": 844}
@@ -384,3 +389,133 @@ def test_a_new_assignment_is_confirmed_even_when_the_page_cannot_reload(world, o
     page.get_by_test_id("create-assignment").click()
     page.get_by_test_id("error").wait_for()
     assert "Assigned to 1 current learner" in page.get_by_test_id("assignment-created").inner_text()
+
+
+# --- opening the form from the page over every class, and what a level covers ---------------------------------------
+
+
+@pytest.mark.parametrize("viewport", [None, PHONE])
+def test_new_assignment_on_the_all_classes_page_opens_that_classs_form(world, open_page, viewport) -> None:
+    other = world.new_class("Another class")
+    world.assign({"title": "Already there", "domain": "spanish", "topics": ["preterite"],
+                  "due_at": "2099-01-01T12:00:00Z"})  # a class with assignments keeps its form closed otherwise
+    page = open_page(world.url, "/app/teacher.html#/assignments", world.teacher, viewport, courses=[COURSE])
+    title = page.get_by_test_id("assignment-title")
+    page.get_by_role("link", name="New assignment in Spanish B1").click()
+    expect(title).to_be_focused()  # one click, and typing goes into the title
+    expect(title).to_be_in_viewport()
+    assert page.locator("main h1").inner_text() == "Spanish B1"
+    assert page.evaluate("location.hash") == f"#/class/{world.class_id}/assignments/new"
+    assert page.get_by_test_id("new-assignment-toggle").get_attribute("aria-expanded") == "true"
+    assert page.get_by_test_id("nav-assignments").get_attribute("aria-current") == "page"
+
+    page.go_back()  # one step, to where the teacher came from
+    page.get_by_test_id("assignment-group").first.wait_for()
+    page.go_forward()
+    expect(title).to_be_focused()
+    page.reload()
+    expect(title).to_be_focused()
+
+    fill(page, title="Made from there")
+    page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id("assignment-created").wait_for()
+    assert "Made from there" in page.get_by_test_id("assignments").inner_text()  # in the class it was opened for
+    # the form has served: the address is the list's, so a reload does not open an empty form, and Back still works
+    assert page.evaluate("location.hash") == f"#/class/{world.class_id}/assignments"
+    assert title.is_hidden()
+    page.reload()
+    page.get_by_test_id("assignment-row").first.wait_for()
+    assert title.is_hidden() and page.get_by_test_id("assignment-created").count() == 0
+    page.go_back()
+    page.get_by_test_id("assignment-group").first.wait_for()
+
+    page.get_by_role("link", name="New assignment in Another class").click()  # the other class's link, its form
+    expect(title).to_be_focused()
+    assert page.evaluate("location.hash") == f"#/class/{other}/assignments/new" and page.problems == []
+
+
+@pytest.mark.parametrize("leave, address, heading", [("nav-classes", "#/", "Overview"), (None, "#/assignments", "Assignments")])
+def test_a_late_answer_leaves_the_page_the_teacher_went_to_alone(world, open_page, leave, address, heading) -> None:
+    page = open_page(world.url, "/app/teacher.html#/assignments", world.teacher, courses=[COURSE])
+    held = []
+    page.route(f"**/classes/{world.class_id}/assignments",
+               lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    page.get_by_role("link", name="New assignment in Spanish B1").click()
+    expect(page.get_by_test_id("assignment-title")).to_be_focused()
+    fill(page)
+    with page.expect_request(lambda r: r.method == "POST"):
+        page.get_by_test_id("create-assignment").click()
+    page.get_by_test_id(leave).click() if leave else page.go_back()
+    expect(page.locator("main h1")).to_have_text(heading)
+    with page.expect_response(lambda r: r.request.method == "POST") as answered:
+        held[0].continue_()
+    assert answered.value.status == 201
+    answered.value.finished()
+    page.evaluate("() => new Promise((r) => setTimeout(r, 200))")  # the page has handled the answer
+    assert page.evaluate("location.hash") == address
+    assert page.locator("main h1").inner_text() == heading and page.problems == []
+
+
+def test_the_classs_own_assignments_link_still_leaves_the_form_closed(world, open_page) -> None:
+    world.assign({"title": "Already there", "domain": "spanish", "topics": ["preterite"],
+                  "due_at": "2099-01-01T12:00:00Z"})
+    page = open_page(world.url, FORM.format(world.class_id) + "/new", world.teacher, courses=[COURSE])
+    expect(page.get_by_test_id("assignment-title")).to_be_focused()  # a deep link opens it too
+    page.get_by_test_id("nav-assignments").click()
+    expect(page.locator("#assignments")).to_be_focused()
+    assert page.get_by_test_id("assignment-title").is_hidden() and page.problems == []
+
+
+def course(**kw) -> dict:
+    return {**COURSE, "levels": ["A1", "A2", "B1", "B2"], "concepts_per_level": {"A1": 1, "A2": 11, "B1": 13, "B2": 7},
+            **kw}
+
+
+def test_a_level_says_which_levels_and_how_many_skills_it_covers(world, open_page) -> None:
+    french = course(course_id="fr", title="French", subject="french", levels=["A1", "A2"],
+                    concepts_per_level={"A1": 4, "A2": 5})
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher, PHONE, courses=[course(), french])
+    scope, level = page.get_by_test_id("assignment-level-scope"), page.get_by_test_id("assignment-level")
+    page.get_by_test_id("assignment-title").wait_for()
+    assert scope.count() == 0  # course topics: nothing to say
+    page.get_by_test_id("assignment-kind").select_option("level")
+    assert scope.inner_text() == "A1 is the lowest level: 1 skill."
+    for chosen, text in (("A2", "A2 includes A1: 12 skills."), ("B1", "B1 includes A1 and A2: 25 skills."),
+                         ("B2", "B2 includes A1, A2 and B1: 32 skills."), ("A2", "A2 includes A1: 12 skills.")):
+        level.select_option(chosen)
+        assert scope.inner_text() == text
+    page.get_by_test_id("assignment-subject").select_option("french")  # that course's own numbers
+    level.select_option("A2")
+    assert scope.inner_text() == "A2 includes A1: 9 skills."
+    page.get_by_test_id("create-assignment").click()  # refused (no title): still said, and still the field's own text
+    page.get_by_test_id("error").wait_for()
+    assert scope.inner_text() == "A2 includes A1: 9 skills."
+    assert level.get_attribute("aria-describedby") == scope.get_attribute("id")
+    page.get_by_test_id("assignment-kind").select_option("topics")
+    assert scope.count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and page.problems == []
+
+
+@pytest.mark.parametrize("second, says", [
+    # a level covers the whole subject: a second course of it adds its skills up to that level
+    ({"levels": ["A2", "B1"], "concepts_per_level": {"A2": 2, "B1": 3}}, "A2 includes A1: 14 skills."),
+    # levels the chosen course does not have: their order is not known here, so no number is claimed
+    ({"levels": ["B2", "C1"], "concepts_per_level": {"B2": 2, "C1": 3}}, "A2 includes every spanish skill up to that level."),
+])
+def test_a_level_counts_every_course_of_the_subject(world, open_page, second, says) -> None:
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher,
+                     courses=[course(), course(course_id="es-2", title="More Spanish", **second)])
+    page.get_by_test_id("assignment-kind").select_option("level")
+    page.get_by_test_id("assignment-level").select_option("A2")
+    assert page.get_by_test_id("assignment-level-scope").inner_text() == says
+
+
+def test_the_count_shown_for_the_bundled_course_is_what_the_api_assigns(world, open_page) -> None:
+    pilot = read_course(Path(__file__).parents[2] / "courses" / "spanish-a1-b1.json")
+    page = open_page(world.url, FORM.format(world.class_id), world.teacher,
+                     courses=[summarize(pilot).model_dump(mode="json")])
+    page.get_by_test_id("assignment-kind").select_option("level")
+    for level in pilot.levels:
+        page.get_by_test_id("assignment-level").select_option(level)
+        assigned = len(targets_for_level(concepts_of(pilot), level, pilot.levels))  # what a level resolves to
+        assert page.get_by_test_id("assignment-level-scope").inner_text().endswith(f": {assigned} skills.")

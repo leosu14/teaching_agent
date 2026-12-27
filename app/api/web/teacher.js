@@ -456,18 +456,20 @@ function focusHeading(id) {
 
 // --- routing -------------------------------------------------------------------------------------------------------
 
-// `#/class/{id}/{sub}/{item}`; a section is `#/class/{id}/{section}` with nothing after it; `#/{page}` a page over
+// `#/class/{id}/{sub}/{item}`; a section is `#/class/{id}/{section}` with nothing after it, except that
+// `#/class/{id}/assignments/new` is the Assignments section with its form open (`compose`); `#/{page}` a page over
 // every class
 function parseHash() {
   const [page, classId, sub, item] = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
-  const section = page === "class" && classId && isSection(sub) && item === undefined ? sub : null;
-  return { page, classId, sub: section ? undefined : sub, item, section };
+  const compose = page === "class" && Boolean(classId) && sub === "assignments" && item === "new";
+  const section = page === "class" && classId && isSection(sub) && (item === undefined || compose) ? sub : null;
+  return { page, classId, sub: section ? undefined : sub, item, section, compose };
 }
 
 function route() {
   if (!app.me) return;
   const r = parseHash();
-  const { page, classId, sub, item, section } = r;
+  const { page, classId, sub, item, section, compose } = r;
   setMenu(false);
   renderNav(r);
   // the view is already painted (a link to where the teacher is): only bring its heading back
@@ -482,7 +484,7 @@ function route() {
   const opts = { focus: app.routes > 1 ? "any" : "section" };
   if (page === "class" && classId && sub === "learner" && item) return renderLearner(classId, item, opts);
   if (page === "class" && classId && sub === "assignment" && item) return renderAssignment(classId, item, opts);
-  if (page === "class" && classId) return renderClass(classId, { ...opts, section });
+  if (page === "class" && classId) return renderClass(classId, { ...opts, section, compose });
   if (page === "classes") return renderClasses(opts);
   if (page === "assignments") return renderAllAssignments(opts);
   if (page === "lessons") return renderAllLessons(opts);
@@ -865,7 +867,7 @@ async function renderAllAssignments(opts) {
     ? emptyState("No classes yet", "Create a class first, then assign it course topics with a due date.", h("a", { class: "button", href: "#/classes" }, "Go to Classes"))
     : groups.map((r) => h("section", { class: "group", "aria-labelledby": `group-${r.c.class_id}`, "data-testid": "assignment-group", "data-class": r.c.class_id },
       h("div", { class: "row spread" }, h("h2", { id: `group-${r.c.class_id}` }, r.c.name),
-        h("a", { href: `#/class/${enc(r.c.class_id)}/assignments`, "aria-label": `New assignment in ${r.c.name}` }, "New assignment")),
+        h("a", { href: `#/class/${enc(r.c.class_id)}/assignments/new`, "aria-label": `New assignment in ${r.c.name}` }, "New assignment")),
       assignmentList(r.c.class_id, r.assignments)));
   if (show(header, partialNote(all.failed, "assignments-partial"), body)) painted(opts);
 }
@@ -1045,13 +1047,18 @@ async function renderClass(classId, opts = {}) {
   }
   // a repaint after a change stays on the view, without moving focus to its heading
   const again = onThisView((more) => renderClass(classId, { ...opts, focus: null, ...more }));
-  const body = section === "assignments" ? assignmentsView(d, courses, again, opts.created)
+  const body = section === "assignments" ? assignmentsView(d, courses, again, opts)
     : section === "lessons" ? lessonsView(d, opts, decided, again)
       : section === "review" ? reviewView(d, opts, again)
         : section === "settings" ? settingsView(d, again)
           : learnersView(d, again);
   if (!show(classHeader(d, section), body)) return;
-  painted(opts, section ? SECTIONS[section] : null);
+  painted(opts.compose ? { ...opts, focus: null } : opts, section ? SECTIONS[section] : null);
+  if (opts.compose) { // "New assignment" elsewhere: straight to the form's first field
+    const title = document.getElementById("assignment-title");
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({ block: "center" });
+  }
   const confirmation = document.getElementById("assignment-created");
   if (confirmation) confirmation.focus(); // the form it answers has gone: say what happened, from here
 }
@@ -1273,12 +1280,17 @@ function createdNotice(classId, a) {
 const PLAN_FIRST = "Each learner opens Today and presses \"Plan my path\", then \"Start\": no lesson is generated before that. " +
   "Learners who already have a path only press \"Start\".";
 
-function assignmentsView(d, courses, again, created) {
+function assignmentsView(d, courses, again, { created, compose }) {
   const { classId, assignments } = d;
   const formId = "new-assignment-form";
   const notice = created ? createdNotice(classId, created) : null;
   // the next submit takes the last confirmation away: only what was just created is ever confirmed
-  const form = newAssignmentForm(classId, courses, (view) => again({ created: view }), () => { if (notice) notice.remove(); },
+  const done = onThisView((view) => { // a late answer must not rewrite the address of where the teacher went
+    // the form's own address has served: a reload, or Back to here, shows the list and not an empty form
+    if (compose) history.replaceState(null, "", `#/class/${enc(classId)}/assignments`);
+    again({ created: view, compose: false });
+  });
+  const form = newAssignmentForm(classId, courses, done, () => { if (notice) notice.remove(); },
     async () => {
       const now = assignmentList(classId, await get(`/classes/${enc(classId)}/assignments`));
       list.replaceWith(now);
@@ -1286,7 +1298,7 @@ function assignmentsView(d, courses, again, created) {
     });
   let list = assignmentList(classId, assignments);
   form.id = formId;
-  const open = !assignments.length; // nothing assigned yet: the form is the next step
+  const open = compose || !assignments.length; // asked for, or nothing assigned yet: the form is the next step
   form.hidden = !open;
   const toggle = h("button", {
     type: "button", class: open ? "secondary" : null, "aria-expanded": open ? "true" : "false", "aria-controls": formId,
@@ -1302,6 +1314,21 @@ function assignmentsView(d, courses, again, created) {
   }, "New assignment");
   return [h("div", { class: "row spread section-head" }, h("h2", { id: "assignments", text: "Assignments" }), toggle),
     notice, form, list];
+}
+
+// What assigning `level` of course `c` covers: every skill of the subject up to it, as the API resolves it (so other
+// courses of the subject count too). No number when another course has levels that this one cannot put in order.
+function levelScope(courses, c, level) {
+  const upTo = c.levels.slice(0, c.levels.indexOf(level) + 1);
+  const lower = upTo.slice(0, -1);
+  const same = courses.filter((o) => o.subject === c.subject);
+  if (same.some((o) => o.framework === c.framework && o.levels.some((l) => !c.levels.includes(l)))) {
+    return `${level} includes every ${c.subject} skill up to that level.`;
+  }
+  const skills = same.reduce((n, o) => n + upTo.reduce((m, l) => m + (o.concepts_per_level[l] || 0), 0), 0);
+  const names = lower.length > 1 ? `${lower.slice(0, -1).join(", ")} and ${lower[lower.length - 1]}` : lower[0];
+  return lower.length ? `${level} includes ${names}: ${plural(skills, "skill")}.`
+    : `${level} is the lowest level: ${plural(skills, "skill")}.`;
 }
 
 // `done(view)` after a new assignment was created; `sending()` when one is about to be submitted;
@@ -1325,9 +1352,17 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
   const fillTargets = () => {
     const c = course();
     if (kind.value === "level") {
-      targets.replaceChildren(h("label", { for: "assignment-level", text: "Level" }), c
-        ? h("select", { id: "assignment-level", "data-testid": "assignment-level" }, c.levels.map((l) => h("option", { value: l }, l)))
-        : h("input", { type: "text", id: "assignment-level", maxlength: 32, "data-testid": "assignment-level" }));
+      const label = h("label", { for: "assignment-level", text: "Level" });
+      if (!c) {
+        return targets.replaceChildren(label, h("input", { type: "text", id: "assignment-level", maxlength: 32, "data-testid": "assignment-level" }));
+      }
+      const scope = h("span", { class: "hint", id: "assignment-level-scope", "aria-live": "polite", "data-testid": "assignment-level-scope" });
+      const level = h("select", {
+        id: "assignment-level", "aria-describedby": scope.id, "data-testid": "assignment-level",
+        on: { change: () => { scope.textContent = levelScope(courses, c, level.value); } },
+      }, c.levels.map((l) => h("option", { value: l }, l)));
+      scope.textContent = levelScope(courses, c, level.value);
+      targets.replaceChildren(label, level, scope);
     } else if (c) {
       const boxes = c.topics.map((t) => h("label", { class: "choice" }, h("input", { type: "checkbox", value: t, "data-testid": "assignment-topic" }), t));
       const all = h("input", {
@@ -1354,7 +1389,10 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
     const found = [];
     const check = (field, ok, text) => {
       if (field) { // a fieldset is only described: aria-invalid is not for groups
-        if (ok) { field.removeAttribute("aria-invalid"); field.removeAttribute("aria-describedby"); }
+        if (ok) {
+          field.removeAttribute("aria-invalid");
+          if (field.getAttribute("aria-describedby") === "assignment-feedback") field.removeAttribute("aria-describedby");
+        }
         else { if (field.tagName !== "FIELDSET") field.setAttribute("aria-invalid", "true"); field.setAttribute("aria-describedby", "assignment-feedback"); }
       }
       if (!ok) found.push(text);
