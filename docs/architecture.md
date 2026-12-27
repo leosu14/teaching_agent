@@ -624,6 +624,13 @@ audio_policy → video_segment_plan (visual.video_strategy) → store_video_segm
   (`records/video-generations/<key>.json`) holding the job, the downloaded file and the normalised clip. A resume or
   a later task asking for the same clip reuses the job, the file and the normalised clip: nothing is submitted,
   downloaded or normalised twice.
+- Never paid twice when unclear (issue #96): the spend ledger holds each submission under the clip's key from before
+  it is sent. When the generation ledger knows no usable job, the submit tool looks there: an accepted submission gives
+  the provider's job id, and the lesson goes on with that job; one in flight or with an unknown outcome is never sent
+  again, by any lesson (`SubmissionUnclear`), and the clip uses its fallback. Only a clear refusal is retried or moved
+  to the fallback provider (docs/production.md, spend ledger). A job known to have failed or been cancelled can be
+  submitted again, under a key derived from that job. If storing the job's record fails, the lesson goes on with the
+  job in its checkpoint.
 - `ClipValidator` (`app/tools/video/clips.py`) checks a clip from its bytes, never from the provider's claims:
   checksum, container, video stream, decode errors, codec, duration, resolution, aspect ratio, frame rate and audio.
   The provider file is validated, normalised by the `VideoNormalizer` (FFmpeg: scaled and letterboxed to the lesson's

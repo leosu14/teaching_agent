@@ -27,7 +27,7 @@ from app.storage.orm import Base
 from tests.conftest import LEARNER
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
-HEAD = "0007_withdraw_orphaned_releases"  # the newest revision: lessons pending for a class their learner left (#59)
+HEAD = "0008_spend_idempotency_index"  # the newest revision: finding a clip's earlier submissions (#96)
 pytestmark = pytest.mark.skipif(not URL, reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL migration tests")
 
 

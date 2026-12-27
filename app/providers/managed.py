@@ -5,7 +5,8 @@ through the ProviderInvoker (offline guard, request id, timeout, bounded retry, 
 implement the same interfaces as the providers they wrap, so nothing above the provider layer changes.
 
 Fallback moves to the next provider only on a transient failure that survived the provider-level retries, and it
-is always recorded as a provider.fallback event. Results carry the provider that actually produced them.
+is always recorded as a provider.fallback event. Results carry the provider that actually produced them. A video
+submission that may have been accepted is neither retried nor sent to the next provider.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Generic, TypeVar
 
 from app.providers.core.base import Provider
-from app.providers.core.errors import ProviderError
-from app.providers.core.invoker import ProviderInvoker
+from app.providers.core.errors import ProviderConnectTimeout, ProviderError, ProviderTimeout, ProviderUnavailable
+from app.providers.core.invoker import ProviderInvoker, is_unclear
 from app.providers.core.results import ResultSlot
 from app.providers.image.base import GeneratedImage, ImageGenerationProvider, ProviderImageRequest
 from app.providers.image_search.base import (
@@ -50,6 +51,7 @@ CostFn = Callable[[str, TokenUsage], float | None]  # (model, usage) -> estimate
 # Conservative pre-call estimates, replaced by what the provider reports once it answers.
 CHARS_PER_TOKEN = 3  # most tokenizers average 3-4 characters per token in European languages: over-estimate
 SPEECH_CHARS_PER_SECOND = 12  # about 12-15 characters of speech per second: over-estimate the audio length
+MAX_VENDOR_ID = 128  # the spend ledger's column
 
 
 # A strict upper bound of a request's input tokens, for its cost reservation: a byte-level tokenizer never makes
@@ -125,7 +127,7 @@ class _Chain(Generic[P]):
     async def run(self, operation: str, fn: Callable[[P], Awaitable[T]],
                   usage: Callable[[P, T, str], ProviderUsage], model: str | None = None,
                   estimate: Estimate | None = None, idempotency_key: str | None = None,
-                  slot: ResultSlot | None = None) -> tuple[P, T]:
+                  slot: ResultSlot | None = None, resend_unclear: bool = True) -> tuple[P, T]:
         failure: ProviderError | None = None
         for index, provider in enumerate(self.providers):
             if failure is not None:
@@ -135,9 +137,10 @@ class _Chain(Generic[P]):
                 result = await self.invoker.call(
                     provider, self.capability, operation, lambda p=provider: fn(p),
                     usage=lambda r, rid, p=provider: usage(p, r, rid), model=model, estimate=estimate,
-                    idempotency_key=idempotency_key, slot=slot)
+                    idempotency_key=idempotency_key, slot=slot, resend_unclear=resend_unclear)
             except ProviderError as exc:
-                if not exc.transient or index == len(self.providers) - 1:
+                if (not exc.transient or index == len(self.providers) - 1
+                        or (not resend_unclear and is_unclear(exc))):
                     raise
                 failure = exc
                 continue
@@ -421,9 +424,29 @@ class ManagedSearchProvider(_Delegating, SearchProvider):
         return page.model_copy(update={"provider": provider.name})
 
 
+async def _submit_once(provider: VideoGenerationProvider, request: VideoGenerationRequest,
+                       generation_key: str) -> VideoGenerationJob:
+    """Submit a job and say of every transient failure whether the job may exist anyway. No vendor documents what its
+    overload, gateway or unlisted errors mean for a job, so only a rate limit, or a connection that was never made
+    (`possibly_billed` False), is a clear refusal; permanent errors (credentials, invalid request) are not touched."""
+    try:
+        return await provider.submit(request, generation_key=generation_key)
+    except ProviderError as exc:
+        if exc.transient and exc.possibly_billed is None and isinstance(exc, (ProviderTimeout, ProviderUnavailable)):
+            exc.possibly_billed = not isinstance(exc, ProviderConnectTimeout)
+        raise
+    except TimeoutError:
+        raise  # typed as ProviderTimeout by the invoker: unclear
+    except OSError as exc:
+        raise ProviderUnavailable(f"'{provider.name}' connection failed: {exc}", provider=provider.name,
+                                  possibly_billed=True) from exc
+
+
 class ManagedVideoGenerationProvider(_Delegating, VideoGenerationProvider):
-    """Video generation under the invoker. Submission may fall back to the next provider of the chain on a transient
-    failure; a submitted job is then polled, downloaded and cancelled at the provider that owns it (job.provider).
+    """Video generation under the invoker. A submission is retried, and falls back to the next provider of the chain,
+    only when it was clearly refused: no vendor here can say whether an unclear one (a timeout, a lost connection, a
+    server error) made a job, so sending it again could pay twice (issue #96).
+    A submitted job is then polled, downloaded and cancelled at the provider that owns it (job.provider).
     Only submission is billed: its known seconds (and, with a configured price, its cost) are admitted against the
     task's budget before the request is sent."""
 
@@ -467,12 +490,15 @@ class ManagedVideoGenerationProvider(_Delegating, VideoGenerationProvider):
         def usage(p: VideoGenerationProvider, job: VideoGenerationJob, request_id: str) -> ProviderUsage:
             return ProviderUsage(provider=p.name, capability=Capability.VIDEO_GENERATION, operation="submit",
                                  model=job.model, request_id=request_id, video_seconds=request.duration,
+                                 # Kept in the spend ledger: the job is found again if its own record is lost.
+                                 vendor_request_id=(job.provider_job_id
+                                                    if len(job.provider_job_id) <= MAX_VENDOR_ID else None),
                                  estimated_cost=cost if p.name == self.name else None, currency=_currency(cost))
 
-        _, job = await self._chain.run("submit", lambda p: p.submit(request, generation_key=generation_key), usage,
+        _, job = await self._chain.run("submit", lambda p: _submit_once(p, request, generation_key), usage,
                                        model=self.model,
                                        estimate=Estimate(video_seconds=request.duration, cost_usd=cost),
-                                       idempotency_key=generation_key)
+                                       idempotency_key=generation_key, resend_unclear=False)
         return job
 
     async def _on_owner(self, operation: str, job: VideoGenerationJob, fn) -> object:

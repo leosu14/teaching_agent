@@ -171,6 +171,19 @@ def test_one_in_flight_attempt_per_idempotency_key(ledger) -> None:
     store.reserve(reservation("b", tokens(1), clock=clock, key="video:k", attempt=2), fence=None, now=clock())
 
 
+@pytest.mark.parametrize("state", [SpendState.UNKNOWN, SpendState.SETTLED])
+def test_no_attempt_follows_one_that_was_or_may_have_been_accepted(ledger, state) -> None:
+    store, _, clock = ledger
+    store.reserve(reservation("a", tokens(1), clock=clock, key="video:k"), fence=None, now=clock())
+    store.settle("a", SpendSettlement(state=state, charged={"llm_tokens": 1}), now=clock())
+    with pytest.raises(SpendInFlight) as refused:
+        store.reserve(reservation("b", tokens(1), clock=clock, key="video:k", attempt=2), fence=None, now=clock())
+    assert refused.value.state == state
+    assert totals(store) == (0, 1)  # the refused attempt reserved nothing
+    assert [e.entry_id for e in store.entries(idempotency_key="video:k")] == ["a"]
+    store.reserve(reservation("c", tokens(1), clock=clock, key="video:other"), fence=None, now=clock())
+
+
 def test_seeding_imports_earlier_spend_once(ledger) -> None:
     store, _, clock = ledger
     assert store.seed("task:t1", {"llm_tokens": 700}, now=clock())

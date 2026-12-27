@@ -6,7 +6,8 @@
   app/providers/core/ratelimit.py) before anything is reserved or sent; a shared limiter that cannot decide fails
   closed (`RateLimiterUnavailable`: nothing reserved, nothing sent, retried like any transient unavailability),
 - applies the capability's per-attempt timeout,
-- retries timeouts, rate limits and transient unavailability with bounded exponential backoff, nothing else,
+- retries timeouts, rate limits and transient unavailability with bounded exponential backoff, nothing else (with
+  `resend_unclear=False`, only when the provider certainly did not accept the request),
 - emits provider.request_started / request_completed / request_failed / rate_limited events, redacted,
 - records a ProviderUsage per successful call,
 - for a call made on behalf of a task, session or graded attempt: reserves every billable attempt against the work's
@@ -136,12 +137,13 @@ class ProviderInvoker:
     async def call(self, provider: Provider, capability: Capability, operation: str,
                    fn: Callable[[], Awaitable[T]], *, usage: UsageOf, model: str | None = None,
                    estimate: Estimate | None = None, idempotency_key: str | None = None,
-                   slot: ResultSlot | None = None) -> T:
+                   slot: ResultSlot | None = None, resend_unclear: bool = True) -> T:
         """Run one provider operation. `estimate` is what each attempt is expected to use, known before it is sent
         (e.g. the characters of a speech request, an LLM request's token bound): it is reserved against the budgets
         of the work's account before the attempt is sent, and replaced by what the provider reports afterwards.
-        `idempotency_key` identifies a paid result (e.g. a video generation key): at most one attempt for it may be
-        in flight. `slot` stores the answer as soon as it arrives, before anything else can fail."""
+        `idempotency_key` identifies a paid result (e.g. a video generation key): once an attempt for it was accepted,
+        or may have been, no other is sent (SpendInFlight). `slot` stores the answer as soon as it arrives, before
+        anything else can fail. `resend_unclear=False`: an attempt that may have been accepted is not retried."""
         self.check_offline(provider)
         policy = self.policy(capability)
         limiter = self.limiter(capability, provider.name)
@@ -179,7 +181,8 @@ class ProviderInvoker:
                 continue
             try:
                 return await self._attempt(provider, capability, operation, fn, usage=usage, model=model,
-                                           estimate=estimate, idempotency_key=idempotency_key, slot=slot, policy=policy,
+                                           estimate=estimate, idempotency_key=idempotency_key, slot=slot,
+                                           resend_unclear=resend_unclear, policy=policy,
                                            base=base, scope=scope, ledger=ledger, operation_id=operation_id,
                                            attempt=attempt, request_id=request_id)
             except _Retry as again:
@@ -192,7 +195,8 @@ class ProviderInvoker:
     async def _attempt(self, provider: Provider, capability: Capability, operation: str,
                        fn: Callable[[], Awaitable[T]], *, usage: UsageOf, model: str | None,
                        estimate: Estimate | None, idempotency_key: str | None, slot: ResultSlot | None,
-                       policy: ProviderPolicy, base: dict, scope, ledger: UsageLedger | None, operation_id: str, attempt: int, request_id: str) -> T:
+                       resend_unclear: bool, policy: ProviderPolicy, base: dict, scope, ledger: UsageLedger | None,
+                       operation_id: str, attempt: int, request_id: str) -> T:
         """One admitted attempt: reserve, send, settle. Raises `_Retry` when the attempt failed and may be retried."""
         reservation = None
         if ledger is not None:
@@ -237,7 +241,8 @@ class ProviderInvoker:
             if isinstance(exc, ProviderError):
                 exc.request_id = exc_request_id
                 exc.provider = exc.provider or provider.name
-            retry = is_retryable(exc) and attempt < policy.max_attempts
+            retry = (is_retryable(exc) and attempt < policy.max_attempts
+                     and (resend_unclear or not is_unclear(exc)))
             latency = round((self._clock() - started) * 1000, 3)
             if ledger is not None:
                 state = failure_state(exc) if sent else SpendState.RELEASED
@@ -390,6 +395,11 @@ def failure_state(exc: BaseException) -> SpendState:
     if isinstance(exc, ProviderError):
         return SpendState.FAILED
     return SpendState.UNKNOWN  # an unexpected error after the request left: assume it was billed
+
+
+def is_unclear(exc: BaseException) -> bool:
+    """Whether the provider may have accepted (and billed) the attempt that failed this way."""
+    return failure_state(exc) == SpendState.UNKNOWN
 
 
 def _unknown_reason(exc: BaseException) -> str:

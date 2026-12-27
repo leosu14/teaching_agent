@@ -223,12 +223,13 @@ DEFAULT_BASE_URLS = {"tavily": "https://api.tavily.com", "minimax": MINIMAX_BASE
 
 
 def _http(settings: Settings, capability: Capability, provider: str, base_url: str, headers: dict[str, str],
-          secret: str, request_id_header: str = "X-Request-Id") -> HttpClient:
+          secret: str, request_id_header: str = "X-Request-Id",
+          connect_timeout_seconds: float | None = None) -> HttpClient:
     p = settings.providers
     return HttpClient(provider=provider, base_url=base_url, headers=headers, secrets=(secret,),
                       timeout_seconds=p.policies()[capability].timeout_seconds, offline=p.offline,
                       max_request_bytes=p.provider_max_request_bytes, max_response_bytes=p.provider_max_response_bytes,
-                      request_id_header=request_id_header)
+                      request_id_header=request_id_header, connect_timeout_seconds=connect_timeout_seconds)
 
 
 def _credential(settings: Settings, capability: Capability, provider: str) -> str:
@@ -281,11 +282,17 @@ def _tavily_search(settings: Settings) -> SearchProvider:
     return TavilySearchProvider(http, search_depth=p.search_depth, include_raw_content=p.search_include_raw_content)
 
 
+VIDEO_CONNECT_TIMEOUT_SECONDS = 10.0
+
+
 def _minimax_video(settings: Settings) -> VideoGenerationProvider:
     p, key = settings.providers, _credential(settings, Capability.VIDEO_GENERATION, "minimax")
     http = _http(settings, Capability.VIDEO_GENERATION, "minimax",
                  p.video_generation_base_url or DEFAULT_BASE_URLS["minimax"], {"Authorization": f"Bearer {key}"}, key,
-                 request_id_header="")
+                 request_id_header="",
+                 # Well before the attempt's own timeout, after which a submission counts as possibly accepted.
+                 connect_timeout_seconds=min(VIDEO_CONNECT_TIMEOUT_SECONDS,
+                                             p.video_generation_timeout_seconds / 2))
     return MiniMaxVideoGenerationProvider(http, model=p.video_generation_model,
                                           max_download_bytes=p.video_generation_max_download_bytes)
 

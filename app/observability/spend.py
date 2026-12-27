@@ -46,6 +46,7 @@ from app.schemas.common import ProviderRequestRecord, new_id, utcnow
 from app.schemas.lease import Lease
 from app.schemas.providers import Capability
 from app.schemas.spend import (
+    MAYBE_ACCEPTED,
     Charge,
     CounterTotals,
     Estimate,
@@ -68,8 +69,8 @@ class SpendStore(Protocol):
     def reserve(self, reservation: SpendReservation, *, fence: Lease | None, now: datetime) -> None:
         """Atomically add the reservation's charges to their counters and record the entry as reserved. Raises
         ReservationRefused (a counter has no room), LeaseLost (`fence` is not the task's current lease) or
-        SpendInFlight (its idempotency key is reserved by another attempt); nothing is written then. Reserving an
-        entry id that already exists changes nothing."""
+        SpendInFlight (another attempt with its idempotency key is reserved, unknown or settled: the provider accepted
+        it or may have); nothing is written then. Reserving an entry id that already exists changes nothing."""
 
     def settle(self, entry_id: str, settlement: SpendSettlement, *, now: datetime) -> SettleResult:
         """Move a reserved entry (or an `unknown` one, to `settled`) to its final state and adjust its counters, in
@@ -81,8 +82,8 @@ class SpendStore(Protocol):
         settled is left reserved for the next sweep, and the others are still settled. Callers must not let a failing
         sweep stop other work (`SpendAccount.reserve` logs it and reserves anyway)."""
 
-    def entries(self, *, task_id: str | None = None, session_id: str | None = None,
-                attempt_ref: str | None = None) -> list[SpendEntry]: ...
+    def entries(self, *, task_id: str | None = None, session_id: str | None = None, attempt_ref: str | None = None,
+                idempotency_key: str | None = None) -> list[SpendEntry]: ...
 
     def totals(self, scope_keys: Iterable[str]) -> dict[str, dict[str, CounterTotals]]: ...
 
@@ -344,8 +345,9 @@ class InMemorySpendStore:
             if reservation.entry_id in self._entries:
                 return
             key = reservation.idempotency_key
-            if key and any(e.idempotency_key == key and e.state == SpendState.RESERVED for e in self._entries.values()):
-                raise SpendInFlight(key)
+            for e in self._entries.values():
+                if key and e.idempotency_key == key and e.state in MAYBE_ACCEPTED:
+                    raise SpendInFlight(key, e.state)
             for c in reservation.charges:
                 t = self._counters.get((c.scope_key, c.metric), CounterTotals())
                 if c.limit is not None and t.settled + t.reserved + c.check > c.limit:
@@ -391,11 +393,12 @@ class InMemorySpendStore:
                 self._apply(e, abandoned(e), now)
             return ids
 
-    def entries(self, *, task_id: str | None = None, session_id: str | None = None,
-                attempt_ref: str | None = None) -> list[SpendEntry]:
+    def entries(self, *, task_id: str | None = None, session_id: str | None = None, attempt_ref: str | None = None,
+                idempotency_key: str | None = None) -> list[SpendEntry]:
         return [e for e in self._entries.values()
                 if (task_id is None or e.task_id == task_id) and (session_id is None or e.session_id == session_id)
-                and (attempt_ref is None or e.attempt_ref == attempt_ref)]
+                and (attempt_ref is None or e.attempt_ref == attempt_ref)
+                and (idempotency_key is None or e.idempotency_key == idempotency_key)]
 
     def totals(self, scope_keys: Iterable[str]) -> dict[str, dict[str, CounterTotals]]:
         with self._lock:

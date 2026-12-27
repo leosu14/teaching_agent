@@ -42,7 +42,7 @@ def diffs(u: str) -> list:
         engine.dispose()
 
 
-HEAD = "0007_withdraw_orphaned_releases"  # the newest revision: lessons pending for a class their learner left (#59)
+HEAD = "0008_spend_idempotency_index"  # the newest revision: finding a clip's earlier submissions (#96)
 
 
 def test_one_head_on_top_of_the_baseline() -> None:
@@ -86,6 +86,16 @@ def test_a_create_all_database_is_adopted_with_its_missing_columns(tmp_path) -> 
     with engine.connect() as conn:  # the data is kept, the new column has its default
         assert conn.execute(text("SELECT version FROM learners WHERE learner_id = 'kept'")).scalar() == 1
     engine.dispose()
+
+
+def test_a_create_all_database_from_before_the_spend_key_index_is_adopted(tmp_path) -> None:
+    u = url(tmp_path)
+    dispose(create_db(u))
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX ix_spend_entries_idempotency_key"))
+    engine.dispose()
+    assert upgrade(u).adopted and diffs(u) == [] and revision(u) == HEAD
 
 
 def test_adoption_refuses_a_database_that_differs_otherwise_and_leaves_it_unstamped(tmp_path) -> None:

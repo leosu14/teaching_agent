@@ -61,7 +61,7 @@ class SpendReservation(Schema):
     entry_id: str  # our request id for this attempt (preq_...)
     operation_id: str  # one per logical provider operation, shared by its retries
     attempt: int = Field(ge=1)
-    idempotency_key: str | None = None  # at most one reserved (in-flight) attempt per key
+    idempotency_key: str | None = None  # names a paid result: at most one attempt per key may have been accepted
     capability: str
     operation: str
     provider: str
@@ -154,9 +154,18 @@ class ReservationRefused(Exception):
         self.settled = settled
 
 
-class SpendInFlight(Exception):
-    """Another attempt with the same idempotency key is reserved and not yet settled: this one was not sent."""
+# The states of an attempt that the provider accepted, or may have. Another attempt with the same idempotency key is
+# not sent after one of these; `failed` and `released` say that the provider did nothing.
+MAYBE_ACCEPTED = frozenset({SpendState.RESERVED, SpendState.UNKNOWN, SpendState.SETTLED})
 
-    def __init__(self, idempotency_key: str) -> None:
-        super().__init__(f"an attempt for this operation is already in flight ({idempotency_key})")
+
+class SpendInFlight(Exception):
+    """Another attempt with the same idempotency key was accepted by the provider or may have been (`state`: it is in
+    flight, its outcome is unknown, or it was paid): this one was not sent."""
+
+    def __init__(self, idempotency_key: str, state: SpendState = SpendState.RESERVED) -> None:
+        what = {SpendState.RESERVED: "is already in flight", SpendState.UNKNOWN: "has an unknown outcome",
+                SpendState.SETTLED: "was already paid"}[state]
+        super().__init__(f"an attempt for this operation {what} ({idempotency_key})")
         self.idempotency_key = idempotency_key
+        self.state = state

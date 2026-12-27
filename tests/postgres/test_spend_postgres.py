@@ -123,3 +123,34 @@ def test_workers_never_pass_the_run_wide_cap_on_postgres() -> None:
     """MVP item 10 on PostgreSQL: concurrent reservations of different tasks and learners race for the one
     run-wide counter (`total:all`); row locks admit exactly what fits under the cap."""
     race_total(URL)
+
+
+def test_one_submission_per_key_is_ever_accepted_on_postgres(store) -> None:
+    """Workers race for one key; each winner's attempt ends at once. A refused attempt frees the key; one that was, or
+    may have been, accepted keeps it for good, also against a worker that was already waiting to insert (#96)."""
+    spend, _ = store
+    for outcome in (SpendState.UNKNOWN, SpendState.SETTLED):
+        key, task_id = f"video:{new_id('k')}", new_id("task")
+        start, results = threading.Barrier(WORKERS), []
+
+        def worker(n: int) -> None:
+            start.wait(timeout=30)
+            for _ in range(10):
+                entry = new_id("preq")
+                try:
+                    spend.reserve(_reservation(task_id, entry, key=key), fence=None, now=utcnow())
+                except SpendInFlight:
+                    results.append("refused")
+                    continue
+                state = SpendState.FAILED if n % 2 else outcome
+                spend.settle(entry, SpendSettlement(state=state), now=utcnow())
+                results.append(state)
+
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(WORKERS)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        assert len(results) == WORKERS * 10  # no worker failed with a database error
+        assert results.count(outcome) == 1
+        assert [e.state for e in spend.entries(idempotency_key=key)].count(outcome) == 1

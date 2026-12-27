@@ -129,7 +129,8 @@ The deletion's log line records counts, not the learner id.
 
 ### What is kept, and why
 
-- **The spend ledger** (`spend_entries`, `spend_counters`): ids and amounts of paid calls, never content. The
+- **The spend ledger** (`spend_entries`, `spend_counters`): ids and amounts of paid calls, never content. A generated
+  clip's entry also holds a hash of the clip request and the provider's job id, so the clip is not paid for twice. The
   per-learner daily cap counts `learner:{id}:{day}`; deleting it would let a learner reset their cap by deleting
   their data. It is kept, and the caps still hold.
 - **Shared media.** A content-addressed object that another learner's artifact holds stays, because that learner's
