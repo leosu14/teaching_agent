@@ -316,6 +316,26 @@ def test_one_decision_at_a_time(world, lessons, open_page, viewport) -> None:
     expect(scope.get_by_test_id("error")).to_be_visible()
     expect(scope.get_by_test_id("approve")).to_be_enabled()
     expect(scope.get_by_test_id("reject")).to_be_enabled()
+    expect(scope.get_by_test_id("approve")).to_be_focused()  # disabling it had taken the focus away
+
+
+@pytest.mark.parametrize("viewport", [{"width": 375, "height": 667}, DESKTOP], ids=["375", "desktop"])
+def test_a_decision_that_lands_after_leaving_and_coming_back_is_said(world, lessons, open_page, viewport) -> None:
+    page = open_lessons(world, open_page, viewport)
+    held = []
+    page.route("**/task-ana/approve", lambda r: held.append(r))
+    read(page, "task-ana")
+    page.get_by_test_id("approve").first.click()
+    if viewport is not DESKTOP:
+        page.get_by_test_id("dialog-confirm").click()
+    expect(page.locator("[data-testid=approve]:disabled")).to_have_count(1)
+    page.evaluate("location.hash = '#/classes'")
+    expect(page.locator("main h1")).to_have_text("Classes")
+    page.evaluate("location.hash = '#/lessons'")
+    card(page, "task-ana").wait_for()
+    held[0].continue_()
+    expect(card(page, "task-ana").get_by_role("status")).to_have_text("You approved this lesson.")
+    assert lessons.statuses() == {"task-ana": "APPROVED", "task-ben": "PENDING", "task-chi": "PENDING"}
 
 
 @pytest.mark.parametrize("viewport", [{"width": 375, "height": 667}, DESKTOP], ids=["375", "desktop"])

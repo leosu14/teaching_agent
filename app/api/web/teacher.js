@@ -1748,6 +1748,7 @@ function pendingLesson(classId, l, open, done) {
         text: `Requested ${fmtDate(l.requested_at)}. ${l.display_name} can then see this lesson. You cannot undo this.` });
       if (!answer) return;
     }
+    const pressed = document.activeElement; // a disabled button loses focus: given back if this fails
     kept.error = null;
     kept.sending = true; // one decision at a time: the other button could only be refused
     kept.show();
@@ -1755,11 +1756,14 @@ function pendingLesson(classId, l, open, done) {
       await post(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/${verb}`, { note: note || null });
       kept.keep("");
       app.undecided.delete(l.task_id);
+      // for a card made meanwhile (the teacher left and came back), which `done` does not repaint
+      kept.feedback.replaceChildren(h("p", { class: "hint", role: "status" }, `You ${verb === "approve" ? "approved" : "rejected"} this lesson.`));
       done();
     } catch (err) { // the note is kept for the next try
       kept.error = err;
       kept.sending = false;
       kept.show();
+      if (document.activeElement === document.body && pressed.isConnected) pressed.focus({ preventScroll: true });
     }
   };
   const approve = h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, "Approve");
