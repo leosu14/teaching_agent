@@ -40,6 +40,7 @@ const ERROR_MESSAGES = {
 const app = {
   me: null, view: 0, painted: null, classNames: {}, lessonsOn: {}, counts: null, joinCode: null, routes: 0,
   focusNewClass: false, roster: { sort: "name", attention: false },
+  undecided: new Map(), // by lesson: the rejection note typed so far and the last failure, kept across repaints
 };
 
 // A class's sections: `#/class/{id}/{section}`. The value is the id of the section's heading in its view.
@@ -204,10 +205,15 @@ function emptyState(title, text, action, testid) {
 
 // A styled confirmation (no window.confirm or window.prompt): a modal <dialog> that traps focus, closes on Escape and
 // gives focus back to the control that opened it. Resolves with { note } when confirmed, null when cancelled.
-function confirmDialog({ title, text, confirm, danger = false, note = null }) {
+// `draft` ({ note }): what the note starts with, kept up to date with what is typed, however the dialog closes.
+function confirmDialog({ title, text, confirm, danger = false, note = null, draft = null }) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
     const field = note ? h("textarea", { id: "dialog-note", maxlength: NOTE_MAX, rows: 3, "data-testid": "dialog-note" }) : null;
+    if (field && draft) {
+      field.value = draft.note;
+      field.addEventListener("input", () => { draft.note = field.value; });
+    }
     const dialog = h("dialog", { class: "dialog", "aria-labelledby": "dialog-title", "aria-describedby": "dialog-text", "data-testid": "dialog" });
     dialog.append(h("form", { method: "dialog" },
       h("h2", { id: "dialog-title", text: title }),
@@ -476,6 +482,9 @@ function route() {
   if (app.painted !== null && app.painted === routeKey()) {
     return focusHeading(section ? SECTIONS[section] : null);
   }
+  // a decision asked for on the view being left (the Back button under an open dialog) is not taken on the next one
+  const asking = document.querySelector("dialog[open]");
+  if (asking) asking.close("cancel");
   app.view += 1;
   app.painted = null;
   app.routes += 1;
@@ -907,10 +916,16 @@ async function renderAllLessons(opts) {
   const again = onThisView((more) => renderAllLessons({ ...opts, focus: null, ...more }));
   const ok = all.loaded.filter((r) => !r.error);
   const approvalOn = ok.filter((r) => r.c.lesson_approval || r.pending.length);
-  const filter = lessonFilter(decided, all.totals.lessons, (d) => again({ decided: d }));
+  // a class that could not be read may hold lessons: with none found elsewhere, neither "0" nor "off" is known
+  const unknown = Boolean(all.failed.length) && !all.totals.lessons;
+  const filter = lessonFilter(decided, unknown ? null : all.totals.lessons, (d) => again({ decided: d }));
   const header = pageHeader("All classes", "Lessons", "Lessons for learners in classes where you approve lessons before learners see them.", filter);
   let body;
-  if (!approvalOn.length && !decided) {
+  if (unknown && !decided) {
+    body = emptyState("Waiting lessons could not be checked", ok.length
+      ? "No lesson is waiting in the classes that loaded. Reload the page to check the others."
+      : "Reload the page to try again.", null, "lessons-unknown");
+  } else if (!approvalOn.length && !decided) {
     body = emptyState("Lesson approval is off", "No class holds lessons for you. Turn approval on in a class's Settings to preview each new lesson before its learner sees it.",
       ok.length ? h("a", { class: "button secondary", href: `#/class/${enc(ok[0].c.class_id)}/settings` }, `Settings of ${ok[0].c.name}`) : null, "lessons-off");
   } else if (decided) {
@@ -1607,72 +1622,146 @@ function lessonsView(d, opts, decided, again) {
 }
 
 // The lessons waiting for the teacher, in groups (one per class), with one preview pane: beside the list from 1024 px
-// up, and under the lesson being read below that.
+// up, and under the lesson being read below that. There the pane would stand between a lesson's buttons and the next
+// lesson's, so the end of one lesson would meet the next one's Approve. So below 1024 px a lesson is decided only at
+// the end of its own preview, under its title and learner, and no other lesson shows a decision.
 function lessonQueue(groups, done) {
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   if (!total) {
     return h("div", { class: "card", "data-testid": "pending-lessons" }, h("p", { class: "muted" }, "No lesson is waiting for you."));
   }
+  const desktop = window.matchMedia(DESKTOP);
   const pane = h("div", { class: "lesson-pane idle", "data-testid": "lesson-preview", "aria-live": "polite" },
     h("p", { class: "muted small" }, "Choose Preview on a lesson to read it here."));
   const queue = h("div", { class: "lesson-queue" });
-  let showing = null; // the lesson the pane is for: a slower answer for another one is dropped
-  const open = async (item, classId, l) => {
-    showing = l.task_id;
+  const cards = [];
+  let showing = null; // the card the pane is for: a slower answer for another one is dropped
+  let read = null; // the card whose lesson is in the pane, once it is there
+  const placePane = () => {
+    if (desktop.matches || !showing) queue.append(pane);
+    else showing.item.after(pane);
+  };
+  const placeDecisions = () => { for (const card of cards) card.place(desktop.matches, card === read ? pane : null); };
+  const open = async (card, classId, l) => {
+    showing = card;
+    read = null;
     for (const other of queue.querySelectorAll(".pending-lesson.selected")) other.classList.remove("selected");
-    item.classList.add("selected");
-    if (window.matchMedia(DESKTOP).matches) queue.append(pane);
-    else item.after(pane);
+    card.item.classList.add("selected");
+    placePane();
     pane.classList.remove("idle");
     pane.replaceChildren(busy("Loading the lesson…"));
-    let node;
+    placeDecisions();
+    let reading = null, node;
     try {
-      node = readingNode(await get(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/preview`));
+      reading = await get(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/preview`);
+      node = readingNode(reading);
     } catch (err) {
       node = errorBox(err);
     }
-    if (showing !== l.task_id) return;
+    if (showing !== card) return;
     pane.dataset.task = l.task_id;
     pane.replaceChildren(node);
+    if (reading) {
+      read = card;
+      card.name(reading.title);
+      placeDecisions();
+    }
   };
   const list = h("div", { class: "lesson-list", "data-testid": "pending-lessons" }, groups.filter((g) => g.items.length).map((g) => [
     g.name ? h("h2", { class: "group-title" }, h("a", { href: `#/class/${enc(g.classId)}/lessons` }, g.name)) : null,
-    g.items.map((l) => pendingLesson(g.classId, l, open, done))]));
+    g.items.map((l) => {
+      const card = pendingLesson(g.classId, l, () => open(card, g.classId, l), done);
+      cards.push(card);
+      return card.item;
+    })]));
   queue.append(list, pane);
+  placeDecisions();
+  const resized = () => { // a tablet turned, or a window resized, across 1024 px
+    if (!queue.isConnected) return desktop.removeEventListener("change", resized);
+    placePane();
+    placeDecisions();
+  };
+  desktop.addEventListener("change", resized);
   return queue;
 }
 
+// Why a lesson that is not ready cannot be decided: its badge and one line. Only a task still on its way is "being
+// prepared" (a failed or cancelled one stays listed: issue #60).
+const NOT_READY = {
+  FAILED: ["badge bad", "failed", "This lesson could not be prepared, so there is nothing to approve."],
+  CANCELLED: ["badge neutral", "cancelled", "This lesson was cancelled before it was ready, so there is nothing to approve."],
+  PAUSED: ["badge neutral", "paused", "Its preparation is paused. You can preview it if it is finished."],
+  WAITING: ["badge info", "waiting for the learner", "The learner has questions to answer before it can be prepared."],
+};
+const PREPARING = ["badge neutral", "being prepared", "Still being prepared. You can preview it once it is ready."];
+
+// One waiting lesson: its card (`item`), and where its decision is (`place`): in the card on a desktop, else at the
+// end of the pane that shows this lesson, else nowhere. `name`: the title its preview shows.
 function pendingLesson(classId, l, open, done) {
-  const feedback = h("div");
+  const kept = app.undecided.get(l.task_id) || { note: "", error: null };
+  const feedback = h("div", {}, kept.error ? errorBox(kept.error) : null);
   const ready = l.task_status === "COMPLETED";
+  const [badge, status, why] = ready ? ["badge warn", "waiting for you", null] : NOT_READY[l.task_status] || PREPARING;
+  const title = h("strong", { "data-testid": "decision-lesson", text: l.topic });
   const decide = (verb) => async () => {
+    const wide = window.matchMedia(DESKTOP).matches;
+    const which = `"${title.textContent}" for ${l.display_name}`;
     let note = null;
+    app.undecided.set(l.task_id, kept);
     if (verb === "reject") {
       const answer = await confirmDialog({
-        title: "Reject this lesson?", confirm: "Reject lesson", danger: true, note: "Note (optional, for your records)",
+        title: wide ? "Reject this lesson?" : `Reject ${which}?`, confirm: "Reject lesson", danger: true,
+        note: "Note (optional, for your records)", draft: kept,
         text: "It is not shown to the learner, and their session stops." });
       if (!answer) return;
       note = answer.note;
+    } else if (!wide) {
+      const answer = await confirmDialog({
+        title: `Approve ${which}?`, confirm: "Approve lesson",
+        text: `Requested ${fmtDate(l.requested_at)}. ${l.display_name} can then see this lesson. You cannot undo this.` });
+      if (!answer) return;
     }
+    kept.error = null;
     try {
       await post(`/classes/${enc(classId)}/lessons/${enc(l.task_id)}/${verb}`, { note: note || null });
+      app.undecided.delete(l.task_id);
       done();
     } catch (err) {
+      // the note is kept for the next try. The error shows by the buttons, or on the lesson's card if they have gone
+      // since (another lesson's preview, or a repaint after another decision)
+      kept.error = err;
       feedback.replaceChildren(errorBox(err));
+      if (feedback.isConnected) return;
+      const now = [...document.querySelectorAll(".pending-lesson")].find((el) => el.dataset.task === l.task_id);
+      if (now) now.append(feedback);
     }
   };
+  const approve = h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, "Approve");
+  const reject = h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "reject", on: { click: decide("reject") } }, "Reject");
+  const buttons = h("div", { class: "row" },
+    h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "preview", on: { click: open } }, "Preview"));
   const item = h("div", { class: "card pending-lesson", "data-testid": "pending-lesson", "data-task": l.task_id },
-    h("div", { class: "row spread" }, h("strong", { text: l.topic }),
-      ready ? h("span", { class: "badge warn" }, "waiting for you") : h("span", { class: "badge neutral" }, "being prepared")),
+    h("div", { class: "row spread" }, h("strong", { text: l.topic }), h("span", { class: badge }, status)),
     h("p", { class: "muted small" }, [l.display_name, l.subject].filter(Boolean).join(" · "), " · ", when(l.requested_at, "requested ")),
-    ready ? null : h("p", { class: "hint" }, "Still being prepared. You can preview it once it is ready."),
-    h("div", { class: "row" },
-      h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "preview" }, "Preview"),
-      h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, "Approve"),
-      h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "reject", on: { click: decide("reject") } }, "Reject")),
-    feedback);
-  item.querySelector('[data-testid="preview"]').addEventListener("click", () => open(item, classId, l));
-  return item;
+    why ? h("p", { class: "hint" }, why) : null,
+    buttons, feedback);
+  const names = `decision-${l.task_id}`;
+  const row = h("div", { class: "row" });
+  const decision = h("div", { class: "decide", role: "group", "aria-labelledby": names, "data-testid": "lesson-decision", "data-task": l.task_id },
+    h("p", { id: names }, h("span", { class: "small decide-label" }, "Your decision on"), title, " for ",
+      h("strong", { "data-testid": "decision-learner", text: l.display_name })),
+    row);
+  const place = (wide, pane) => {
+    decision.remove();
+    if (wide) buttons.append(approve, reject);
+    else row.append(approve, reject);
+    if (wide || !pane) item.append(feedback);
+    else {
+      decision.append(feedback);
+      pane.append(decision);
+    }
+  };
+  return { item, place, name: (text) => { title.textContent = text || l.topic; } };
 }
 
 // Decided lessons (approved or rejected), newest decision first, with the teacher's note.
