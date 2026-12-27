@@ -191,6 +191,8 @@ def test_without_storage_the_menu_still_works(container, site, visit) -> None:  
         "Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } })"))
     choose(page, "es")
     expect(page.locator("main h1")).to_have_text("Te damos la bienvenida")
+    page.evaluate('window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))')
+    expect(page.locator("main h1")).to_have_text("Te damos la bienvenida")  # and lasts when Back restores the page
     assert page.problems == []
 
 

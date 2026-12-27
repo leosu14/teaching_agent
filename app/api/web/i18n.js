@@ -180,6 +180,8 @@ const I18N = (() => {
 
   // --- the choice ---------------------------------------------------------------------------------------------------
 
+  let chosen = null; // the choice made on this page, for when it could not be stored
+
   function stored() {
     try {
       return window.localStorage.getItem(STORAGE_KEY);
@@ -194,7 +196,7 @@ const I18N = (() => {
     return languages.has(code) ? code : FALLBACK;
   }
 
-  const preferred = () => (languages.has(stored()) ? stored() : detected());
+  const preferred = () => (languages.has(stored()) ? stored() : chosen || detected());
 
   function apply(code) {
     if (code === current || !languages.has(code)) return;
@@ -205,6 +207,7 @@ const I18N = (() => {
 
   function choose(code) {
     if (!languages.has(code)) return;
+    chosen = code;
     try {
       window.localStorage.setItem(STORAGE_KEY, code);
     } catch (_) { /* as in stored() */ }
