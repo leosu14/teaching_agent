@@ -261,6 +261,21 @@ body:has(> main.wide) .top { --col: var(--w-wide); }
 }
 @media (prefers-color-scheme: dark) { .brand .small { color: var(--primary); } }
 
+/* The language menu (#language, i18n.js), in both headers: a native select, transparent, over a face drawn like the
+   header's links: a globe, and the language's name, or its two letters where the header is narrow. */
+.lang { position: relative; flex: none; margin-left: auto; border-radius: var(--radius-sm); color: var(--muted); font-size: var(--text-sm); font-weight: 550; }
+.lang:hover { background: var(--bg-subtle); color: var(--text-strong); }
+.lang:focus-within:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.lang-face { display: flex; align-items: center; gap: var(--space-2); min-height: var(--tap); padding: 0 var(--space-3); white-space: nowrap; }
+.lang-face .icon { flex: none; width: 18px; height: 18px; }
+.lang-face::after { /* the arrow of a drop-down */
+  content: ""; flex: none; width: 6px; height: 6px; margin: -3px 2px 0; transform: rotate(45deg);
+  border-right: 1.75px solid currentColor; border-bottom: 1.75px solid currentColor;
+}
+.lang-code { display: none; }
+.lang select { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
+.top-end { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+
 nav { display: flex; gap: var(--space-1); align-items: center; flex-wrap: wrap; }
 nav a {
   display: inline-flex; align-items: center;
@@ -1239,7 +1254,10 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .lesson-card { padding: var(--space-6); }
 }
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .tabbar a .icon { display: none; } /* the brand, the four places and Sign out on one line */
+  .tabbar a .icon { display: none; } /* the brand, the four places, the language and Sign out on one line */
+  body.student .top { gap: var(--space-2); }
+  body.student .lang-name { display: none; }
+  body.student .lang-code { display: inline; }
 }
 /* Below 768 px (a phone, a small tablet): the four places become a tab bar fixed at the bottom of the screen (icons
    over labels); the top bar keeps the brand and Sign out. */
@@ -1314,6 +1332,15 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .code { font-size: var(--text-xl); }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
   .tile-value { font-size: var(--text-2xl); }
+  .lang-name { display: none; }
+  .lang-code { display: inline; }
+  .lang-face { padding: 0 var(--space-2); gap: 6px; }
+  .top-end { gap: var(--space-1); }
+  body.teacher .menu-toggle { padding: 0 var(--space-3); }
+  /* "for teachers" sits under the name, so the language and the Menu button fit beside them */
+  body.teacher .brand { display: grid; grid-template-columns: auto auto; align-content: center; gap: 0 var(--space-2); line-height: 1.3; }
+  body.teacher .brand::before { grid-row: 1 / 3; align-self: center; }
+  body.teacher .brand .small { grid-column: 2; justify-self: start; padding: 0 6px; }
   /* On a phone the student header wraps to two lines: it scrolls away instead of covering the page. */
   .top { position: static; }
   [id] { scroll-margin-top: var(--space-4); }
@@ -1326,6 +1353,9 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .card > .table-wrap:only-child, .card > table:only-child { margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)); }
   /* Full-width primary actions in forms are easier to hit with a thumb. */
   form > button[type=submit] { width: 100%; }
+}
+@media (max-width: 359.98px) {
+  .lang-face .icon { display: none; } /* the two letters and the arrow are enough */
 }
 @media (max-width: 1023.98px) {
   /* .sm is for dense desktop tables: on touch-sized screens it is a full 44 px target again. */

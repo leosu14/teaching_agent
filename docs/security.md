@@ -109,7 +109,7 @@ curl -H "Authorization: Bearer <the token>" localhost:8000/learners/demo-learner
 
 ### The student web app
 
-`/app/` serves the student web app (`app/api/web/`): an HTML page, a stylesheet and one script, with no data in them
+`/app/` serves the student web app (`app/api/web/`): an HTML page, a stylesheet and its scripts, with no data in them
 (`/app/teacher.html` and `teacher.js`, the teacher dashboard, follow every rule below too, and so does
 `/app/privacy.html`, the privacy notice, which has no script at all).
 They are public like `/health` (`app/api/routes/web.py` serves exactly the listed files, never a path from the
@@ -129,6 +129,8 @@ security matrix still covers every other route.
 - **Rendering.** Model-written text (teacher turns, lesson text, questions) is only ever set with `textContent`; the
   script has no `innerHTML`-style sink (a unit test checks the source). Lesson images are fetched with the learner's
   credentials from `GET /artifacts/{id}/content` and shown from a `blob:` URL.
+- **Browser storage.** `localStorage` holds one thing: the interface's language (`ta.lang`, a code such as `es`),
+  only once someone has chosen it. A stored value that is not a known code is ignored. Tokens never go there.
 
 ### Tests
 

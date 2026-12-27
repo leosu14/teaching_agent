@@ -42,7 +42,9 @@ def test_the_app_files_are_served_without_credentials_and_with_a_strict_policy(a
     assert root.status_code == 308 and root.headers["location"] == "/app/"
     for path, media in [("/app/", "text/html"), ("/app/app.js", "text/javascript"), ("/app/app.css", "text/css"),
                         ("/app/teacher.html", "text/html"), ("/app/teacher.js", "text/javascript"),
-                        ("/app/privacy.html", "text/html")]:
+                        ("/app/privacy.html", "text/html"), ("/app/i18n.js", "text/javascript"),
+                        ("/app/i18n-en.js", "text/javascript"), ("/app/i18n-es.js", "text/javascript"),
+                        ("/app/i18n-zh.js", "text/javascript")]:
         r = anonymous.get(path)
         assert r.status_code == 200 and r.headers["content-type"].startswith(media), path
         assert r.headers["content-security-policy"] == web.CSP
@@ -75,7 +77,8 @@ def test_only_health_and_the_app_files_are_public(container) -> None:
 def test_the_page_has_no_inline_script_markup_injection_or_third_party_origin(page, script) -> None:
     """The student app and the teacher dashboard (MVP item 7) follow the same rules."""
     html, js, css = [(web.WEB_DIR / n).read_text(encoding="utf-8") for n in (page, script, "app.css")]
-    assert re.findall(r"<script\b[^>]*>", html) == [f'<script src="{script}" defer>']  # no inline script
+    assert re.findall(r"<script\b[^>]*>", html) == [
+        f'<script src="{name}" defer>' for name in ("i18n.js", "i18n-en.js", "i18n-es.js", "i18n-zh.js", script)]  # none inline
     assert " style=" not in html and not re.search(r"\son[a-z]+\s*=", html)  # no inline style or handler
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in js, sink  # text is only ever set with textContent

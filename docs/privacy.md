@@ -52,6 +52,9 @@ deleted when the stream closes or the slot expires). Every table is in one of tw
 `app/storage/repositories.py`, `ERASED_TABLES` and `KEPT_TABLES`, and `tests/unit/test_learner_deletion.py` fails
 when a table is in neither, so a new table cannot hold learner data without deciding how it is deleted.
 
+In the browser, the apps keep the chosen interface language (`ta.lang` in `localStorage`: a language code). It is
+never sent to the API, so deleting a learner does not touch it.
+
 ## Deleting a learner
 
 `DELETE /learners/{learner_id}` deletes everything in the table above except the spend ledger, and answers `200` with
