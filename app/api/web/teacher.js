@@ -21,7 +21,7 @@ Every word of the interface comes from the dictionaries (i18n.js: `tr`, `label`)
 courses wrote is shown as it is. */
 "use strict";
 
-const { tr, label, join, list, percent, server, rich } = I18N;
+const { tr, label, subjectLabel, join, list, percent, server, rich } = I18N;
 
 const TOKEN_KEY = "ta.token";
 const NOTE_MAX = 500; // a lesson decision's note (app/schemas/review.py NOTE_MAX)
@@ -1212,7 +1212,7 @@ function assignmentTotals(t) {
 }
 
 // An assignment of a whole level: "spanish · level A2".
-const levelTarget = (a) => join(" · ", label("subject", a.domain), tr("assign.level", { level: a.target_level }));
+const levelTarget = (a) => join(" · ", subjectLabel(a.domain), tr("assign.level", { level: a.target_level }));
 
 function assignmentList(classId, items) {
   if (!items.length) {
@@ -1293,7 +1293,7 @@ function levelScope(courses, c, level) {
   const lower = upTo.slice(0, -1);
   const same = courses.filter((o) => o.subject === c.subject);
   if (same.some((o) => o.framework === c.framework && o.levels.some((l) => !c.levels.includes(l)))) {
-    return tr("scope.every", { level, subject: label("subject", c.subject) });
+    return tr("scope.every", { level, subject: subjectLabel(c.subject) });
   }
   const skills = same.reduce((n, o) => n + upTo.reduce((m, l) => m + (o.concepts_per_level[l] || 0), 0), 0);
   const levels = lower.length > 1 ? tr("list.and", { items: list(lower.slice(0, -1)), last: lower[lower.length - 1] }) : lower[0];
@@ -1313,7 +1313,7 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
   let subject;
   if (courses.length) {
     subject = h("select", { id: "assignment-subject", "data-testid": "assignment-subject" },
-      courses.map((c) => h("option", { value: c.subject }, tr("form.course_option", { title: c.title, subject: label("subject", c.subject) }))));
+      courses.map((c) => h("option", { value: c.subject }, tr("form.course_option", { title: c.title, subject: subjectLabel(c.subject) }))));
   } else {
     subject = h("input", { type: "text", id: "assignment-subject", maxlength: 128, required: true, "data-testid": "assignment-subject" });
   }
@@ -1628,7 +1628,7 @@ function pendingLesson(classId, l, open, done) {
   const item = h("div", { class: "card pending-lesson", "data-testid": "pending-lesson", "data-task": l.task_id },
     h("div", { class: "row spread" }, h("strong", { text: l.topic }),
       ready ? h("span", { class: "badge warn" }, tr("lessons.waiting_you")) : h("span", { class: "badge neutral" }, tr("lessons.preparing"))),
-    h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? label("subject", l.subject) : null), " · ", when(l.requested_at, "lessons.requested")),
+    h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? subjectLabel(l.subject) : null), " · ", when(l.requested_at, "lessons.requested")),
     ready ? null : h("p", { class: "hint" }, tr("lessons.preparing_hint")),
     h("div", { class: "row" },
       h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "preview" }, tr("lessons.preview")),
@@ -1650,7 +1650,7 @@ function decidedList(groups) {
     g.error ? errorBox(g.error) : h("ul", { class: "card decided" }, g.items.map((l) => h("li", { "data-testid": "decided-lesson", "data-task": l.task_id },
       h("div", { class: "row spread" }, h("strong", { text: l.topic }),
         l.status === "APPROVED" ? h("span", { class: "badge good" }, tr("decided.approved")) : h("span", { class: "badge bad" }, tr("decided.rejected"))),
-      h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? label("subject", l.subject) : null), " · ", when(l.decided_at, "decided.when")),
+      h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? subjectLabel(l.subject) : null), " · ", when(l.decided_at, "decided.when")),
       l.note ? h("p", { class: "note small", "data-testid": "decided-note" }, h("span", { class: "who" }, tr("decided.note")), h("span", { text: l.note })) : null)))]));
 }
 
@@ -1773,7 +1773,7 @@ async function renderLearner(classId, learnerId, opts = {}) {
   for (const [g, cur] of curricula) {
     const card = h("div", { class: "card", "data-testid": "learner-goal" },
       h("div", { class: "row spread" }, h("h3", { text: g.title }), h("span", { class: g.status === "COMPLETED" ? "badge good" : "badge" }, label("tgoal", g.status))),
-      h("p", { class: "muted small" }, join(" · ", g.domain ? label("subject", g.domain) : null, g.target_level,
+      h("p", { class: "muted small" }, join(" · ", g.domain ? subjectLabel(g.domain) : null, g.target_level,
         g.target_date ? tr("goals.by", { date: fmtDate(g.target_date) }) : null)));
     if (!cur) card.append(h("p", { class: "muted small" }, tr("learner.no_path")));
     else {

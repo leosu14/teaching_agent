@@ -194,6 +194,13 @@ def test_without_storage_the_menu_still_works(container, site, visit) -> None:  
     assert page.problems == []
 
 
+def test_an_older_browser_starts(container, site, visit) -> None:  # noqa: F811
+    url, token = site(container, "someone")
+    page = visit(url, "/app/", token, before=lambda p: p.add_init_script("delete Object.hasOwn"))
+    expect(page.locator("main h1")).to_have_text("Welcome")
+    assert page.problems == []
+
+
 def test_the_menu_is_operable_by_keyboard(done, visit) -> None:
     url, token, _ = done
     page = visit(url, "/app/#/progress", token)
@@ -305,6 +312,11 @@ def test_the_apis_sentences_and_formats_follow_the_language(world, visit) -> Non
                   "no prerequisites; priority 0.512 (deficit 0.60, objective 0.50, goal 1.00, review 0.00, "
                   "deadline 0.00, failure 0.00, recency 1.00).")
     assert reason.startswith("Aprender: Past tense, para la meta 'Reach B1'. Motivo: el dominio (0.20)")
+    for title in ("'Unit 3: Food'", '"Ana\'s goal: A2; then B1"'):  # as the API quotes a title, whatever is inside
+        assert said(f"REVIEW Food words for goal {title}: mastered and due for review; no prerequisites; priority 0.900 "
+                    "(deficit 0.00, objective 0.50, goal 1.00, review 1.00, deadline 0.00, failure 0.00, recency 0.00)."
+                    ).startswith(f"Repasar: Food words, para la meta {title}. Motivo: dominado y pendiente de repaso; sin ")
+    assert said('There is no course for "IELTS_prep".') == "No hay ningún curso de «IELTS_prep»."  # a subject without a label: its id
     formats = "() => [I18N.date('2030-05-04T12:00:00Z', { dateStyle: 'long' }), I18N.percent(0.5), " \
               "I18N.tr('count.learners', { n: 12345 }), I18N.tr('count.learners', { n: 1 })].map(String)"
     assert page.evaluate(formats) == ["4 de mayo de 2030", "50\u00a0%", "12.345 estudiantes", "1 estudiante"]

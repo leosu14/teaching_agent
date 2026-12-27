@@ -23,6 +23,7 @@ const I18N = (() => {
   const languages = new Map(); // code -> { code, name, short, locale, messages }, in the order of the menu
   const bindings = new WeakMap(); // node -> Map(what is bound on it -> the function that writes it again)
   let current = FALLBACK;
+  const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key); // older browsers have no Object.hasOwn
   let changed = false; // whether the language changed since the page loaded
 
   class Live {
@@ -39,7 +40,7 @@ const I18N = (() => {
 
   function lookup(code, key) {
     const language = languages.get(code);
-    return language && Object.hasOwn(language.messages, key) ? language.messages[key] : undefined;
+    return language && own(language.messages, key) ? language.messages[key] : undefined;
   }
 
   const has = (key) => lookup(current, key) !== undefined || lookup(FALLBACK, key) !== undefined;
@@ -59,13 +60,16 @@ const I18N = (() => {
   const shown = (value) => (typeof value === "number" ? new Intl.NumberFormat(locale()).format(value) : String(value));
 
   // In one pass, so that braces inside a value (a title, an answer) are left alone.
-  const fill = (text, params) => text.replace(/\{(\w+)\}/g, (all, name) => (Object.hasOwn(params, name) ? shown(params[name]) : all));
+  const fill = (text, params) => text.replace(/\{(\w+)\}/g, (all, name) => (own(params, name) ? shown(params[name]) : all));
 
   const tr = (key, params = {}) => live(() => fill(template(key, params), params));
 
   // `group.value` as a label, for the API's statuses and kinds: a value without a label is shown in plain words.
   const label = (group, value) => live(() => (has(`${group}.${value}`) ? tr(`${group}.${value}`)
     : String(value || "").replace(/_/g, " ").toLowerCase()));
+
+  // A course's subject. Its id is whatever the course says ("IELTS"): one without a label is shown as it is.
+  const subjectLabel = (id) => live(() => (has(`subject.${id}`) ? tr(`subject.${id}`) : String(id || "")));
 
   const join = (separator, ...parts) => live(() => parts.flat().filter(Boolean).join(String(separator)));
   const list = (items) => join(tr("list.separator"), items);
@@ -101,9 +105,11 @@ const I18N = (() => {
 
   // The English `server.*` templates are the API's sentences word for word: one that matches is shown through its key,
   // and one that matches none stays as the API wrote it. A param's name says what it is: `x_text` is itself such a
-  // sentence, `x_at` a date and `subject` a subject's id; any other is shown as it came.
+  // sentence, `x_at` a date, `subject` a subject's id and `goal` a title in quotes (any
+  // punctuation may be inside them); any other is shown as it came.
   const param = (name, value) => (name.endsWith("_text") ? server(value) : name.endsWith("_at") ? dateTime(value) || value
-    : name === "subject" ? label("subject", value) : value);
+    : name === "subject" ? subjectLabel(value) : value);
+  const QUOTED = "('(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\")";
   let sentences = null;
   function server(raw) {
     const text = String(raw);
@@ -112,7 +118,7 @@ const I18N = (() => {
       sentences = sentences || Object.entries(languages.get(FALLBACK).messages).filter(([key]) => key.startsWith("server."))
         .map(([key, sentence]) => {
           const names = [];
-          const pattern = sentence.split(/\{(\w+)\}/).map((part, i) => (i % 2 ? (names.push(part), "([^]+?)")
+          const pattern = sentence.split(/\{(\w+)\}/).map((part, i) => (i % 2 ? (names.push(part), part === "goal" ? QUOTED : "([^]+?)")
             : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("");
           return { key, names, pattern: new RegExp(`^${pattern}$`) };
         });
@@ -159,7 +165,7 @@ const I18N = (() => {
   function rich(key, nodes, params = {}) {
     const el = document.createElement("span");
     return bind(el, "rich", () => el.replaceChildren(...template(key, params).split(/\{(\w+)\}/).map((part, i) =>
-      (i % 2 === 0 ? part : nodes[part] || (Object.hasOwn(params, part) ? shown(params[part]) : `{${part}}`)))));
+      (i % 2 === 0 ? part : nodes[part] || (own(params, part) ? shown(params[part]) : `{${part}}`)))));
   }
 
   function refresh(root) {
@@ -258,6 +264,6 @@ const I18N = (() => {
     window.addEventListener("storage", (e) => { if (e.key === STORAGE_KEY || e.key === null) apply(preferred()); });
   });
 
-  return { Live, live, register, has, tr, label, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
+  return { Live, live, register, has, tr, label, subjectLabel, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
     attribute, rich, painted, choose, language: () => current, languages: () => [...languages.keys()] };
 })();

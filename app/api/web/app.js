@@ -12,7 +12,7 @@ Every word of the interface comes from the dictionaries (i18n.js: `tr`, `label`)
 courses wrote is shown as it is. */
 "use strict";
 
-const { tr, label, join, list, percent, server, rich } = I18N;
+const { tr, label, subjectLabel, join, list, percent, server, rich } = I18N;
 
 const TOKEN_KEY = "ta.token";
 const LEARNER_KEY = "ta.learner";
@@ -147,7 +147,7 @@ const fmtDate = I18N.dateTime;
 const fmtDay = (iso) => I18N.date(iso, { dateStyle: "medium" });
 // A course's subject ("spanish") as a name on its own: the capital is for the languages that have one.
 const subjectName = (id) => I18N.live(() => {
-  const name = String(label("subject", id));
+  const name = String(subjectLabel(id));
   return name.charAt(0).toUpperCase() + name.slice(1);
 });
 
@@ -1088,7 +1088,7 @@ async function renderGoalForm() {
   const suggest = () => {
     if (typed) return;
     const s = domain();
-    title.value = levelValue() && s ? String(tr("goalform.suggestion", { level: levelValue(), subject: label("subject", s), Subject: subjectName(s) })) : "";
+    title.value = levelValue() && s ? String(tr("goalform.suggestion", { level: levelValue(), subject: subjectLabel(s), Subject: subjectName(s) })) : "";
   };
   title.addEventListener("input", () => { typed = true; });
   subject.addEventListener("change", fillLevels);
