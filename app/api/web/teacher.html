@@ -3,34 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Teaching Agent for teachers</title>
+  <title data-i18n="app.title_teacher">Teaching Agent for teachers</title>
   <link rel="stylesheet" href="app.css">
+  <!-- the interface's words (i18n.js): the engine, one dictionary per language, then the page -->
+  <script src="i18n.js" defer></script>
+  <script src="i18n-en.js" defer></script>
+  <script src="i18n-es.js" defer></script>
+  <script src="i18n-zh.js" defer></script>
   <script src="teacher.js" defer></script>
 </head>
 <body class="teacher">
-  <a class="skip-link" id="skip-link" href="#main" data-testid="skip-link">Skip to content</a>
+  <a class="skip-link" id="skip-link" href="#main" data-testid="skip-link" data-i18n="skip">Skip to content</a>
   <header class="top">
-    <a class="brand" href="#/">Teaching Agent <span class="muted small">for teachers</span></a>
+    <a class="brand" href="#/">Teaching Agent <span class="muted small" data-i18n="app.for_teachers">for teachers</span></a>
+    <div class="top-end">
+    <!-- the language menu: i18n.js adds the select, over this face -->
+    <div id="language" class="lang" data-testid="language" hidden>
+      <span class="lang-face" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 3.9 5.5 3.9 9s-1.3 6.5-3.9 9c-2.6-2.5-3.9-5.5-3.9-9S9.4 5.5 12 3z"/></svg></span>
+    </div>
     <button type="button" id="menu-toggle" class="secondary menu-toggle" aria-expanded="false" aria-controls="nav"
-            data-testid="menu-toggle" hidden>Menu</button>
+            data-testid="menu-toggle" data-i18n="menu" hidden>Menu</button>
+    </div>
   </header>
-  <nav id="nav" class="sidebar" aria-label="Dashboard" data-testid="sidebar" hidden>
-    <ul class="side-list" aria-label="All classes">
-      <li><a href="#/" data-nav="overview" data-icon="overview" data-testid="nav-classes"><span class="nav-text">Overview</span></a></li>
-      <li><a href="#/classes" data-nav="classes" data-icon="classes" data-testid="nav-all-classes"><span class="nav-text">Classes</span></a></li>
-      <li><a href="#/assignments" data-nav="assignments" data-icon="assignments" data-testid="nav-all-assignments"><span class="nav-text">Assignments</span></a></li>
-      <li><a href="#/lessons" data-nav="lessons" data-icon="lessons" data-testid="nav-all-lessons"><span class="nav-text">Lessons</span><span class="nav-count" data-count="lessons" data-testid="nav-count-lessons" hidden><span></span><span class="visually-hidden"> waiting</span></span></a></li>
-      <li><a href="#/review" data-nav="review" data-icon="review" data-testid="nav-all-review"><span class="nav-text">Review</span><span class="nav-count" data-count="review" data-testid="nav-count-review" hidden><span></span><span class="visually-hidden"> to review</span></span></a></li>
+  <nav id="nav" class="sidebar" aria-label="Dashboard" data-i18n-label="nav.dashboard" data-testid="sidebar" hidden>
+    <ul class="side-list" aria-label="All classes" data-i18n-label="nav.all_classes">
+      <li><a href="#/" data-nav="overview" data-icon="overview" data-testid="nav-classes"><span class="nav-text" data-i18n="nav.overview">Overview</span></a></li>
+      <li><a href="#/classes" data-nav="classes" data-icon="classes" data-testid="nav-all-classes"><span class="nav-text" data-i18n="nav.classes">Classes</span></a></li>
+      <li><a href="#/assignments" data-nav="assignments" data-icon="assignments" data-testid="nav-all-assignments"><span class="nav-text" data-i18n="nav.assignments">Assignments</span></a></li>
+      <li><a href="#/lessons" data-nav="lessons" data-icon="lessons" data-testid="nav-all-lessons"><span class="nav-text" data-i18n="nav.lessons">Lessons</span><span class="nav-count" data-count="lessons" data-testid="nav-count-lessons" hidden><span></span><span class="visually-hidden"> <span data-i18n="nav.count_waiting">waiting</span></span></span></a></li>
+      <li><a href="#/review" data-nav="review" data-icon="review" data-testid="nav-all-review"><span class="nav-text" data-i18n="nav.review">Review</span><span class="nav-count" data-count="review" data-testid="nav-count-review" hidden><span></span><span class="visually-hidden"> <span data-i18n="nav.count_review">to review</span></span></span></a></li>
     </ul>
     <div id="nav-class" class="side-group" data-testid="nav-class" hidden></div>
     <div class="side-foot">
-      <button type="button" id="sign-out" class="link">Sign out</button>
+      <button type="button" id="sign-out" class="link" data-i18n="signout">Sign out</button>
     </div>
   </nav>
   <main id="main" class="wide" tabindex="-1" aria-live="polite">
-    <p class="muted">Loading…</p>
+    <p class="muted" data-i18n="common.loading">Loading…</p>
   </main>
-  <footer class="foot"><a href="privacy.html" data-testid="privacy-link">Privacy notice</a></footer>
+  <footer class="foot"><a href="privacy.html" data-testid="privacy-link" data-i18n="privacy.footer">Privacy notice</a></footer>
   <!-- Icons for teacher.js (icon()): inline SVG, as the CSP allows no icon font or image. 24 px grid, drawn with the
        text colour. -->
   <template id="icons">
@@ -45,6 +56,6 @@
     <svg data-icon="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
     <svg data-icon="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
   </template>
-  <noscript><p class="notice">The Teaching Agent dashboard needs JavaScript.</p></noscript>
+  <noscript><p class="notice">The Teaching Agent dashboard needs JavaScript.<br><span lang="es">Este panel necesita JavaScript.</span><br><span lang="zh-CN">此控制台需要启用 JavaScript。</span></p></noscript>
 </body>
 </html>

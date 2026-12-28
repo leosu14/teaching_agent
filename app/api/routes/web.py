@@ -2,11 +2,11 @@
 authentication.
 
 The apps (app/api/web/: the student app at /app/, the teacher dashboard at /app/teacher.html) are HTML, CSS and one
-script each, with no data in them: everything they show comes from the authenticated JSON API, called from the page
-(same origin). The privacy notice (/app/privacy.html) is static text with the same stylesheet and no script. So these
-routes are public like /health, and nothing else is: they serve exactly the files listed in `FILES` and never a path
-from the request. Every response carries a strict Content-Security-Policy (no inline script, no third-party origin,
-blob: only for media the page fetched itself)."""
+script each, over the shared scripts that hold the interface's words (i18n*.js), with no data in them: everything they
+show comes from the authenticated JSON API, called from the page (same origin). The privacy notice (/app/privacy.html)
+is static text with the same stylesheet and no script. So these routes are public like /health, and nothing else is:
+they serve exactly the files listed in `FILES` and never a path from the request. Every response carries a strict
+Content-Security-Policy (no inline script, no third-party origin, blob: only for media the page fetched itself)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,11 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 FILES: dict[str, str] = {
     "index.html": "text/html; charset=utf-8",
+    # the interface's words (i18n.js) and one dictionary per language, loaded by both apps before their own script
+    "i18n.js": "text/javascript; charset=utf-8",
+    "i18n-en.js": "text/javascript; charset=utf-8",
+    "i18n-es.js": "text/javascript; charset=utf-8",
+    "i18n-zh.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "teacher.html": "text/html; charset=utf-8",  # the teacher dashboard (MVP item 7), same rules, same stylesheet

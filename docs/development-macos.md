@@ -71,8 +71,8 @@ create a class in the teacher tab, then enter its join code on the student app's
 
 ## How live reload behaves
 
-- Saving `app.css`, `app.js`, `teacher.js`, `index.html`, `teacher.html` or `privacy.html` reloads every open app
-  page within about a second, once the server is serving the new file.
+- Saving `app.css`, `app.js`, `teacher.js`, a language file (`i18n*.js`), `index.html`, `teacher.html` or
+  `privacy.html` reloads every open app page within about a second, once the server is serving the new file.
 - The page keeps its route (`#/progress`, a class, ...) and its sign-in. Anything typed but not sent is lost, as with
   any reload.
 - Each edit reloads a page once. A server restart (a Python edit) does not reload the page: it waits for the server

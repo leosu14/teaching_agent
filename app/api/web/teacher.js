@@ -15,24 +15,18 @@ Pages (design system v2, PR 2, issue #90). The Overview (`#/`, PR #83) is the la
 Lessons and Review (`#/classes`, `#/assignments`, `#/lessons`, `#/review`) cover every class of the teacher: they make
 the Overview's own per-class reads (at most four classes at a time) and act through the same class routes. Inside a
 class each section is its own view under one class header: Learners (`#/class/{id}`), Assignments, Lessons, Review and
-Settings (`#/class/{id}/{section}`); a learner and an assignment have their own pages below the class. */
+Settings (`#/class/{id}/{section}`); a learner and an assignment have their own pages below the class.
+
+Every word of the interface comes from the dictionaries (i18n.js: `tr`, `label`), never from this file; what people and
+courses wrote is shown as it is. */
 "use strict";
+
+const { tr, label, subjectLabel, join, list, percent, server, rich } = I18N;
 
 const TOKEN_KEY = "ta.token";
 const NOTE_KEY = "ta.note."; // + a lesson's task id: a rejection note typed but not sent, kept for this tab only
-const SOURCE_LABELS = { api: "Assessment", teaching_session: "Practice session", evaluation: "Check" };
-// A learning session's state as a teacher reads it: what the learner is doing, not what the system is doing.
-const STATUS_LABELS = {
-  RUNNING: "in a session", WAITING: "in a session", BLOCKED: "stopped mid-session",
-  COMPLETED: "finished a session", FAILED: "session failed", CANCELLED: "ended a session",
-};
 const NOTE_MAX = 500; // a lesson decision's note (app/schemas/review.py NOTE_MAX)
-const ERROR_MESSAGES = {
-  401: "Your sign-in has expired. Reload the page to sign in again.",
-  403: "This needs a teacher account.",
-  404: "That could not be found, or it is not one of your classes.",
-  422: "That was not accepted. Check what you entered and try again.",
-};
+const KNOWN_ERRORS = new Set([401, 403, 404, 422]); // the statuses with a sentence of their own (`error.*`, `terror.*`)
 
 // painted: the route whose view is on screen (a link to it then only brings its heading back into view); classNames
 // and lessonsOn: what the pages already read, for the sidebar (it never asks the API for anything of its own); counts:
@@ -59,12 +53,12 @@ function h(tag, attrs, ...children) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
     else if (k === "class") el.className = v;
-    else if (k === "text") el.textContent = v;
-    else el.setAttribute(k, v === true ? "" : String(v));
+    else if (k === "text") I18N.text(el, v);
+    else I18N.attribute(el, k, v === true ? "" : v);
   }
   for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
-    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    el.append(c instanceof Node ? c : I18N.textNode(c));
   }
   return el;
 }
@@ -83,7 +77,9 @@ function icon(name) {
 }
 
 function show(...nodes) {
-  document.getElementById("main").replaceChildren(...nodes.flat(Infinity).filter(Boolean));
+  const main = document.getElementById("main");
+  main.replaceChildren(...nodes.flat(Infinity).filter(Boolean));
+  I18N.painted(main);
   window.scrollTo(0, 0);
 }
 
@@ -124,49 +120,26 @@ function errorBox(err) {
   // the API's reason, when it gives one: a sentence, or the first validation message
   const detail = typeof raw === "string" ? raw
     : Array.isArray(raw) && raw[0] && typeof raw[0].msg === "string" ? raw[0].msg.replace(/^Value error, /, "") : null;
-  const text = detail || ERROR_MESSAGES[status] || (status ? `Something went wrong (${status}).` : "The service could not be reached.");
+  const text = detail ? server(detail) : KNOWN_ERRORS.has(status) ? tr(I18N.has(`terror.${status}`) ? `terror.${status}` : `error.${status}`)
+    : status ? tr("error.unexpected", { status: String(status) }) : tr("error.unreachable");
   return h("div", { class: "error", role: "alert", "data-testid": "error" }, text);
-}
-
-function percent(x) {
-  return `${Math.round((Number(x) || 0) * 100)}%`;
 }
 
 function meter(fraction, good) {
   const pct = Math.max(0, Math.min(100, Math.round((Number(fraction) || 0) * 100)));
   const bar = h("span");
   bar.style.width = `${pct}%`; // through the CSSOM: the page's CSP allows no inline style attribute
-  return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": `${pct}%` }, bar);
+  return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": percent(pct / 100) }, bar);
 }
 
-function plural(n, word) {
-  return `${n} ${word}${n === 1 ? "" : word.endsWith("s") ? "es" : "s"}`;
-}
+const fmtDate = I18N.dateTime;
 
-function fmtDate(iso) {
+// How long ago, or in how long; inside the sentence `key` ("Due {when}") when there is one. The full date is the
+// <time>'s tooltip.
+function when(iso, key) {
   if (!iso) return "";
-  const d = new Date(iso);
-  return isNaN(d) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-const RTF = typeof Intl === "object" && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }) : null;
-
-// "2 hours ago", "in 3 days": faster to scan than a full date. The full date is the <time>'s tooltip.
-function relative(iso) {
-  const d = new Date(iso);
-  if (!iso || isNaN(d)) return "";
-  if (!RTF) return fmtDate(iso);
-  const s = (d.getTime() - Date.now()) / 1000;
-  const a = Math.abs(s);
-  if (a < 45) return "just now";
-  const [n, unit] = a < 3600 ? [s / 60, "minute"] : a < 86400 ? [s / 3600, "hour"] : a < 86400 * 30 ? [s / 86400, "day"]
-    : a < 86400 * 365 ? [s / (86400 * 30), "month"] : [s / (86400 * 365), "year"];
-  return RTF.format(Math.round(n), unit);
-}
-
-function when(iso, prefix = "") {
-  if (!iso) return "";
-  return h("time", { datetime: iso, title: fmtDate(iso) }, `${prefix}${relative(iso)}`);
+  const text = I18N.relative(iso);
+  return h("time", { datetime: iso, title: fmtDate(iso) }, key ? tr(key, { when: text }) : text);
 }
 
 function store(key, value) {
@@ -185,10 +158,10 @@ function forgetNotes() {
 }
 
 function statusBadge(status) {
-  if (!status) return h("span", { class: "muted small" }, "no sessions yet");
+  if (!status) return h("span", { class: "muted small" }, tr("tstatus.none"));
   const cls = status === "COMPLETED" ? "badge good" : status === "FAILED" ? "badge bad"
     : status === "BLOCKED" ? "badge warn" : status === "RUNNING" || status === "WAITING" ? "badge info" : "badge neutral";
-  return h("span", { class: cls }, STATUS_LABELS[status] || status.toLowerCase().replace(/_/g, " "));
+  return h("span", { class: cls }, label("tstatus", status));
 }
 
 // A page's title row: an eyebrow, the title and a line under it, beside the page's actions.
@@ -201,7 +174,7 @@ function pageHeader(eyebrow, title, line, ...actions) {
 
 // Where the page sits: links up to the class list (and the class), then the page itself.
 function crumbs(links, current) {
-  return h("nav", { class: "crumbs", "aria-label": "Breadcrumb", "data-testid": "crumbs" }, h("ol", {},
+  return h("nav", { class: "crumbs", "aria-label": tr("crumbs.label"), "data-testid": "crumbs" }, h("ol", {},
     links.map(([text, href]) => h("li", {}, h("a", { href }, text))),
     h("li", { "aria-current": "page" }, current)));
 }
@@ -226,9 +199,9 @@ function confirmDialog({ title, text, confirm, danger = false, note = null, draf
       h("h2", { id: "dialog-title", text: title }),
       h("p", { id: "dialog-text", text }),
       field ? [h("label", { for: "dialog-note", text: note }), field,
-        h("span", { class: "hint" }, `Up to ${NOTE_MAX} characters.`)] : null,
+        h("span", { class: "hint" }, tr("dialog.note_max", { n: NOTE_MAX }))] : null,
       h("div", { class: "row dialog-actions" },
-        h("button", { type: "button", class: "secondary", "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, "Cancel"),
+        h("button", { type: "button", class: "secondary", "data-testid": "dialog-cancel", on: { click: () => dialog.close("cancel") } }, tr("common.cancel")),
         h("button", { type: "submit", value: "ok", class: danger ? "danger" : null, "data-testid": "dialog-confirm" }, confirm))));
     dialog.addEventListener("close", () => {
       const ok = dialog.returnValue === "ok";
@@ -300,7 +273,7 @@ async function boot() {
   try {
     me = await api("GET", "/me", undefined, { allow: [401] });
   } catch (err) {
-    return show(h("h1", { text: "Teaching Agent" }), errorBox(err));
+    return show(h("h1", { text: tr("app.name") }), errorBox(err));
   }
   if (me.status === 401) return renderSignIn(false);
   app.me = me.data;
@@ -328,22 +301,22 @@ function renderSignIn(expired) {
         location.reload();
       },
     },
-  }, h("label", { for: "token", text: "Development access token" }), input,
-  h("p", { class: "muted small" }, "Kept for this browser tab only."),
-  h("button", { type: "submit", "data-testid": "sign-in" }, "Sign in"));
+  }, h("label", { for: "token", text: tr("signin.token") }), input,
+  h("p", { class: "muted small" }, tr("signin.token_hint")),
+  h("button", { type: "submit", "data-testid": "sign-in" }, tr("signin.title")));
   show(
-    h("h1", { text: "Sign in" }),
-    expired ? h("div", { class: "error", role: "alert" }, ERROR_MESSAGES[401]) : null,
+    h("h1", { text: tr("signin.title") }),
+    expired ? h("div", { class: "error", role: "alert" }, tr("error.401")) : null,
     h("div", { class: "card" },
-      h("p", {}, "This dashboard signs you in through your school's sign-in page. If you reached this screen there, reload the page."),
-      h("p", { class: "muted small" }, "Running the app locally? Paste a token from the development token file."),
+      h("p", {}, tr("signin.dashboard")),
+      h("p", { class: "muted small" }, tr("signin.local")),
       form));
 }
 
 function renderNotTeacher() {
-  show(h("h1", { text: "Not a teacher account" }), h("div", { class: "card", "data-testid": "not-teacher" },
-    h("p", {}, "This dashboard is for teachers. Your account does not have the teacher role."),
-    (app.me.learner_ids || []).length ? h("p", {}, h("a", { href: "/app/" }, "Go to the student app")) : null));
+  show(h("h1", { text: tr("notteacher.title") }), h("div", { class: "card", "data-testid": "not-teacher" },
+    h("p", {}, tr("notteacher.text")),
+    (app.me.learner_ids || []).length ? h("p", {}, h("a", { href: "/app/" }, tr("notteacher.link"))) : null));
 }
 
 // --- the shell: sidebar, menu, skip link ----------------------------------------------------------------------------
@@ -447,13 +420,13 @@ function renderNav({ page, classId, sub, section }) {
   const at = (key) => (section === key ? "page" : null);
   const name = app.classNames[classId];
   group.replaceChildren(
-    h("p", { class: "side-title", id: "nav-class-title", "data-testid": "nav-class-name" }, name || "This class"),
+    h("p", { class: "side-title", id: "nav-class-title", "data-testid": "nav-class-name" }, name || tr("nav.this_class")),
     h("ul", { class: "side-list", "aria-labelledby": "nav-class-title" },
-      navLink(base, "Learners", "nav-roster", !sub && !section ? "page" : sub === "learner" ? "true" : null, "learners"),
-      navLink(`${base}/assignments`, "Assignments", "nav-assignments", at("assignments") || (sub === "assignment" ? "true" : null), "assignments"),
-      app.lessonsOn[classId] ? navLink(`${base}/lessons`, "Lessons", "nav-lessons", at("lessons"), "lessons") : null,
-      navLink(`${base}/review`, "Review", "nav-review", at("review"), "review"),
-      navLink(`${base}/settings`, "Settings", "nav-settings", at("settings"), "settings")));
+      navLink(base, tr("nav.learners"), "nav-roster", !sub && !section ? "page" : sub === "learner" ? "true" : null, "learners"),
+      navLink(`${base}/assignments`, tr("nav.assignments"), "nav-assignments", at("assignments") || (sub === "assignment" ? "true" : null), "assignments"),
+      app.lessonsOn[classId] ? navLink(`${base}/lessons`, tr("nav.lessons"), "nav-lessons", at("lessons"), "lessons") : null,
+      navLink(`${base}/review`, tr("nav.review"), "nav-review", at("review"), "review"),
+      navLink(`${base}/settings`, tr("nav.settings"), "nav-settings", at("settings"), "settings")));
   group.hidden = false;
 }
 
@@ -610,17 +583,17 @@ async function readEveryClass(gen, settled) {
 function partialNote(failed, testid) {
   if (!failed.length) return null;
   return h("p", { class: "notice small", role: "status", "data-testid": testid },
-    `${plural(failed.length, "class")} could not be loaded and ${failed.length === 1 ? "is" : "are"} left out: `,
-    failed.map((r, i) => [i ? ", " : "", h("a", { href: `#/class/${enc(r.c.class_id)}` }, r.c.name)]), ".");
+    rich("partial.classes", { classes: h("span", {}, failed.map((r, i) =>
+      [i ? tr("list.separator") : null, h("a", { href: `#/class/${enc(r.c.class_id)}` }, r.c.name)])) }, { n: failed.length }));
 }
 
 // --- the Overview (#/): what needs the teacher first, then every class at a glance ---------------------------------
 
-function tile(testid, value, label, note, href, iconName) {
+function tile(testid, value, name, note, href, iconName) {
   const body = [
     iconName ? h("span", { class: "tile-icon" }, icon(iconName)) : null,
-    h("span", { class: "tile-value", "data-testid": "tile-value" }, String(value)),
-    h("span", { class: "tile-label" }, label),
+    h("span", { class: "tile-value", "data-testid": "tile-value" }, value),
+    h("span", { class: "tile-label" }, name),
     note ? h("span", { class: "tile-note muted" }, note) : null];
   return h("li", { class: href ? "tile action" : "tile", "data-testid": testid },
     href ? h("a", { href, class: "tile-link" }, body) : body);
@@ -629,23 +602,23 @@ function tile(testid, value, label, note, href, iconName) {
 function overviewTiles(t, failed) {
   const due = t.overdue + t.soon;
   return h("section", { "aria-labelledby": "glance" },
-    h("h2", { id: "glance", class: "visually-hidden", text: "At a glance" }),
+    h("h2", { id: "glance", class: "visually-hidden", text: tr("overview.glance") }),
     h("ul", { class: "tiles primary", "data-testid": "tiles" },
-      tile("tile-lessons", t.lessons, t.lessons === 1 ? "lesson to approve" : "lessons to approve", null, "#/lessons", "lessons"),
-      tile("tile-review", t.review, t.review === 1 ? "answer to review" : "answers to review", null, "#/review", "review"),
-      tile("tile-assignments", due, `${due === 1 ? "assignment" : "assignments"} overdue or due soon`,
-        `${t.overdue} overdue · ${t.soon} due in ${DUE_SOON_DAYS} days`, "#/assignments", "clock")),
+      tile("tile-lessons", t.lessons, tr("overview.tile_lessons", { n: t.lessons }), null, "#/lessons", "lessons"),
+      tile("tile-review", t.review, tr("overview.tile_answers", { n: t.review }), null, "#/review", "review"),
+      tile("tile-assignments", due, tr("overview.tile_assignments", { n: due }),
+        join(" · ", tr("count.overdue", { n: t.overdue }), tr("count.due_within", { n: t.soon, days: DUE_SOON_DAYS })), "#/assignments", "clock")),
     h("ul", { class: "tiles secondary", "data-testid": "tiles-secondary" },
-      tile("tile-classes", t.classes, t.classes === 1 ? "class" : "classes"),
-      tile("tile-learners", t.learners, t.learners === 1 ? "learner" : "learners", "each counted once"),
-      tile("tile-mastery", t.mastery === null ? "–" : percent(t.mastery), "average mastery", t.mastery === null ? "no learners yet" : null)),
+      tile("tile-classes", t.classes, tr("overview.tile_classes", { n: t.classes })),
+      tile("tile-learners", t.learners, tr("overview.tile_learners", { n: t.learners }), tr("overview.counted_once")),
+      tile("tile-mastery", t.mastery === null ? "–" : percent(t.mastery), tr("overview.tile_mastery"), t.mastery === null ? tr("overview.no_learners") : null)),
     failed ? h("p", { class: "muted small", role: "status", "data-testid": "tiles-partial" },
-      `The lesson, answer and assignment counts leave out ${plural(failed, "class")} that could not be loaded.`) : null);
+      tr("overview.partial", { n: failed })) : null);
 }
 
 // The link's name is its visible text and the class's name (WCAG 2.5.3: the name starts with what is shown).
 function attentionLink(href, text, className, testid, iconName) {
-  return h("li", {}, h("a", { href, class: "badge warn", "aria-label": `${text} in ${className}`, "data-testid": testid },
+  return h("li", {}, h("a", { href, class: "badge warn", "aria-label": tr("overview.in_class", { what: text, name: className }), "data-testid": testid },
     icon(iconName), text));
 }
 
@@ -653,20 +626,20 @@ function needsAttention(loaded) {
   const rows = loaded.filter((r) => !r.error && (r.lessons || r.review || r.overdue || r.soon))
     .sort((a, b) => (b.lessons + b.review + b.overdue + b.soon) - (a.lessons + a.review + a.overdue + a.soon)
       || a.c.name.localeCompare(b.c.name));
-  const heading = h("h2", { id: "attention", text: "Needs attention" });
+  const heading = h("h2", { id: "attention", text: tr("overview.attention") });
   if (!rows.length) {
     return [heading, h("div", { class: "card", "data-testid": "attention-empty" },
-      h("p", {}, h("span", { class: "badge good" }, "All caught up"), " No lessons to approve, answers to review or assignments due soon.")) ];
+      h("p", {}, h("span", { class: "badge good" }, tr("overview.caught_up")), " ", tr("overview.caught_up_text"))) ];
   }
   return [heading, h("div", { class: "card", "data-testid": "attention" }, h("ul", { class: "attention-list" }, rows.map((r) => {
     const base = `#/class/${enc(r.c.class_id)}`;
     const name = r.c.name;
     const parts = [];
-    if (r.lessons) parts.push(attentionLink(`${base}/lessons`, `${plural(r.lessons, "lesson")} to approve`, name, "attention-lessons", "lessons"));
-    if (r.review) parts.push(attentionLink(`${base}/review`, `${plural(r.review, "answer")} to review`, name, "attention-review", "review"));
+    if (r.lessons) parts.push(attentionLink(`${base}/lessons`, tr("count.lessons_to_approve", { n: r.lessons }), name, "attention-lessons", "lessons"));
+    if (r.review) parts.push(attentionLink(`${base}/review`, tr("count.answers_to_review", { n: r.review }), name, "attention-review", "review"));
     if (r.overdue || r.soon) {
-      const text = [r.overdue ? `${r.overdue} overdue` : null, r.soon ? `${r.soon} due soon` : null].filter(Boolean).join(", ");
-      parts.push(attentionLink(`${base}/assignments`, `Assignments: ${text}`, name, "attention-assignments", r.overdue ? "alert" : "clock"));
+      const counts = list([r.overdue ? tr("count.overdue", { n: r.overdue }) : null, r.soon ? tr("count.due_soon", { n: r.soon }) : null]);
+      parts.push(attentionLink(`${base}/assignments`, tr("overview.attention_assignments", { counts }), name, "attention-assignments", r.overdue ? "alert" : "clock"));
     }
     return h("li", { class: "attention-row", "data-testid": "attention-row", "data-class": r.c.class_id },
       h("a", { href: base, class: "attention-class" }, name),
@@ -680,14 +653,14 @@ function classCard(r) {
   if (r.error) {
     return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
       title, h("div", { class: "error", "data-testid": "class-card-error" },
-        "This class could not be loaded. Open it to try again."));
+        tr("classcard.failed")));
   }
   const learners = r.board.learners;
   if (!learners.length) {
     return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
       title, h("p", { class: "muted small", "data-testid": "class-card-empty" },
-        "No learners yet. Share the class's join code: they enter it in the student app. Lost the code? Make a new one in ",
-        h("a", { href: `${base}/settings` }, "the class's settings"), "."));
+        rich("classcard.empty", {
+          link: h("a", { href: `${base}/settings` }, tr("classcard.empty_link")) })));
   }
   const avg = learners.reduce((s, o) => s + (Number(o.average_mastery) || 0), 0) / learners.length;
   const now = learners.filter((o) => LEARNING_NOW.has(o.current_cycle_status)).length;
@@ -696,25 +669,25 @@ function classCard(r) {
   const open = (r.lessons || 0) + (r.review || 0);
   return h("li", { class: "card class-card", "data-testid": "class-card", "data-class": r.c.class_id },
     h("div", { class: "row spread class-card-head" }, title,
-      open ? h("a", { href: `${base}/${r.lessons ? "lessons" : "review"}`, class: "badge warn", "aria-label": `${plural(open, "open item")} in ${r.c.name}` },
-        plural(open, "open item")) : h("span", { class: "badge good" }, "up to date")),
-    h("p", { class: "small" }, plural(learners.length, "learner")),
-    h("div", { class: "row spread small" }, h("span", {}, "Average mastery"), h("span", { "data-testid": "class-card-mastery" }, percent(avg))),
+      open ? h("a", { href: `${base}/${r.lessons ? "lessons" : "review"}`, class: "badge warn", "aria-label": tr("overview.in_class", { what: tr("count.open_items", { n: open }), name: r.c.name }) },
+        tr("count.open_items", { n: open })) : h("span", { class: "badge good" }, tr("classcard.up_to_date"))),
+    h("p", { class: "small" }, tr("count.learners", { n: learners.length })),
+    h("div", { class: "row spread small" }, h("span", {}, tr("stat.mastery")), h("span", { "data-testid": "class-card-mastery" }, percent(avg))),
     meter(avg),
-    h("p", { class: "muted small" }, [`${now} learning now`, stuck ? `${stuck} stopped` : null,
-      weak ? `${weak} with concepts that need work` : null].filter(Boolean).join(" · ")));
+    h("p", { class: "muted small" }, join(" · ", tr("classcard.now", { n: now }), stuck ? tr("classcard.stopped", { n: stuck }) : null,
+      weak ? tr("classcard.weak", { n: weak }) : null)));
 }
 
 function classTable(classes) {
   const rows = classes.map((c) => h("tr", { "data-testid": "class-row" },
-    h("td", { "data-label": "Class" }, h("a", { href: `#/class/${enc(c.class_id)}` }, c.name)),
-    h("td", { class: "small muted", "data-label": "Learners" }, plural(c.learners.length, "learner")),
-    h("td", { class: "small muted", "data-label": "Created" }, fmtDate(c.created_at)),
-    h("td", { class: "small", "data-label": "Lesson approval" }, c.lesson_approval
-      ? h("span", { class: "badge info" }, "on") : h("span", { class: "badge neutral" }, "off"))));
+    h("td", { "data-label": tr("col.class") }, h("a", { href: `#/class/${enc(c.class_id)}` }, c.name)),
+    h("td", { class: "small muted", "data-label": tr("col.learners") }, tr("count.learners", { n: c.learners.length })),
+    h("td", { class: "small muted", "data-label": tr("col.created") }, fmtDate(c.created_at)),
+    h("td", { class: "small", "data-label": tr("approval.title") }, c.lesson_approval
+      ? h("span", { class: "badge info" }, tr("approval.on")) : h("span", { class: "badge neutral" }, tr("approval.off")))));
   return h("div", { class: "card", "data-testid": "classes" }, h("div", { class: "table-wrap" }, h("table", { class: "stack" },
-    h("caption", { class: "visually-hidden" }, "Every class, with its learners, the date it was made and its lesson approval"),
-    h("thead", {}, h("tr", {}, ["Class", "Learners", "Created", "Lesson approval"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+    h("caption", { class: "visually-hidden" }, tr("classes.caption")),
+    h("thead", {}, h("tr", {}, [tr("col.class"), tr("col.learners"), tr("col.created"), tr("approval.title")].map((t) => h("th", { class: "small", scope: "col" }, t)))),
     h("tbody", {}, rows))));
 }
 
@@ -730,19 +703,19 @@ function recentLearners(loaded) {
   }
   const items = [...latest.values()].sort((a, b) => new Date(b.o.last_active_at) - new Date(a.o.last_active_at))
     .slice(0, RECENT_LEARNERS);
-  const heading = h("h2", { id: "recent", text: "Recently active learners" });
+  const heading = h("h2", { id: "recent", text: tr("recent.title") });
   if (!items.length) {
     return [heading, h("div", { class: "card", "data-testid": "recent-empty" },
-      h("p", { class: "muted" }, "No learning activity yet. Learners show here once they join one of your classes."))];
+      h("p", { class: "muted" }, tr("recent.none")))];
   }
   return [heading, h("div", { class: "card", "data-testid": "recent" }, h("div", { class: "table-wrap" }, h("table", { class: "stack" },
-    h("caption", { class: "visually-hidden" }, "Learners by their latest activity, newest first"),
-    h("thead", {}, h("tr", {}, ["Learner", "Class", "Now", "Last active"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+    h("caption", { class: "visually-hidden" }, tr("recent.caption")),
+    h("thead", {}, h("tr", {}, [tr("col.learner"), tr("col.class"), tr("col.now"), tr("col.last_active")].map((t) => h("th", { class: "small", scope: "col" }, t)))),
     h("tbody", {}, items.map(({ o, c }) => h("tr", { "data-testid": "recent-learner", "data-learner": o.learner_id },
-      h("td", { "data-label": "Learner" }, h("a", { href: `#/class/${enc(c.class_id)}/learner/${enc(o.learner_id)}` }, o.display_name)),
-      h("td", { class: "small", "data-label": "Class" }, c.name),
-      h("td", { "data-label": "Now" }, statusBadge(o.current_cycle_status || o.last_cycle_status)),
-      h("td", { class: "small muted", "data-label": "Last active" }, when(o.last_active_at))))))))];
+      h("td", { "data-label": tr("col.learner") }, h("a", { href: `#/class/${enc(c.class_id)}/learner/${enc(o.learner_id)}` }, o.display_name)),
+      h("td", { class: "small", "data-label": tr("col.class") }, c.name),
+      h("td", { "data-label": tr("col.now") }, statusBadge(o.current_cycle_status || o.last_cycle_status)),
+      h("td", { class: "small muted", "data-label": tr("col.last_active") }, when(o.last_active_at))))))))];
 }
 
 // The quick actions: the class with the most waiting, when there is one, and a new class (on the Classes page).
@@ -755,49 +728,49 @@ function quickActions(loaded) {
         location.hash = "#/classes";
       },
     },
-  }, "New class");
+  }, tr("newclass.title"));
   const busiest = loaded.filter((r) => !r.error && (r.lessons || r.review))
     .sort((a, b) => (b.lessons + b.review) - (a.lessons + a.review))[0];
   const go = busiest ? h("a", {
     class: "button", "data-testid": "quick-busiest",
     href: `#/class/${enc(busiest.c.class_id)}/${busiest.lessons ? "lessons" : "review"}`,
-  }, busiest.lessons ? `Approve lessons in ${busiest.c.name}` : `Review answers in ${busiest.c.name}`) : null;
-  return h("div", { class: "row quick-actions", role: "group", "aria-label": "Quick actions", "data-testid": "quick-actions" }, go, newClass);
+  }, tr(busiest.lessons ? "quick.approve" : "quick.review", { name: busiest.c.name })) : null;
+  return h("div", { class: "row quick-actions", role: "group", "aria-label": tr("quick.label"), "data-testid": "quick-actions" }, go, newClass);
 }
 
 function welcome() {
   return h("div", { class: "card highlight", "data-testid": "classes" },
-    h("h2", { id: "classes", text: "Your classes" }),
-    h("p", {}, "No classes yet. Create one below and share its join code with your learners."),
+    h("h2", { id: "classes", text: tr("overview.classes") }),
+    h("p", {}, tr("welcome.text")),
     h("ol", { class: "welcome-steps", "data-testid": "welcome-steps" },
-      h("li", {}, "Create a class and copy its join code (it is shown once)."),
-      h("li", {}, "Learners enter the code in the student app to join."),
-      h("li", {}, "Assign course topics with a due date, and review what the grader could not decide.")));
+      h("li", {}, tr("welcome.step_create")),
+      h("li", {}, tr("welcome.step_join")),
+      h("li", {}, tr("welcome.step_assign"))));
 }
 
 async function renderOverview(opts) {
   const show = painter();
   const gen = app.view;
-  show(busy("Loading…"), skeleton(3));
+  show(busy(tr("common.loading")), skeleton(3));
   let all;
   try {
     all = await readEveryClass(gen);
   } catch (err) {
     if (err.status === 401) return; // the sign-in is on screen
-    return show(h("h1", { text: "Overview" }), errorBox(err));
+    return show(h("h1", { text: tr("nav.overview") }), errorBox(err));
   }
   if (!all) return;
   if (!all.classes.length) {
-    if (show(pageHeader(null, "Overview"), welcome(), newClassForm())) painted(opts);
+    if (show(pageHeader(null, tr("nav.overview")), welcome(), newClassForm())) painted(opts);
     return;
   }
   const { loaded, totals, failed } = all;
   if (!show(
-    pageHeader("Your teaching today", "Overview", null, quickActions(loaded)),
+    pageHeader(tr("overview.eyebrow"), tr("nav.overview"), null, quickActions(loaded)),
     overviewTiles(totals, failed.length),
     needsAttention(loaded),
     recentLearners(loaded),
-    h("div", { class: "row spread" }, h("h2", { id: "classes", text: "Your classes" }), h("a", { href: "#/classes" }, "All classes")),
+    h("div", { class: "row spread" }, h("h2", { id: "classes", text: tr("overview.classes") }), h("a", { href: "#/classes" }, tr("nav.all_classes"))),
     h("ul", { class: "class-cards", "data-testid": "class-cards" }, loaded.map(classCard)))) return;
   painted(opts);
 }
@@ -824,23 +797,23 @@ function newClassForm() {
         }
       },
     },
-  }, feedback, h("label", { for: "class-name", text: "Class name" }), name,
-  h("span", { class: "hint" }, "Learners see this name when they join."),
+  }, feedback, h("label", { for: "class-name", text: tr("newclass.name") }), name,
+  h("span", { class: "hint" }, tr("newclass.hint")),
   h("p", {}),
-  h("button", { type: "submit", "data-testid": "create-class" }, "Create class"));
-  return h("div", { class: "card", "data-testid": "new-class" }, h("h2", { text: "New class" }), form);
+  h("button", { type: "submit", "data-testid": "create-class" }, tr("newclass.create")));
+  return h("div", { class: "card", "data-testid": "new-class" }, h("h2", { text: tr("newclass.title") }), form);
 }
 
 async function renderClasses(opts) {
   const show = painter();
   const gen = app.view;
-  show(busy("Loading your classes…"), skeleton(3));
+  show(busy(tr("classes.loading")), skeleton(3));
   let all;
   try {
     all = await readEveryClass(gen);
   } catch (err) {
     if (err.status === 401) return;
-    return show(h("h1", { text: "Classes" }), errorBox(err));
+    return show(h("h1", { text: tr("nav.classes") }), errorBox(err));
   }
   if (!all) return;
   const toForm = () => {
@@ -848,11 +821,12 @@ async function renderClasses(opts) {
     input.scrollIntoView({ block: "center" });
     input.focus({ preventScroll: true });
   };
-  const header = pageHeader("All classes", "Classes", all.classes.length ? `${plural(all.classes.length, "class")} · ${plural(all.totals.learners, "learner")}` : null,
-    all.classes.length ? h("button", { type: "button", class: "secondary", "data-testid": "classes-new", on: { click: toForm } }, "New class") : null);
+  const header = pageHeader(tr("nav.all_classes"), tr("nav.classes"), all.classes.length
+    ? join(" · ", tr("count.classes", { n: all.classes.length }), tr("count.learners", { n: all.totals.learners })) : null,
+    all.classes.length ? h("button", { type: "button", class: "secondary", "data-testid": "classes-new", on: { click: toForm } }, tr("newclass.title")) : null);
   const ok = all.classes.length
     ? show(header, h("ul", { class: "class-cards", "data-testid": "class-cards" }, all.loaded.map(classCard)),
-      h("h2", { text: "Class list" }), classTable(all.classes), newClassForm())
+      h("h2", { text: tr("classes.list") }), classTable(all.classes), newClassForm())
     : show(header, welcome(), newClassForm());
   if (!ok) return;
   painted(opts);
@@ -867,24 +841,24 @@ async function renderClasses(opts) {
 async function renderAllAssignments(opts) {
   const show = painter();
   const gen = app.view;
-  show(busy("Loading assignments…"), skeleton(2));
+  show(busy(tr("assignments.loading")), skeleton(2));
   let all;
   try {
     all = await readEveryClass(gen);
   } catch (err) {
     if (err.status === 401) return;
-    return show(h("h1", { text: "Assignments" }), errorBox(err));
+    return show(h("h1", { text: tr("nav.assignments") }), errorBox(err));
   }
   if (!all) return;
   const groups = all.loaded.filter((r) => !r.error);
   const count = groups.reduce((n, r) => n + r.assignments.length, 0);
-  const header = pageHeader("All classes", "Assignments",
-    `${plural(count, "assignment")} · ${all.totals.overdue} overdue · ${all.totals.soon} due in ${DUE_SOON_DAYS} days`);
+  const header = pageHeader(tr("nav.all_classes"), tr("nav.assignments"), join(" · ", tr("count.assignments", { n: count }),
+    tr("count.overdue", { n: all.totals.overdue }), tr("count.due_within", { n: all.totals.soon, days: DUE_SOON_DAYS })));
   const body = !all.classes.length
-    ? emptyState("No classes yet", "Create a class first, then assign it course topics with a due date.", h("a", { class: "button", href: "#/classes" }, "Go to Classes"))
+    ? emptyState(tr("classes.none_yet"), tr("classes.none_yet_text"), h("a", { class: "button", href: "#/classes" }, tr("classes.go")))
     : groups.map((r) => h("section", { class: "group", "aria-labelledby": `group-${r.c.class_id}`, "data-testid": "assignment-group", "data-class": r.c.class_id },
       h("div", { class: "row spread" }, h("h2", { id: `group-${r.c.class_id}` }, r.c.name),
-        h("a", { href: `#/class/${enc(r.c.class_id)}/assignments/new`, "aria-label": `New assignment in ${r.c.name}` }, "New assignment")),
+        h("a", { href: `#/class/${enc(r.c.class_id)}/assignments/new`, "aria-label": tr("assign.new_in", { name: r.c.name }) }, tr("assign.new"))),
       assignmentList(r.c.class_id, r.assignments)));
   if (show(header, partialNote(all.failed, "assignments-partial"), body)) painted(opts);
 }
@@ -903,22 +877,22 @@ function lessonFilter(decided, pendingCount, choose) {
     type: "button", class: on ? "sm" : "secondary sm", "aria-pressed": on ? "true" : "false", "data-testid": testid,
     on: { click: () => { if (!on) choose(!decided); } },
   }, text);
-  return h("div", { class: "row segmented", role: "group", "aria-label": "Which lessons" },
-    button(!decided, pendingCount === null ? "Waiting" : `Waiting (${pendingCount})`, "lessons-pending"),
-    button(decided, "Decided", "lessons-decided"));
+  return h("div", { class: "row segmented", role: "group", "aria-label": tr("lessons.which") },
+    button(!decided, pendingCount === null ? tr("lessons.waiting") : tr("lessons.waiting_count", { n: pendingCount }), "lessons-pending"),
+    button(decided, tr("lessons.decided"), "lessons-decided"));
 }
 
 async function renderAllLessons(opts) {
   const show = painter();
   const gen = app.view;
   const decided = Boolean(opts.decided);
-  show(busy("Loading lessons…"), skeleton(2));
+  show(busy(tr("lessons.loading")), skeleton(2));
   let all;
   try {
     all = await readEveryClass(gen);
   } catch (err) {
     if (err.status === 401) return;
-    return show(h("h1", { text: "Lessons" }), errorBox(err));
+    return show(h("h1", { text: tr("nav.lessons") }), errorBox(err));
   }
   if (!all) return;
   const again = onThisView((more) => renderAllLessons({ ...opts, focus: null, ...more }));
@@ -927,15 +901,13 @@ async function renderAllLessons(opts) {
   // a class that could not be read may hold lessons: with none found elsewhere, neither "0" nor "off" is known
   const unknown = Boolean(all.failed.length) && !all.totals.lessons;
   const filter = lessonFilter(decided, unknown ? null : all.totals.lessons, (d) => again({ decided: d }));
-  const header = pageHeader("All classes", "Lessons", "Lessons for learners in classes where you approve lessons before learners see them.", filter);
+  const header = pageHeader(tr("nav.all_classes"), tr("nav.lessons"), tr("lessons.text"), filter);
   let body;
   if (unknown && !decided) {
-    body = emptyState("Waiting lessons could not be checked", ok.length
-      ? "No lesson is waiting in the classes that loaded. Reload the page to check the others."
-      : "Reload the page to try again.", null, "lessons-unknown");
+    body = emptyState(tr("lessons.unknown"), ok.length ? tr("lessons.unknown_some") : tr("lessons.unknown_all"), null, "lessons-unknown");
   } else if (!approvalOn.length && !decided) {
-    body = emptyState("Lesson approval is off", "No class holds lessons for you. Turn approval on in a class's Settings to preview each new lesson before its learner sees it.",
-      ok.length ? h("a", { class: "button secondary", href: `#/class/${enc(ok[0].c.class_id)}/settings` }, `Settings of ${ok[0].c.name}`) : null, "lessons-off");
+    body = emptyState(tr("lessons.off"), tr("lessons.off_everywhere"),
+      ok.length ? h("a", { class: "button secondary", href: `#/class/${enc(ok[0].c.class_id)}/settings` }, tr("lessons.settings_of", { name: ok[0].c.name })) : null, "lessons-off");
   } else if (decided) {
     const lists = await mapLimit(ok, OVERVIEW_PARALLEL, (r) => decidedLessons(r.c.class_id).then((items) => ({ r, items }), (error) => ({ r, error })),
       () => gen !== app.view);
@@ -953,13 +925,13 @@ async function renderAllReview(opts) {
   const show = painter();
   const gen = app.view;
   const settled = Boolean(opts.settled);
-  show(busy("Loading answers…"), skeleton(2));
+  show(busy(tr("review.loading")), skeleton(2));
   let all;
   try {
     all = await readEveryClass(gen, settled);
   } catch (err) {
     if (err.status === 401) return;
-    return show(h("h1", { text: "Review" }), errorBox(err));
+    return show(h("h1", { text: tr("nav.review") }), errorBox(err));
   }
   if (!all) return;
   const again = onThisView((more) => renderAllReview({ ...opts, focus: null, ...more }));
@@ -972,24 +944,22 @@ async function renderAllReview(opts) {
     items.forEach((u) => seen.add(u.attempt_id));
     return { r, items };
   }).filter((g) => g.items.length);
-  const header = pageHeader("All classes", "Review", `${plural(all.totals.review, "answer")} to review`, settledToggle(settled, (s) => again({ settled: s })));
+  const header = pageHeader(tr("nav.all_classes"), tr("nav.review"), tr("count.answers_to_review", { n: all.totals.review }), settledToggle(settled, (s) => again({ settled: s })));
   const body = groups.length ? groups.map(({ r, items }) => h("section", { class: "group", "aria-labelledby": `group-${r.c.class_id}`, "data-testid": "review-group", "data-class": r.c.class_id },
-    h("div", { class: "row spread" }, h("h2", { id: `group-${r.c.class_id}` }, r.c.name), h("a", { href: `#/class/${enc(r.c.class_id)}/review` }, "Open in the class")),
+    h("div", { class: "row spread" }, h("h2", { id: `group-${r.c.class_id}` }, r.c.name), h("a", { href: `#/class/${enc(r.c.class_id)}/review` }, tr("review.open_class"))),
     uncertainList(items, settled, true, r.c.class_id, () => again({}), (u) => (where.get(u.attempt_id) || []).filter((n) => n !== r.c.name))))
     : uncertainList([], settled, true, null, null);
   if (show(header, reviewIntro(), partialNote(all.failed, "review-partial"), body)) painted(opts);
 }
 
 function reviewIntro() {
-  return h("p", { class: "muted small intro" },
-    "The grader could not decide these answers, so they did not count for or against the learner. Learners may answer again; " +
-    "a later graded answer settles one.");
+  return h("p", { class: "muted small intro" }, tr("review.intro"));
 }
 
 function settledToggle(settled, change) {
   return h("label", { class: "choice small" },
     h("input", { type: "checkbox", checked: settled, "data-testid": "show-settled", on: { change: (e) => change(e.target.checked) } }),
-    "Also show answers a later attempt settled");
+    tr("review.show_settled"));
 }
 
 // --- one class: a header over its section views --------------------------------------------------------------------
@@ -1020,9 +990,9 @@ async function loadClass(classId, settled) {
   return { classId, board, uncertain, info, pending, assignments };
 }
 
-function kpi(label, value, extra, testid) {
+function kpi(name, value, extra, testid) {
   return h("li", { class: "kpi", "data-testid": testid || null },
-    h("span", { class: "kpi-label" }, label), h("span", { class: "kpi-value" }, value), extra || null);
+    h("span", { class: "kpi-label" }, name), h("span", { class: "kpi-value" }, value), extra || null);
 }
 
 function classHeader(d, section) {
@@ -1034,30 +1004,30 @@ function classHeader(d, section) {
   const overdue = assignments.filter((a) => assignmentAttention(a, now) === "overdue").length;
   const open = assignments.filter((a) => a.status !== "CANCELLED").length;
   const reviewBadge = board.uncertain_open
-    ? h("a", { href: `${base}/review`, class: "badge warn", "data-testid": "review-count" }, `${board.uncertain_open} to review`)
-    : h("span", { class: "badge good", "data-testid": "review-count" }, "nothing to review");
+    ? h("a", { href: `${base}/review`, class: "badge warn", "data-testid": "review-count" }, tr("count.to_review", { n: board.uncertain_open }))
+    : h("span", { class: "badge good", "data-testid": "review-count" }, tr("class.nothing_to_review"));
   const tab = (key, text, testid) => h("li", {}, h("a", {
     href: key ? `${base}/${key}` : base, "data-testid": testid, "aria-current": (section || null) === key ? "page" : null,
   }, text));
   return [
-    crumbs([["Classes", "#/classes"]], board.name),
-    pageHeader("Class", board.name, `${plural(learners.length, "learner")} · updated ${relative(board.as_of)}`),
+    crumbs([[tr("nav.classes"), "#/classes"]], board.name),
+    pageHeader(tr("col.class"), board.name, join(" · ", tr("count.learners", { n: learners.length }), tr("class.updated", { when: I18N.relative(board.as_of) }))),
     h("ul", { class: "kpis", "data-testid": "class-summary" },
-      kpi("Learners", String(learners.length)),
-      kpi("Average mastery", avg === null ? "–" : percent(avg)),
-      kpi("Open assignments", String(open), overdue ? h("span", { class: "badge bad" }, `${overdue} overdue`) : null),
-      app.lessonsOn[classId] ? kpi("Lessons waiting", String(pending.length)) : null,
-      kpi("Answers", String(board.uncertain_open), reviewBadge)),
-    h("nav", { class: "tabs", "aria-label": "Class sections", "data-testid": "class-tabs" }, h("ul", {},
-      tab(null, "Learners", "tab-roster"), tab("assignments", "Assignments", "tab-assignments"),
-      app.lessonsOn[classId] ? tab("lessons", "Lessons", "tab-lessons") : null,
-      tab("review", "Review", "tab-review"), tab("settings", "Settings", "tab-settings")))];
+      kpi(tr("nav.learners"), String(learners.length)),
+      kpi(tr("stat.mastery"), avg === null ? "–" : percent(avg)),
+      kpi(tr("class.open_assignments"), String(open), overdue ? h("span", { class: "badge bad" }, tr("count.overdue", { n: overdue })) : null),
+      app.lessonsOn[classId] ? kpi(tr("class.lessons_waiting"), String(pending.length)) : null,
+      kpi(tr("class.answers"), String(board.uncertain_open), reviewBadge)),
+    h("nav", { class: "tabs", "aria-label": tr("class.sections"), "data-testid": "class-tabs" }, h("ul", {},
+      tab(null, tr("nav.learners"), "tab-roster"), tab("assignments", tr("nav.assignments"), "tab-assignments"),
+      app.lessonsOn[classId] ? tab("lessons", tr("nav.lessons"), "tab-lessons") : null,
+      tab("review", tr("nav.review"), "tab-review"), tab("settings", tr("nav.settings"), "tab-settings")))];
 }
 
 async function renderClass(classId, opts = {}) {
   const show = painter();
   const section = opts.section || null;
-  show(busy("Loading the class…"));
+  show(busy(tr("class.loading")));
   let d, courses = [], decided = [];
   try {
     d = await loadClass(classId, opts.settled);
@@ -1065,7 +1035,7 @@ async function renderClass(classId, opts = {}) {
     if (section === "lessons" && opts.decided) decided = await decidedLessons(classId);
   } catch (err) {
     if (err.status === 401) return;
-    return show(crumbs([["Classes", "#/classes"]], "Class"), h("h1", { text: "Class" }),
+    return show(crumbs([[tr("nav.classes"), "#/classes"]], tr("col.class")), h("h1", { text: tr("col.class") }),
       opts.created ? createdNotice(classId, opts.created) : null, errorBox(err)); // created, though the page cannot reload
   }
   // a repaint after a change stays on the view, without moving focus to its heading
@@ -1088,11 +1058,11 @@ async function renderClass(classId, opts = {}) {
 
 // Learners: the roster, sorted and filtered here (no new read).
 const ROSTER_SORTS = {
-  name: ["Name", (a, b) => a.display_name.localeCompare(b.display_name)],
-  progress: ["Goal progress", (a, b) => goalPercent(b) - goalPercent(a)],
-  mastery: ["Mastery", (a, b) => (b.average_mastery || 0) - (a.average_mastery || 0)],
-  weak: ["Needs work", (a, b) => (b.weak || 0) - (a.weak || 0)],
-  active: ["Last active", (a, b) => new Date(b.last_active_at || 0) - new Date(a.last_active_at || 0)],
+  name: [tr("roster.sort_name"), (a, b) => a.display_name.localeCompare(b.display_name)],
+  progress: [tr("col.goal_progress"), (a, b) => goalPercent(b) - goalPercent(a)],
+  mastery: [tr("col.mastery"), (a, b) => (b.average_mastery || 0) - (a.average_mastery || 0)],
+  weak: [tr("col.weak"), (a, b) => (b.weak || 0) - (a.weak || 0)],
+  active: [tr("col.last_active"), (a, b) => new Date(b.last_active_at || 0) - new Date(a.last_active_at || 0)],
 };
 
 function mainGoal(o) {
@@ -1113,11 +1083,11 @@ function learnersView(d, again) {
   const learners = board.learners;
   const code = app.joinCode && app.joinCode.class_id === classId ? app.joinCode : null;
   app.joinCode = null;
-  const heading = h("h2", { id: "learners", text: "Learners" });
+  const heading = h("h2", { id: "learners", text: tr("nav.learners") });
   if (!learners.length) {
     return [code ? joinCodeCard(code) : null, heading, h("div", { "data-testid": "roster" },
-      emptyState("No learners yet", "They join with the class's join code in the student app.",
-        h("a", { class: "button secondary", href: `#/class/${enc(classId)}/settings` }, "Join code settings")))];
+      emptyState(tr("roster.none"), tr("roster.none_text"),
+        h("a", { class: "button secondary", href: `#/class/${enc(classId)}/settings` }, tr("roster.code_settings"))))];
   }
   const tbody = h("tbody");
   const count = h("p", { class: "muted small", role: "status", "data-testid": "roster-count" });
@@ -1125,42 +1095,42 @@ function learnersView(d, again) {
     const [, cmp] = ROSTER_SORTS[app.roster.sort] || ROSTER_SORTS.name;
     const rows = learners.filter((o) => !app.roster.attention || needsLook(o)).sort(cmp);
     tbody.replaceChildren(...rows.map(learnerRow.bind(null, classId)));
-    count.textContent = app.roster.attention ? `${rows.length} of ${plural(learners.length, "learner")} need a look` : plural(learners.length, "learner");
+    I18N.text(count, app.roster.attention ? tr("roster.need_look", { some: rows.length, n: learners.length }) : tr("count.learners", { n: learners.length }));
   };
   const sort = h("select", { id: "roster-sort", "data-testid": "roster-sort", on: { change: (e) => { app.roster.sort = e.target.value; fill(); } } },
-    Object.entries(ROSTER_SORTS).map(([key, [label]]) => h("option", { value: key, selected: key === app.roster.sort }, label)));
+    Object.entries(ROSTER_SORTS).map(([key, [name]]) => h("option", { value: key, selected: key === app.roster.sort }, name)));
   const filter = h("input", { type: "checkbox", checked: app.roster.attention, "data-testid": "roster-filter",
     on: { change: (e) => { app.roster.attention = e.target.checked; fill(); } } });
   fill();
   return [code ? joinCodeCard(code) : null,
     h("div", { class: "row spread section-head" }, heading,
       h("div", { class: "row toolbar" },
-        h("label", { class: "choice small" }, filter, "Needs a look"),
-        h("label", { class: "inline small", for: "roster-sort" }, "Sort by"), sort)),
+        h("label", { class: "choice small" }, filter, tr("roster.filter")),
+        h("label", { class: "inline small", for: "roster-sort" }, tr("roster.sort")), sort)),
     count,
     h("div", { class: "card", "data-testid": "roster" }, h("div", { class: "table-wrap" },
       h("table", { class: "stack" },
-        h("caption", { class: "visually-hidden" }, "The class's learners and their progress"),
-        h("thead", {}, h("tr", {}, ["Learner", "Goal progress", "Mastery", "Needs work", "Due", "Now", "Last active", "Review"]
+        h("caption", { class: "visually-hidden" }, tr("roster.caption")),
+        h("thead", {}, h("tr", {}, ["learner", "goal_progress", "mastery", "weak", "due_review", "now", "last_active", "review"].map((c) => tr(`col.${c}`))
           .map((t) => h("th", { class: "small", scope: "col" }, t)))),
         tbody)))];
 }
 
 function learnerRow(classId, o) {
   const goal = mainGoal(o);
-  const goalCell = !goal ? h("span", { class: "muted small" }, "no goal yet")
-    : !goal.planned ? h("span", { class: "small" }, h("span", { text: goal.title }), h("br"), h("span", { class: "muted" }, "no path planned"))
+  const goalCell = !goal ? h("span", { class: "muted small" }, tr("roster.no_goal"))
+    : !goal.planned ? h("span", { class: "small" }, h("span", { text: goal.title }), h("br"), h("span", { class: "muted" }, tr("roster.no_path")))
       : h("div", { class: "small" }, h("span", { text: goal.title }), meter(goal.percent_complete / 100, goal.goal_complete),
-        h("span", { class: "muted" }, `${goal.objectives_mastered} of ${goal.objectives_required} objectives`));
+        h("span", { class: "muted" }, tr("count.objectives", { done: goal.objectives_mastered, n: goal.objectives_required })));
   return h("tr", { "data-testid": "learner-row", "data-learner": o.learner_id },
-    h("td", { "data-label": "Learner" }, h("a", { href: `#/class/${enc(classId)}/learner/${enc(o.learner_id)}`, "data-testid": "learner-link" }, o.display_name)),
-    h("td", { class: "goal-cell", "data-label": "Goal progress" }, goalCell),
-    h("td", { "data-label": "Mastery" }, percent(o.average_mastery)),
-    h("td", { "data-label": "Needs work" }, o.weak ? h("span", { class: "badge bad" }, String(o.weak)) : "0"),
-    h("td", { "data-label": "Due" }, o.due_for_review ? h("span", { class: "badge warn" }, String(o.due_for_review)) : "0"),
-    h("td", { "data-label": "Now" }, statusBadge(o.current_cycle_status || o.last_cycle_status)),
-    h("td", { class: "small muted", "data-label": "Last active" }, when(o.last_active_at) || "never"),
-    h("td", { "data-label": "Review" }, o.uncertain_open ? h("span", { class: "badge warn", "data-testid": "learner-review" }, String(o.uncertain_open)) : "0"));
+    h("td", { "data-label": tr("col.learner") }, h("a", { href: `#/class/${enc(classId)}/learner/${enc(o.learner_id)}`, "data-testid": "learner-link" }, o.display_name)),
+    h("td", { class: "goal-cell", "data-label": tr("col.goal_progress") }, goalCell),
+    h("td", { "data-label": tr("col.mastery") }, percent(o.average_mastery)),
+    h("td", { "data-label": tr("col.weak") }, o.weak ? h("span", { class: "badge bad" }, String(o.weak)) : "0"),
+    h("td", { "data-label": tr("col.due_review") }, o.due_for_review ? h("span", { class: "badge warn" }, String(o.due_for_review)) : "0"),
+    h("td", { "data-label": tr("col.now") }, statusBadge(o.current_cycle_status || o.last_cycle_status)),
+    h("td", { class: "small muted", "data-label": tr("col.last_active") }, when(o.last_active_at) || tr("roster.never")),
+    h("td", { "data-label": tr("col.review") }, o.uncertain_open ? h("span", { class: "badge warn", "data-testid": "learner-review" }, String(o.uncertain_open)) : "0"));
 }
 
 // Settings: lesson approval and the join code.
@@ -1174,8 +1144,8 @@ function settingsView(d, again) {
     on: {
       click: async () => {
         const ok = await confirmDialog({
-          title: "Make a new join code?", confirm: "Make a new code",
-          text: "The current code stops working. Learners already in the class stay." });
+          title: tr("joincode.new_title"), confirm: tr("joincode.new_confirm"),
+          text: tr("joincode.new_text") });
         if (!ok) return;
         rotate.disabled = true;
         try {
@@ -1187,14 +1157,13 @@ function settingsView(d, again) {
         }
       },
     },
-  }, "New join code");
-  return [h("h2", { id: "settings", text: "Settings" }),
+  }, tr("joincode.new"));
+  return [h("h2", { id: "settings", text: tr("nav.settings") }),
     approvalCard(classId, info, again),
     code ? joinCodeCard(code) : null,
     h("div", { class: "card", "data-testid": "join-settings" },
-      h("h3", { text: "Join code" }),
-      h("p", { class: "muted small" }, "Learners join with the class's join code in the student app. It is shown only when it is made: " +
-        "if it is lost, make a new one (the old one stops working)."),
+      h("h3", { text: tr("joincode.title") }),
+      h("p", { class: "muted small" }, tr("joincode.text")),
       feedback, rotate)];
 }
 
@@ -1207,41 +1176,38 @@ function joinCodeCard(made) {
       click: async () => {
         try {
           await navigator.clipboard.writeText(made.join_code);
-          status.textContent = "Copied.";
+          I18N.text(status, tr("joincode.copied"));
         } catch (_) { // no clipboard here (an insecure origin, a refusal): select the code to copy by hand
           const range = document.createRange();
           range.selectNodeContents(code);
           window.getSelection().removeAllRanges();
           window.getSelection().addRange(range);
-          status.textContent = "Selected: copy it with Ctrl+C or ⌘C.";
+          I18N.text(status, tr("joincode.selected"));
         }
       },
     },
-  }, icon("copy"), "Copy");
+  }, icon("copy"), tr("joincode.copy"));
   return h("div", { class: "card highlight", "data-testid": "join-code-card" },
-    h("span", { class: "eyebrow" }, "Shown once: save it now"),
-    h("h3", { text: "Join code" }),
+    h("span", { class: "eyebrow" }, tr("joincode.once")),
+    h("h3", { text: tr("joincode.title") }),
     h("div", { class: "row" }, code, copy, status),
-    h("p", { class: "muted small" },
-      "Give this code to your learners: they enter it in the student app to join, which lets you see their progress. " +
-      "It is shown only now. If you lose it, make a new one in Settings (the old one stops working)."));
+    h("p", { class: "muted small" }, tr("joincode.give")));
 }
 
 // --- class assignments (Important item 3) ------------------------------------------------------------------------
 
-const ASSIGNMENT_STATUS = {
-  COMPLETED: ["badge good", "completed"], IN_PROGRESS: ["badge info", "in progress"], NOT_STARTED: ["badge neutral", "not started"],
-  OVERDUE: ["badge bad", "overdue"], NOT_ASSIGNED: ["badge warn", "not assigned"], CANCELLED: ["badge neutral", "cancelled"],
+const ASSIGNMENT_BADGES = {
+  COMPLETED: "badge good", IN_PROGRESS: "badge info", NOT_STARTED: "badge neutral", OVERDUE: "badge bad",
+  NOT_ASSIGNED: "badge warn", CANCELLED: "badge neutral",
 };
 
 function assignmentBadge(status) {
-  const [cls, label] = ASSIGNMENT_STATUS[status] || ["badge", String(status).toLowerCase()];
-  return h("span", { class: cls, "data-testid": "assignment-status" }, label);
+  return h("span", { class: ASSIGNMENT_BADGES[status] || "badge", "data-testid": "assignment-status" }, label("tassignment", status));
 }
 
 function assignmentState(a) {
   return a.status === "CANCELLED" ? assignmentBadge("CANCELLED")
-    : a.overdue ? h("span", { class: "badge bad" }, "past due") : h("span", { class: "badge info" }, "open");
+    : a.overdue ? h("span", { class: "badge bad" }, tr("assign.past_due")) : h("span", { class: "badge info" }, tr("assign.open"));
 }
 
 // A deadline the teacher picks in their own time zone; the API is sent the instant, in UTC.
@@ -1262,26 +1228,27 @@ function defaultDue(now = new Date()) {
 }
 
 function assignmentTotals(t) {
-  const parts = [`${t.completed} of ${plural(t.learners, "learner")} completed`];
-  if (t.overdue) parts.push(`${t.overdue} overdue`);
-  if (t.not_assigned) parts.push(`${t.not_assigned} not assigned`);
-  return parts.join(" · ");
+  return join(" · ", tr("assign.completed", { done: t.completed, n: t.learners }), t.overdue ? tr("dist.OVERDUE", { n: t.overdue }) : null,
+    t.not_assigned ? tr("assign.not_assigned", { n: t.not_assigned }) : null);
 }
+
+// An assignment of a whole level: "spanish · level A2".
+const levelTarget = (a) => join(" · ", subjectLabel(a.domain), tr("assign.level", { level: a.target_level }));
 
 function assignmentList(classId, items) {
   if (!items.length) {
     return h("div", { class: "card", "data-testid": "assignments" }, h("p", { class: "muted" },
-      "No assignments yet. Assign course topics or a level, with a due date, to the whole class."));
+      tr("assign.none")));
   }
   return h("div", { class: "card", "data-testid": "assignments" }, h("div", { class: "table-wrap" }, h("table", { class: "stack" },
-    h("caption", { class: "visually-hidden" }, "Assignments, with their due dates and how many learners completed them"),
-    h("thead", {}, h("tr", {}, ["Assignment", "Due", "Status", "Completed"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+    h("caption", { class: "visually-hidden" }, tr("assign.caption")),
+    h("thead", {}, h("tr", {}, [tr("col.assignment"), tr("col.due"), tr("col.status"), tr("col.completed")].map((t) => h("th", { class: "small", scope: "col" }, t)))),
     h("tbody", {}, items.map((a) => h("tr", { "data-testid": "assignment-row", "data-assignment": a.assignment_id },
-      h("td", { "data-label": "Assignment" }, h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}`, "data-testid": "assignment-link" }, a.title),
-        h("div", { class: "muted small" }, a.topics.length ? a.topics.join(", ") : `${a.domain} · level ${a.target_level}`)),
-      h("td", { class: "small", "data-label": "Due" }, h("span", { "data-testid": "assignment-due" }, when(a.due_at, "Due "))),
-      h("td", { "data-label": "Status" }, assignmentState(a)),
-      h("td", { class: "small", "data-label": "Completed" },
+      h("td", { "data-label": tr("col.assignment") }, h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}`, "data-testid": "assignment-link" }, a.title),
+        h("div", { class: "muted small" }, a.topics.length ? list(a.topics) : levelTarget(a))),
+      h("td", { class: "small", "data-label": tr("col.due") }, h("span", { "data-testid": "assignment-due" }, when(a.due_at, "tdue.when"))),
+      h("td", { "data-label": tr("col.status") }, assignmentState(a)),
+      h("td", { class: "small", "data-label": tr("col.completed") },
         meter(a.totals.learners ? a.totals.completed / a.totals.learners : 0, a.totals.learners > 0 && a.totals.completed >= a.totals.learners),
         h("span", { class: "muted", "data-testid": "assignment-totals" }, assignmentTotals(a.totals)))))))));
 }
@@ -1292,16 +1259,17 @@ function createdNotice(classId, a) {
   const { learners, not_assigned: without } = a.totals;
   const given = learners - without;
   return h("div", { class: "notice info assign-next", id: "assignment-created", role: "status", tabindex: "-1", "data-testid": "assignment-created" },
-    h("strong", {}, "Assignment created: ", h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}` }, a.title)),
-    without ? h("p", { "data-testid": "created-without" }, `${plural(without, "learner")} could not get it: the course no longer has its topics.`) : null,
-    given ? [h("p", { "data-testid": "created-count" }, `Assigned to ${plural(given, "current learner")}, due ${fmtDate(a.due_at)}.`),
-        h("p", {}, "Next, let them know: they are not notified. ", PLAN_FIRST)]
-      : learners ? null : [h("p", { "data-testid": "created-count" }, "No learner has it yet, because this class is empty."),
-        h("p", {}, `Learners who join get it then, due ${fmtDate(a.due_at)}. Share the class's join code to add them.`)]);
+    h("strong", {}, rich("created.title", {
+      assignment: h("a", { href: `#/class/${enc(classId)}/assignment/${enc(a.assignment_id)}` }, a.title) })),
+    without ? h("p", { "data-testid": "created-without" }, tr("created.without", { n: without })) : null,
+    given ? [h("p", { "data-testid": "created-count" }, tr("created.count", { n: given, date: fmtDate(a.due_at) })),
+        h("p", {}, tr("created.next"), " ", PLAN_FIRST)]
+      : learners ? null : [h("p", { "data-testid": "created-count" }, tr("created.empty")),
+        h("p", {}, tr("created.empty_next", { date: fmtDate(a.due_at) }))]);
 }
 
-const PLAN_FIRST = "Each learner opens Today and presses \"Plan my path\", then \"Start\": no lesson is generated before that. " +
-  "Learners who already have a path only press \"Start\".";
+// It names the student app's own page and buttons, through their keys.
+const PLAN_FIRST = tr("assign.plan_first", { today: tr("nav.today"), plan: tr("plan.button"), start: tr("next.start") });
 
 function assignmentsView(d, courses, again, { created, compose }) {
   const { classId, assignments } = d;
@@ -1334,8 +1302,8 @@ function assignmentsView(d, courses, again, { created, compose }) {
         if (!form.hidden) document.getElementById("assignment-title").focus();
       },
     },
-  }, "New assignment");
-  return [h("div", { class: "row spread section-head" }, h("h2", { id: "assignments", text: "Assignments" }), toggle),
+  }, tr("assign.new"));
+  return [h("div", { class: "row spread section-head" }, h("h2", { id: "assignments", text: tr("nav.assignments") }), toggle),
     notice, form, list];
 }
 
@@ -1346,12 +1314,11 @@ function levelScope(courses, c, level) {
   const lower = upTo.slice(0, -1);
   const same = courses.filter((o) => o.subject === c.subject);
   if (same.some((o) => o.framework === c.framework && o.levels.some((l) => !c.levels.includes(l)))) {
-    return `${level} includes every ${c.subject} skill up to that level.`;
+    return tr("scope.every", { level, subject: subjectLabel(c.subject) });
   }
   const skills = same.reduce((n, o) => n + upTo.reduce((m, l) => m + (o.concepts_per_level[l] || 0), 0), 0);
-  const names = lower.length > 1 ? `${lower.slice(0, -1).join(", ")} and ${lower[lower.length - 1]}` : lower[0];
-  return lower.length ? `${level} includes ${names}: ${plural(skills, "skill")}.`
-    : `${level} is the lowest level: ${plural(skills, "skill")}.`;
+  const levels = lower.length > 1 ? tr("list.and", { items: list(lower.slice(0, -1)), last: lower[lower.length - 1] }) : lower[0];
+  return lower.length ? tr("scope.includes", { level, levels, n: skills }) : tr("scope.lowest", { level, n: skills });
 }
 
 // `done(view)` after a new assignment was created; `sending()` when one is about to be submitted;
@@ -1363,11 +1330,11 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
   const due = h("input", { type: "datetime-local", id: "assignment-due", required: true, value: defaultDue(), "data-testid": "assignment-due-input" });
   const targets = h("div", { "data-testid": "assignment-targets" });
   const kind = h("select", { id: "assignment-kind", "data-testid": "assignment-kind" },
-    h("option", { value: "topics" }, "Course topics"), h("option", { value: "level" }, "A level"));
+    h("option", { value: "topics" }, tr("form.kind_topics")), h("option", { value: "level" }, tr("form.kind_level")));
   let subject;
   if (courses.length) {
     subject = h("select", { id: "assignment-subject", "data-testid": "assignment-subject" },
-      courses.map((c) => h("option", { value: c.subject }, `${c.title} (${c.subject})`)));
+      courses.map((c) => h("option", { value: c.subject }, tr("form.course_option", { title: c.title, subject: subjectLabel(c.subject) }))));
   } else {
     subject = h("input", { type: "text", id: "assignment-subject", maxlength: 128, required: true, "data-testid": "assignment-subject" });
   }
@@ -1375,27 +1342,27 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
   const fillTargets = () => {
     const c = course();
     if (kind.value === "level") {
-      const label = h("label", { for: "assignment-level", text: "Level" });
+      const caption = h("label", { for: "assignment-level", text: tr("form.level") });
       if (!c) {
-        return targets.replaceChildren(label, h("input", { type: "text", id: "assignment-level", maxlength: 32, "data-testid": "assignment-level" }));
+        return targets.replaceChildren(caption, h("input", { type: "text", id: "assignment-level", maxlength: 32, "data-testid": "assignment-level" }));
       }
       const scope = h("span", { class: "hint", id: "assignment-level-scope", "aria-live": "polite", "data-testid": "assignment-level-scope" });
       const level = h("select", {
         id: "assignment-level", "aria-describedby": scope.id, "data-testid": "assignment-level",
-        on: { change: () => { scope.textContent = levelScope(courses, c, level.value); } },
+        on: { change: () => { I18N.text(scope, levelScope(courses, c, level.value)); } },
       }, c.levels.map((l) => h("option", { value: l }, l)));
-      scope.textContent = levelScope(courses, c, level.value);
-      targets.replaceChildren(label, level, scope);
+      I18N.text(scope, levelScope(courses, c, level.value));
+      targets.replaceChildren(caption, level, scope);
     } else if (c) {
       const boxes = c.topics.map((t) => h("label", { class: "choice" }, h("input", { type: "checkbox", value: t, "data-testid": "assignment-topic" }), t));
       const all = h("input", {
         type: "checkbox", "data-testid": "assignment-topics-all",
         on: { change: (e) => boxes.forEach((b) => { b.querySelector("input").checked = e.target.checked; }) },
       });
-      targets.replaceChildren(h("fieldset", { class: "topics" }, h("legend", { class: "small" }, "Topics"),
-        h("label", { class: "choice small select-all" }, all, "Select all"), h("div", { class: "topic-grid" }, boxes)));
+      targets.replaceChildren(h("fieldset", { class: "topics" }, h("legend", { class: "small" }, tr("col.topics")),
+        h("label", { class: "choice small select-all" }, all, tr("form.select_all")), h("div", { class: "topic-grid" }, boxes)));
     } else {
-      targets.replaceChildren(h("label", { for: "assignment-topics", text: "Topics (separated by commas)" }),
+      targets.replaceChildren(h("label", { for: "assignment-topics", text: tr("form.topics_typed") }),
         h("input", { type: "text", id: "assignment-topics", maxlength: 2000, "data-testid": "assignment-topics" }));
     }
   };
@@ -1420,12 +1387,11 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
       }
       if (!ok) found.push(text);
     };
-    check(title, Boolean(body.title), "Give the assignment a title.");
-    check(subject, Boolean(body.domain), "Choose a course.");
+    check(title, Boolean(body.title), tr("form.need_title"));
+    check(subject, Boolean(body.domain), tr("form.need_course"));
     check(targets.querySelector("fieldset, select, input"), Boolean(body.target_level || (body.topics && body.topics.length)),
-      kind.value === "level" ? "Choose a level." : "Choose at least one topic.");
-    check(due, when > Date.now(), isNaN(when) ? "Choose a due date and time."
-      : "The due date has already passed. Choose a later date and time.");
+      tr(kind.value === "level" ? "form.need_level" : "form.need_topic"));
+    check(due, when > Date.now(), tr(isNaN(when) ? "form.need_due" : "server.due_passed"));
     return found;
   };
   const form = h("form", {
@@ -1445,7 +1411,7 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
         } else {
           const boxes = [...targets.querySelectorAll("input[data-testid=assignment-topic]:checked")].map((b) => b.value);
           const typed = targets.querySelector("#assignment-topics");
-          body.topics = typed ? typed.value.split(",").map((t) => t.trim()).filter(Boolean) : boxes;
+          body.topics = typed ? typed.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean) : boxes;
         }
         const missing = problems(body, when);
         if (missing.length) {
@@ -1459,9 +1425,8 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
           if (status === 201) return done(data);
           // 200: the same assignment was already there. Nothing new was made, so nothing is confirmed.
           say(h("div", { class: "notice", role: "alert", "data-testid": "assignment-duplicate" },
-            "No new assignment was created. This class already has this one: ",
-            h("a", { href: `#/class/${enc(classId)}/assignment/${enc(data.assignment_id)}` }, data.title),
-            `, due ${fmtDate(data.due_at)}. To assign it again, change the title, instructions, topics or level, or due date.`));
+            rich("form.duplicate", { assignment: h("a", { href: `#/class/${enc(classId)}/assignment/${enc(data.assignment_id)}` }, data.title) },
+              { date: fmtDate(data.due_at) })));
           button.disabled = false;
           refresh().catch(() => {}); // made in another tab, or by an earlier try whose answer was lost
         } catch (err) {
@@ -1470,26 +1435,25 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
         }
       },
     },
-  }, h("label", { for: "assignment-title", text: "Title" }), title,
-  h("label", { for: "assignment-description", text: "Instructions (optional)" }), description,
+  }, h("label", { for: "assignment-title", text: tr("form.title") }), title,
+  h("label", { for: "assignment-description", text: tr("form.instructions") }), description,
   h("div", { class: "form-grid" },
-    h("div", {}, h("label", { for: "assignment-subject", text: "Course" }), subject),
-    h("div", {}, h("label", { for: "assignment-kind", text: "Assign" }), kind)),
+    h("div", {}, h("label", { for: "assignment-subject", text: tr("goalform.course") }), subject),
+    h("div", {}, h("label", { for: "assignment-kind", text: tr("form.kind") }), kind)),
   targets,
-  h("label", { for: "assignment-due", text: "Due (your time)" }), due,
-  h("span", { class: "hint" }, "Every learner in the class gets it as a goal, and so does anyone who joins later, with this due date. " +
-    "Past the due date it shows as overdue; nothing is locked or cancelled."),
+  h("label", { for: "assignment-due", text: tr("form.due") }), due,
+  h("span", { class: "hint" }, tr("form.due_hint")),
   h("section", { class: "notice info small assign-next", "aria-labelledby": "assignment-after", "data-testid": "assignment-explained" },
-    h("h4", { id: "assignment-after" }, "What happens after you assign"),
+    h("h4", { id: "assignment-after" }, tr("after.title")),
     h("ul", {},
-      h("li", {}, "Learners are not notified. Tell them it is there."),
+      h("li", {}, tr("after.notify")),
       h("li", {}, PLAN_FIRST),
-      h("li", {}, "It is completed when a learner has mastered the assigned skills, not when they finish a lesson."),
-      h("li", {}, "If lesson approval is on for this class, lessons may wait for your approval before learners see them."),
-      h("li", {}, "Topics and levels cannot be changed afterwards. To change them, cancel the assignment and assign again."))),
+      h("li", {}, tr("after.completed")),
+      h("li", {}, tr("after.approval")),
+      h("li", {}, tr("after.fixed")))),
   feedback,
-  h("button", { type: "submit", "data-testid": "create-assignment" }, "Assign to the class"));
-  return h("div", { class: "card", "data-testid": "new-assignment" }, h("h3", { text: "New assignment" }), form);
+  h("button", { type: "submit", "data-testid": "create-assignment" }, tr("form.assign")));
+  return h("div", { class: "card", "data-testid": "new-assignment" }, h("h3", { text: tr("assign.new") }), form);
 }
 
 // How the learners stand on an assignment: one bar split by status, and its legend.
@@ -1497,27 +1461,27 @@ function distribution(learners) {
   const order = ["COMPLETED", "IN_PROGRESS", "NOT_STARTED", "OVERDUE", "NOT_ASSIGNED", "CANCELLED"];
   const counts = order.map((s) => [s, learners.filter((l) => l.status === s).length]).filter(([, n]) => n);
   if (!learners.length) return null;
-  const bar = h("div", { class: "dist", role: "img", "aria-label": counts.map(([s, n]) => `${n} ${ASSIGNMENT_STATUS[s][1]}`).join(", ") },
+  const bar = h("div", { class: "dist", role: "img", "aria-label": list(counts.map(([s, n]) => tr(`dist.${s}`, { n }))) },
     counts.map(([s, n]) => {
       const seg = h("span", { class: `dist-${s.toLowerCase()}` });
       seg.style.width = `${(n / learners.length) * 100}%`;
       return seg;
     }));
   return h("div", { "data-testid": "assignment-distribution" }, bar,
-    h("ul", { class: "dist-legend small" }, counts.map(([s, n]) => h("li", {}, h("span", { class: `dot dist-${s.toLowerCase()}` }), `${n} ${ASSIGNMENT_STATUS[s][1]}`))));
+    h("ul", { class: "dist-legend small" }, counts.map(([s, n]) => h("li", {}, h("span", { class: `dot dist-${s.toLowerCase()}` }), tr(`dist.${s}`, { n })))));
 }
 
 async function renderAssignment(classId, assignmentId, opts = {}) {
   const show = painter();
-  show(busy("Loading…"));
-  const up = () => [["Classes", "#/classes"], [app.classNames[classId] || "Class", `#/class/${enc(classId)}`],
-    ["Assignments", `#/class/${enc(classId)}/assignments`]];
+  show(busy(tr("common.loading")));
+  const up = () => [[tr("nav.classes"), "#/classes"], [app.classNames[classId] || tr("col.class"), `#/class/${enc(classId)}`],
+    [tr("nav.assignments"), `#/class/${enc(classId)}/assignments`]];
   let detail;
   try {
     [detail] = await Promise.all([get(`/classes/${enc(classId)}/assignments/${enc(assignmentId)}`), knowClass(classId)]);
   } catch (err) {
     if (err.status === 401) return;
-    return show(crumbs(up(), "Assignment"), h("h1", { text: "Assignment" }), errorBox(err));
+    return show(crumbs(up(), tr("col.assignment")), h("h1", { text: tr("col.assignment") }), errorBox(err));
   }
   const a = detail.assignment;
   const open = a.status === "ACTIVE";
@@ -1538,17 +1502,17 @@ async function renderAssignment(classId, assignmentId, opts = {}) {
         }
       },
     },
-  }, h("label", { for: "change-due", text: "Due (your time)" }), due,
-  h("span", { class: "hint" }, "Every learner's goal gets the new date. Their plans stay as they are."),
+  }, h("label", { for: "change-due", text: tr("form.due") }), due,
+  h("span", { class: "hint" }, tr("assign.due_hint")),
   h("p", {}),
-  h("button", { type: "submit", class: "secondary", "data-testid": "change-due" }, "Change due date"));
+  h("button", { type: "submit", class: "secondary", "data-testid": "change-due" }, tr("assign.change_due")));
   const cancel = h("button", {
     type: "button", class: "danger", "data-testid": "cancel-assignment",
     on: {
       click: async () => {
         const ok = await confirmDialog({
-          title: "Cancel this assignment?", confirm: "Cancel assignment", danger: true,
-          text: "Learners' goals for it that are not completed are cancelled. This cannot be undone." });
+          title: tr("assign.cancel_title"), confirm: tr("assign.cancel"), danger: true,
+          text: tr("assign.cancel_text") });
         if (!ok) return;
         try {
           await post(`/classes/${enc(classId)}/assignments/${enc(assignmentId)}/cancel`);
@@ -1558,34 +1522,34 @@ async function renderAssignment(classId, assignmentId, opts = {}) {
         }
       },
     },
-  }, "Cancel assignment");
+  }, tr("assign.cancel"));
   const rows = detail.learners.map((l) => h("tr", { "data-testid": "assignment-learner", "data-learner": l.learner_id },
-    h("td", { "data-label": "Learner" }, h("a", { href: `#/class/${enc(classId)}/learner/${enc(l.learner_id)}` }, l.display_name),
-      l.source === "joined" ? h("div", { class: "muted small" }, "joined later") : null),
-    h("td", { "data-label": "Status" }, assignmentBadge(l.status), l.paused ? h("span", { class: "badge neutral", "data-testid": "paused" }, "paused") : null,
-      l.completed_late ? h("span", { class: "badge warn", "data-testid": "completed-late" }, "completed late") : null),
-    h("td", { class: "small", "data-label": "Progress" }, l.planned ? [meter(l.percent_complete / 100, l.status === "COMPLETED"),
-      h("span", { class: "muted" }, `${l.objectives_mastered} of ${l.objectives_required} objectives`)]
-      : h("span", { class: "muted" }, l.status === "NOT_ASSIGNED" ? "the course no longer has these topics" : "no path planned yet")),
-    h("td", { class: "small muted", "data-label": "Topics" }, l.topics.map((t) => `${t.topic}: ${t.mastered}/${t.total}`).join(" · ")),
-    h("td", { class: "small muted", "data-label": "Completed" }, l.completed_at ? when(l.completed_at, "Completed ") : "")));
+    h("td", { "data-label": tr("col.learner") }, h("a", { href: `#/class/${enc(classId)}/learner/${enc(l.learner_id)}` }, l.display_name),
+      l.source === "joined" ? h("div", { class: "muted small" }, tr("assign.joined")) : null),
+    h("td", { "data-label": tr("col.status") }, assignmentBadge(l.status), l.paused ? h("span", { class: "badge neutral", "data-testid": "paused" }, tr("tgoal.PAUSED")) : null,
+      l.completed_late ? h("span", { class: "badge warn", "data-testid": "completed-late" }, tr("assign.late")) : null),
+    h("td", { class: "small", "data-label": tr("col.progress") }, l.planned ? [meter(l.percent_complete / 100, l.status === "COMPLETED"),
+      h("span", { class: "muted" }, tr("count.objectives", { done: l.objectives_mastered, n: l.objectives_required }))]
+      : h("span", { class: "muted" }, tr(l.status === "NOT_ASSIGNED" ? "assign.topics_gone" : "assign.no_path"))),
+    h("td", { class: "small muted", "data-label": tr("col.topics") }, l.topics.map((t) => `${t.topic}: ${t.mastered}/${t.total}`).join(" · ")),
+    h("td", { class: "small muted", "data-label": tr("col.completed") }, l.completed_at ? when(l.completed_at, "assign.completed_when") : "")));
   if (!show(crumbs(up(), a.title),
-    pageHeader("Assignment", a.title, null, !open ? assignmentBadge("CANCELLED") : assignmentState(a)),
+    pageHeader(tr("col.assignment"), a.title, null, !open ? assignmentBadge("CANCELLED") : assignmentState(a)),
     h("div", { class: "card", "data-testid": "assignment-summary" },
       a.description ? h("p", { text: a.description }) : null,
-      h("p", { class: "small" }, a.topics.length ? `Topics: ${a.topics.join(", ")}` : `${a.domain} · level ${a.target_level}`),
-      h("p", { class: "small", "data-testid": "assignment-due" }, when(a.due_at, "Due "), h("span", { class: "muted" }, ` · ${fmtDate(a.due_at)}`)),
+      h("p", { class: "small" }, a.topics.length ? tr("assign.topics", { topics: list(a.topics) }) : levelTarget(a)),
+      h("p", { class: "small", "data-testid": "assignment-due" }, when(a.due_at, "tdue.when"), h("span", { class: "muted" }, " · ", fmtDate(a.due_at))),
       h("p", { class: "muted small", "data-testid": "assignment-totals" }, assignmentTotals(a.totals)),
       distribution(detail.learners)),
     feedback,
     open ? h("div", { class: "card split" }, change, h("div", { class: "danger-zone" },
-      h("h3", { text: "Cancel" }), h("p", { class: "muted small" }, "Ends the assignment for every learner."), cancel)) : null,
-    h("h2", { text: "Learners" }),
+      h("h3", { text: tr("common.cancel") }), h("p", { class: "muted small" }, tr("assign.cancel_hint")), cancel)) : null,
+    h("h2", { text: tr("nav.learners") }),
     h("div", { class: "card", "data-testid": "assignment-learners" }, rows.length
       ? h("div", { class: "table-wrap" }, h("table", { class: "stack" },
-        h("thead", {}, h("tr", {}, ["Learner", "Status", "Progress", "Topics", "Completed"].map((t) => h("th", { class: "small", scope: "col" }, t)))),
+        h("thead", {}, h("tr", {}, ["learner", "status", "progress", "topics", "completed"].map((c) => tr(`col.${c}`)).map((t) => h("th", { class: "small", scope: "col" }, t)))),
         h("tbody", {}, rows)))
-      : h("p", { class: "muted" }, "No learners in the class.")))) return;
+      : h("p", { class: "muted" }, tr("assign.no_learners"))))) return;
   painted(opts);
 }
 
@@ -1609,22 +1573,20 @@ function approvalCard(classId, info, done) {
     },
   });
   return h("div", { class: "card", "data-testid": "approval-setting" },
-    h("h3", { text: "Lesson approval" }),
-    h("label", { class: "choice" }, box, "Approve lessons before learners see them"),
-    h("p", { class: "muted small" },
-      "New lessons for this class's learners wait for you: you preview each one and release it or not. " +
-      "Lessons requested before you turn this on are not affected."), feedback);
+    h("h3", { text: tr("approval.title") }),
+    h("label", { class: "choice" }, box, tr("approval.label")),
+    h("p", { class: "muted small" }, tr("approval.text")), feedback);
 }
 
 function lessonsView(d, opts, decided, again) {
   const { classId, info, pending } = d;
-  const heading = h("h2", { id: "lessons", text: "Lessons" });
+  const heading = h("h2", { id: "lessons", text: tr("nav.lessons") });
   const filter = lessonFilter(Boolean(opts.decided), pending.length, (v) => again({ decided: v }));
   const head = h("div", { class: "row spread section-head" }, heading, filter);
   if (opts.decided) return [head, decidedList([{ classId, name: null, items: decided }])];
   if (!info.lesson_approval && !pending.length) {
-    return [head, emptyState("Lesson approval is off", "New lessons go straight to this class's learners. Turn approval on to preview each one first.",
-      h("a", { class: "button secondary", href: `#/class/${enc(classId)}/settings` }, "Open Settings"), "lessons-off")];
+    return [head, emptyState(tr("lessons.off"), tr("lessons.off_text"),
+      h("a", { class: "button secondary", href: `#/class/${enc(classId)}/settings` }, tr("lessons.open_settings")), "lessons-off")];
   }
   return [head, lessonQueue([{ classId, name: null, items: pending }], () => again({}))];
 }
@@ -1636,11 +1598,11 @@ function lessonsView(d, opts, decided, again) {
 function lessonQueue(groups, done) {
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   if (!total) {
-    return h("div", { class: "card", "data-testid": "pending-lessons" }, h("p", { class: "muted" }, "No lesson is waiting for you."));
+    return h("div", { class: "card", "data-testid": "pending-lessons" }, h("p", { class: "muted" }, tr("lessons.none")));
   }
   const desktop = window.matchMedia(DESKTOP);
   const pane = h("div", { class: "lesson-pane idle", "data-testid": "lesson-preview", "aria-live": "polite" },
-    h("p", { class: "muted small" }, "Choose Preview on a lesson to read it here."));
+    h("p", { class: "muted small" }, tr("lessons.choose", { preview: tr("lessons.preview") })));
   const queue = h("div", { class: "lesson-queue" });
   const cards = [];
   let showing = null; // the card the pane is for: a slower answer for another one is dropped
@@ -1657,7 +1619,7 @@ function lessonQueue(groups, done) {
     card.item.classList.add("selected");
     placePane();
     pane.classList.remove("idle");
-    pane.replaceChildren(busy("Loading the lesson…"));
+    pane.replaceChildren(busy(tr("lesson.loading")));
     placeDecisions();
     let reading = null, node;
     try {
@@ -1691,15 +1653,10 @@ function lessonQueue(groups, done) {
   return queue;
 }
 
-// Why a lesson that is not ready cannot be decided: its badge and one line. Only a task still on its way is "being
-// prepared" (a failed or cancelled one stays listed: issue #60).
-const NOT_READY = {
-  FAILED: ["badge bad", "failed", "This lesson could not be prepared, so there is nothing to approve."],
-  CANCELLED: ["badge neutral", "cancelled", "This lesson was cancelled before it was ready, so there is nothing to approve."],
-  PAUSED: ["badge neutral", "paused", "Its preparation is paused. You can preview it once it is resumed and ready."],
-  WAITING: ["badge neutral", "on hold", "Its preparation is waiting, usually for the learner's answers. You can preview it once it is ready."],
-};
-const PREPARING = ["badge neutral", "being prepared", "Still being prepared. You can preview it once it is ready."];
+// The states of a lesson that is not ready, each with a badge (`unready.*`) and why it cannot be decided
+// (`unready_why.*`). Any other is a task still on its way: "being prepared" (a failed or cancelled one stays listed:
+// issue #60).
+const NOT_READY = new Set(["FAILED", "CANCELLED", "PAUSED", "WAITING"]);
 
 // What is kept of a lesson's decision until it is taken. `feedback` and `buttons` are its newest card's: a request that
 // ends after a repaint reports there.
@@ -1729,23 +1686,22 @@ function pendingLesson(classId, l, open, done) {
   const kept = undecided(l.task_id);
   const feedback = h("div");
   const ready = l.task_status === "COMPLETED";
-  const [badge, status, why] = ready ? ["badge warn", "waiting for you", null] : NOT_READY[l.task_status] || PREPARING;
+  const unready = NOT_READY.has(l.task_status) ? l.task_status : "PREPARING";
   const title = h("strong", { "data-testid": "decision-lesson", text: l.topic });
   const decide = (verb) => async () => {
     const wide = window.matchMedia(DESKTOP).matches;
-    const which = `"${title.textContent}" for ${l.display_name}`;
+    const which = { lesson: title.textContent, name: l.display_name };
     let note = null;
     if (verb === "reject") {
       const answer = await confirmDialog({
-        title: wide ? "Reject this lesson?" : `Reject ${which}?`, confirm: "Reject lesson", danger: true,
-        note: "Note (optional, for your records)", draft: kept,
-        text: "It is not shown to the learner, and their session stops." });
+        title: wide ? tr("reject.title") : tr("reject.title_named", which), confirm: tr("reject.confirm"), danger: true,
+        note: tr("reject.note"), draft: kept, text: tr("reject.text") });
       if (!answer) return;
       note = answer.note;
     } else if (!wide) {
       const answer = await confirmDialog({
-        title: `Approve ${which}?`, confirm: "Approve lesson",
-        text: `Requested ${fmtDate(l.requested_at)}. ${l.display_name} can then see this lesson. You cannot undo this.` });
+        title: tr("approve.title_named", which), confirm: tr("approve.confirm"),
+        text: tr("approve.text", { date: fmtDate(l.requested_at), name: l.display_name }) });
       if (!answer) return;
     }
     const pressed = document.activeElement; // a disabled button loses focus: given back if this fails
@@ -1757,7 +1713,7 @@ function pendingLesson(classId, l, open, done) {
       kept.keep("");
       app.undecided.delete(l.task_id);
       // for a card made meanwhile (the teacher left and came back), which `done` does not repaint
-      kept.feedback.replaceChildren(h("p", { class: "hint", role: "status" }, `You ${verb === "approve" ? "approved" : "rejected"} this lesson.`));
+      kept.feedback.replaceChildren(h("p", { class: "hint", role: "status" }, verb === "approve" ? tr("lessons.you_approved") : tr("lessons.you_rejected")));
       done();
     } catch (err) { // the note is kept for the next try
       kept.error = err;
@@ -1766,26 +1722,27 @@ function pendingLesson(classId, l, open, done) {
       if (document.activeElement === document.body && pressed.isConnected) pressed.focus({ preventScroll: true });
     }
   };
-  const approve = h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, "Approve");
-  const reject = h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "reject", on: { click: decide("reject") } }, "Reject");
+  const approve = h("button", { type: "button", class: "sm", disabled: !ready, "data-testid": "approve", on: { click: decide("approve") } }, tr("lessons.approve"));
+  const reject = h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "reject", on: { click: decide("reject") } }, tr("lessons.reject"));
   const buttons = h("div", { class: "row" },
-    h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "preview", on: { click: open } }, "Preview"));
+    h("button", { type: "button", class: "secondary sm", disabled: !ready, "data-testid": "preview", on: { click: open } }, tr("lessons.preview")));
   const item = h("div", { class: "card pending-lesson", "data-testid": "pending-lesson", "data-task": l.task_id },
-    h("div", { class: "row spread" }, h("strong", { text: l.topic }), h("span", { class: badge }, status)),
-    h("p", { class: "muted small" }, [l.display_name, l.subject].filter(Boolean).join(" · "), " · ", when(l.requested_at, "requested ")),
-    why ? h("p", { class: "hint" }, why) : null,
+    h("div", { class: "row spread" }, h("strong", { text: l.topic }), ready ? h("span", { class: "badge warn" }, tr("lessons.waiting_you"))
+      : h("span", { class: unready === "FAILED" ? "badge bad" : "badge neutral" }, tr(`unready.${unready}`))),
+    h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? subjectLabel(l.subject) : null), " · ", when(l.requested_at, "lessons.requested")),
+    ready ? null : h("p", { class: "hint" }, tr(`unready_why.${unready}`)),
     buttons, feedback);
   if (ready) {
     kept.feedback = feedback;
     kept.buttons = [approve, reject];
     kept.show();
   }
-  const first = h("p", { class: "hint" }, "Open the preview to approve or reject this lesson.");
+  const first = h("p", { class: "hint" }, tr("lessons.open_first"));
   const names = `decision-${l.task_id}`;
   const row = h("div", { class: "row" });
   const decision = h("div", { class: "decide", role: "group", "aria-labelledby": names, "data-testid": "lesson-decision", "data-task": l.task_id },
-    h("p", { id: names }, h("span", { class: "small decide-label" }, "Your decision on"), title, " for ",
-      h("strong", { "data-testid": "decision-learner", text: l.display_name })),
+    h("p", { id: names }, h("span", { class: "small decide-label" }, tr("decision.label")),
+      rich("decision.which", { lesson: title, name: h("strong", { "data-testid": "decision-learner", text: l.display_name }) })),
     row);
   const place = (wide, pane) => {
     decision.remove();
@@ -1798,6 +1755,7 @@ function pendingLesson(classId, l, open, done) {
       decision.append(feedback);
       pane.append(decision);
     }
+    for (const el of [item, decision]) I18N.painted(el); // the language may have changed while a part was off the page
   };
   return { item, place, name: (text) => { title.textContent = text || l.topic; } };
 }
@@ -1806,44 +1764,48 @@ function pendingLesson(classId, l, open, done) {
 function decidedList(groups) {
   const shown = groups.filter((g) => g.error || g.items.length);
   if (!shown.length) {
-    return h("div", { "data-testid": "decided-lessons" }, emptyState("No decisions yet", "Lessons you approve or reject show here, with your note."));
+    return h("div", { "data-testid": "decided-lessons" }, emptyState(tr("decided.none"), tr("decided.none_text")));
   }
   return h("div", { "data-testid": "decided-lessons" }, shown.map((g) => [
     g.name ? h("h2", { class: "group-title" }, h("a", { href: `#/class/${enc(g.classId)}/lessons` }, g.name)) : null,
     g.error ? errorBox(g.error) : h("ul", { class: "card decided" }, g.items.map((l) => h("li", { "data-testid": "decided-lesson", "data-task": l.task_id },
       h("div", { class: "row spread" }, h("strong", { text: l.topic }),
-        l.status === "APPROVED" ? h("span", { class: "badge good" }, "approved") : h("span", { class: "badge bad" }, "rejected")),
-      h("p", { class: "muted small" }, [l.display_name, l.subject].filter(Boolean).join(" · "), " · ", when(l.decided_at, "decided ")),
-      l.note ? h("p", { class: "note small", "data-testid": "decided-note" }, h("span", { class: "who" }, "Your note"), h("span", { text: l.note })) : null)))]));
+        l.status === "APPROVED" ? h("span", { class: "badge good" }, tr("decided.approved")) : h("span", { class: "badge bad" }, tr("decided.rejected"))),
+      h("p", { class: "muted small" }, join(" · ", l.display_name, l.subject ? subjectLabel(l.subject) : null), " · ", when(l.decided_at, "decided.when")),
+      l.note ? h("p", { class: "note small", "data-testid": "decided-note" }, h("span", { class: "who" }, tr("decided.note")), h("span", { text: l.note })) : null)))]));
 }
 
+// What a course or a person wrote, under a page in the interface's language: the API does not say which language it is
+// in, and `lang=""` says just that to a screen reader, instead of claiming the interface's.
+const UNKNOWN = "";
+
 function readingNode(r) {
-  const parts = [h("span", { class: "eyebrow" }, "Preview"), h("h3", { text: r.title || "Lesson" })];
-  (r.introduction || []).forEach((p) => parts.push(h("p", { text: p })));
+  const parts = [h("span", { class: "eyebrow" }, tr("lessons.preview")), r.title ? h("h3", { lang: UNKNOWN, text: r.title }) : h("h3", { text: tr("step.LESSON") })];
+  (r.introduction || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
   (r.sections || []).forEach((s) => {
-    if (s.heading) parts.push(h("h4", { text: s.heading }));
-    (s.paragraphs || []).forEach((p) => parts.push(h("p", { text: p })));
-    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small" }, s.examples.map((e) => h("li", { text: e }))));
-    if (s.analogy) parts.push(h("p", { class: "muted", text: s.analogy }));
+    if (s.heading) parts.push(h("h4", { lang: UNKNOWN, text: s.heading }));
+    (s.paragraphs || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
+    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small", lang: UNKNOWN }, s.examples.map((e) => h("li", { text: e }))));
+    if (s.analogy) parts.push(h("p", { class: "muted", lang: UNKNOWN, text: s.analogy }));
   });
-  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", text: p })));
-  if (r.withheld) parts.push(h("p", { class: "muted small" }, `${plural(r.withheld, "passage")} held back because it states an answer.`));
+  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", lang: UNKNOWN, text: p })));
+  if (r.withheld) parts.push(h("p", { class: "muted small" }, tr("reading.withheld", { n: r.withheld })));
   return h("div", { class: "reading" }, parts);
 }
 
 // --- answers the grader could not decide ---------------------------------------------------------------------------
 
-const OVERRIDE_LABELS = { CORRECT: "Correct", PARTIAL: "Partly correct", INCORRECT: "Incorrect" };
+const OVERRIDES = ["CORRECT", "PARTIAL", "INCORRECT"];
 
 function overrideButtons(classId, u, done) {
   const feedback = h("div");
-  const buttons = Object.entries(OVERRIDE_LABELS).map(([outcome, label]) => h("button", {
+  const buttons = OVERRIDES.map((outcome) => h("button", {
     type: "button", class: "secondary sm", "data-testid": `override-${outcome.toLowerCase()}`,
     on: {
       click: async () => {
         const ok = await confirmDialog({
-          title: `Mark this answer as "${label}"?`, confirm: `Mark as ${label.toLowerCase()}`,
-          text: "It then counts for the learner's progress, once." });
+          title: tr("override.title", { outcome: label("outcome", outcome) }), confirm: label("override.confirm", outcome),
+          text: tr("override.text") });
         if (!ok) return;
         try {
           await post(`/classes/${enc(classId)}/attempts/${enc(u.attempt_id)}/override`, { outcome });
@@ -1853,13 +1815,13 @@ function overrideButtons(classId, u, done) {
         }
       },
     },
-  }, label));
-  return h("div", { class: "decide" }, h("span", { class: "small decide-label" }, "Your decision"),
-    h("div", { class: "row decide-buttons", role: "group", "aria-label": "Decide this answer" }, buttons), feedback);
+  }, label("outcome", outcome)));
+  return h("div", { class: "decide" }, h("span", { class: "small decide-label" }, tr("override.yours")),
+    h("div", { class: "row decide-buttons", role: "group", "aria-label": tr("override.group") }, buttons), feedback);
 }
 
 function reviewView(d, opts, again) {
-  return [h("div", { class: "row spread section-head" }, h("h2", { id: "review", text: "Answers to review" }),
+  return [h("div", { class: "row spread section-head" }, h("h2", { id: "review", text: tr("review.title") }),
     settledToggle(Boolean(opts.settled), (s) => again({ settled: s }))),
   reviewIntro(),
   uncertainList(d.uncertain, Boolean(opts.settled), true, d.classId, () => again({}))];
@@ -1868,22 +1830,22 @@ function reviewView(d, opts, again) {
 function uncertainList(items, settled, withLearner, classId, done, alsoIn) {
   if (!items.length) {
     return h("div", { class: "card", "data-testid": "uncertain" }, h("p", { class: "muted" },
-      settled ? "No answer of these learners was left undecided." : "Nothing to review. Every answer was graded."));
+      tr(settled ? "review.none_ever" : "review.none")));
   }
   return h("div", { class: "review-list", "data-testid": "uncertain" }, items.map((u) => {
     const also = alsoIn ? alsoIn(u) : [];
     return h("div", { class: "card review-card", "data-testid": "uncertain-item" },
       h("div", { class: "row spread" },
         h("strong", { text: withLearner ? u.display_name : u.concept_name }),
-        u.override ? h("span", { class: "badge good", "data-testid": "overridden" }, `marked ${OVERRIDE_LABELS[u.override.outcome] || u.override.outcome}`)
-          : u.resolved ? h("span", { class: "badge good" }, "settled by a later attempt") : h("span", { class: "badge warn" }, "to review")),
-      h("p", { class: "muted small" }, [withLearner ? u.concept_name : null, SOURCE_LABELS[u.source] || u.source,
-        `attempt ${u.attempt_number}`].filter(Boolean).join(" · "), " · ", when(u.submitted_at),
-      also.length ? ` · also in ${also.join(", ")}` : ""),
-      h("p", { class: "question-text", text: u.prompt }),
-      u.choices.length ? h("ul", { class: "plain small" }, u.choices.map((c) => h("li", { text: c }))) : null,
-      h("div", { class: "answer" }, h("span", { class: "who" }, "Learner's answer"), h("span", { "data-testid": "learner-answer", text: u.learner_answer })),
-      u.later_attempts && !u.resolved ? h("p", { class: "muted small" }, `${plural(u.later_attempts, "later attempt")}, none graded yet.`) : null,
+        u.override ? h("span", { class: "badge good", "data-testid": "overridden" }, tr("review.marked", { outcome: label("outcome", u.override.outcome) }))
+          : u.resolved ? h("span", { class: "badge good" }, tr("review.settled")) : h("span", { class: "badge warn" }, tr("review.open"))),
+      h("p", { class: "muted small" }, join(" · ", withLearner ? u.concept_name : null, label("source", u.source),
+        tr("review.attempt", { number: u.attempt_number })), " · ", when(u.submitted_at),
+      also.length ? [" · ", tr("review.also_in", { names: list(also) })] : null),
+      h("p", { class: "question-text", lang: UNKNOWN, text: u.prompt }),
+      u.choices.length ? h("ul", { class: "plain small", lang: UNKNOWN }, u.choices.map((c) => h("li", { text: c }))) : null,
+      h("div", { class: "answer" }, h("span", { class: "who" }, tr("review.answer")), h("span", { "data-testid": "learner-answer", lang: UNKNOWN, text: u.learner_answer })),
+      u.later_attempts && !u.resolved ? h("p", { class: "muted small" }, tr("review.later", { n: u.later_attempts })) : null,
       !u.resolved && classId ? overrideButtons(classId, u, done) : null);
   }));
 }
@@ -1892,68 +1854,70 @@ function uncertainList(items, settled, withLearner, classId, done, alsoIn) {
 
 async function renderLearner(classId, learnerId, opts = {}) {
   const show = painter();
-  show(busy("Loading…"));
+  show(busy(tr("common.loading")));
   const L = `/learners/${enc(learnerId)}`;
-  const up = () => [["Classes", "#/classes"], [app.classNames[classId] || "Class", `#/class/${enc(classId)}`]];
+  const up = () => [[tr("nav.classes"), "#/classes"], [app.classNames[classId] || tr("col.class"), `#/class/${enc(classId)}`]];
   let profile, progress, goals, cycles, uncertain;
   try {
     [profile, progress, goals, cycles, uncertain] = await Promise.all([get(L), get(`${L}/progress`), get(`${L}/goals`),
       get(`${L}/learning-cycles`), get(`/classes/${enc(classId)}/uncertain-grades?include_resolved=true`), knowClass(classId)]);
   } catch (err) {
     if (err.status === 401) return;
-    return show(crumbs(up(), "Learner"), h("h1", { text: "Learner" }), errorBox(err));
+    return show(crumbs(up(), tr("col.learner")), h("h1", { text: tr("col.learner") }), errorBox(err));
   }
   const curricula = await Promise.all(goals.filter((g) => g.status !== "CANCELLED").map((g) =>
     api("GET", `/goals/${enc(g.goal_id)}/curriculum`, undefined, { allow: [404] })
       .then((r) => [g, r.status === 404 ? null : r.data]).catch(() => [g, null])));
   const mastered = new Set(progress.mastered), weak = new Set(progress.weak), due = new Set(progress.due_for_review);
   const concepts = Object.values(profile.concepts).sort((a, b) => a.mastery - b.mastery || a.name.localeCompare(b.name));
-  const label = (id) => (mastered.has(id) ? h("span", { class: "badge good" }, "mastered")
-    : weak.has(id) ? h("span", { class: "badge bad" }, "needs work") : h("span", { class: "badge neutral" }, "developing"));
+  const standing = (id) => (mastered.has(id) ? h("span", { class: "badge good" }, tr("tobjective.MASTERED"))
+    : weak.has(id) ? h("span", { class: "badge bad" }, tr("learner.weak")) : h("span", { class: "badge neutral" }, tr("learner.developing")));
   const mine = uncertain.filter((u) => u.learner_id === learnerId);
   const open = mine.filter((u) => !u.resolved).length;
   const recent = cycles.slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 10);
   const name = profile.display_name || learnerId;
   const nodes = [crumbs(up(), name),
-    pageHeader("Learner", name, recent.length ? ["Last session ", when(recent[0].created_at)] : "No learning sessions yet"),
+    pageHeader(tr("col.learner"), name, recent.length ? when(recent[0].created_at, "learner.last_session") : tr("learner.no_sessions")),
     h("div", { class: "card", "data-testid": "learner-summary" },
       h("ul", { class: "kpis flat" },
-        kpi("Average mastery", percent(progress.average_mastery), meter(progress.average_mastery)),
-        kpi("Lessons completed", String(progress.lessons_completed)),
-        kpi("Checks taken", String(progress.assessments_taken)),
-        kpi("To review", String(open), open ? h("span", { class: "badge warn" }, "listed below") : null)),
-      h("p", { class: "muted small" }, `${progress.mastered.length} mastered · ${progress.weak.length} need work · ${progress.due_for_review.length} due for review`)),
-    h("h2", { text: "Mastery by concept" }),
+        kpi(tr("stat.mastery"), percent(progress.average_mastery), meter(progress.average_mastery)),
+        kpi(tr("learner.lessons"), String(progress.lessons_completed)),
+        kpi(tr("learner.checks"), String(progress.assessments_taken)),
+        kpi(tr("learner.to_review"), String(open), open ? h("span", { class: "badge warn" }, tr("learner.listed")) : null)),
+      h("p", { class: "muted small" }, join(" · ", tr("learner.count_mastered", { n: progress.mastered.length }),
+        tr("learner.count_weak", { n: progress.weak.length }), tr("learner.count_due", { n: progress.due_for_review.length })))),
+    h("h2", { text: tr("learner.concepts") }),
     h("div", { class: "card", "data-testid": "concepts" }, concepts.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("caption", { class: "visually-hidden" }, "Mastery by concept, weakest first"),
+      h("caption", { class: "visually-hidden" }, tr("learner.concepts_caption")),
       h("tbody", {}, concepts.map((c) => h("tr", {},
         h("td", {}, h("div", { text: c.name }), meter(c.mastery, mastered.has(c.concept_id))),
-        h("td", { class: "small" }, label(c.concept_id), due.has(c.concept_id) ? h("span", { class: "badge warn" }, "due") : null),
-        h("td", { class: "small muted" }, plural(c.evidence_count, "answer")))))))
-      : h("p", { class: "muted" }, "No evidence yet.")),
-    h("h2", { text: "Goals" })];
+        h("td", { class: "small" }, standing(c.concept_id), due.has(c.concept_id) ? h("span", { class: "badge warn" }, tr("learner.due")) : null),
+        h("td", { class: "small muted" }, tr("count.answers", { n: c.evidence_count })))))))
+      : h("p", { class: "muted" }, tr("learner.no_evidence"))),
+    h("h2", { text: tr("learning.goals") })];
   for (const [g, cur] of curricula) {
     const card = h("div", { class: "card", "data-testid": "learner-goal" },
-      h("div", { class: "row spread" }, h("h3", { text: g.title }), h("span", { class: g.status === "COMPLETED" ? "badge good" : "badge" }, g.status.toLowerCase())),
-      h("p", { class: "muted small" }, [g.domain, g.target_level, g.target_date ? `by ${fmtDate(g.target_date)}` : null].filter(Boolean).join(" · ")));
-    if (!cur) card.append(h("p", { class: "muted small" }, "No path planned yet."));
+      h("div", { class: "row spread" }, h("h3", { text: g.title }), h("span", { class: g.status === "COMPLETED" ? "badge good" : "badge" }, label("tgoal", g.status))),
+      h("p", { class: "muted small" }, join(" · ", g.domain ? subjectLabel(g.domain) : null, g.target_level,
+        g.target_date ? tr("goals.by", { date: fmtDate(g.target_date) }) : null)));
+    if (!cur) card.append(h("p", { class: "muted small" }, tr("learner.no_path")));
     else {
       const p = cur.progress;
-      card.append(meter(p.percent_complete / 100, p.goal_complete), h("p", { class: "small muted" }, `${p.mastered} of ${p.required} objectives mastered`),
+      card.append(meter(p.percent_complete / 100, p.goal_complete), h("p", { class: "small muted" }, tr("learner.objectives_mastered", { done: p.mastered, n: p.required })),
         h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, cur.objectives.map((o) => h("tr", {},
           h("td", {}, h("div", { text: o.name }), meter(o.current_mastery / (o.target_mastery || 1), o.status === "MASTERED")),
-          h("td", { class: "small" }, o.status.replace(/_/g, " ").toLowerCase())))))));
+          h("td", { class: "small" }, label("tobjective", o.status))))))));
     }
     nodes.push(card);
   }
-  if (!curricula.length) nodes.push(h("div", { class: "card" }, h("p", { class: "muted" }, "No goal set yet.")));
-  nodes.push(h("h2", { text: "Recent learning sessions" }), h("div", { class: "card", "data-testid": "learner-cycles" }, recent.length
+  if (!curricula.length) nodes.push(h("div", { class: "card" }, h("p", { class: "muted" }, tr("learner.no_goal"))));
+  nodes.push(h("h2", { text: tr("learner.sessions") }), h("div", { class: "card", "data-testid": "learner-cycles" }, recent.length
     ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, recent.map((c) => h("tr", {},
       h("td", { class: "small muted" }, when(c.created_at)),
-      h("td", { text: c.action.objective_description || c.action.action }),
+      h("td", { text: c.action.objective_description || label("taction", c.action.action) }),
       h("td", {}, statusBadge(c.status)))))))
-    : h("p", { class: "muted" }, "No learning sessions yet.")));
-  nodes.push(h("h2", { id: "learner-review", text: "Answers to review" }), uncertainList(mine, true, false, classId,
+    : h("p", { class: "muted" }, tr("learner.no_sessions_yet"))));
+  nodes.push(h("h2", { id: "learner-review", text: tr("review.title") }), uncertainList(mine, true, false, classId,
     onThisView(() => renderLearner(classId, learnerId, { focus: null }))));
   if (show(nodes)) painted(opts);
 }

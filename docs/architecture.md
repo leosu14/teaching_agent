@@ -1207,8 +1207,8 @@ response sets `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no
 
 ## Student web app
 
-`/app/` is the learner's web app (MVP item 6): one HTML page, one stylesheet and one dependency-free script
-(`app/api/web/`), served by the API itself and calling the same JSON API every other client uses. There is no build
+`/app/` is the learner's web app (MVP item 6): one HTML page, one stylesheet and dependency-free scripts: the app's
+and the interface's texts ([below](#interface-languages)) (`app/api/web/`), served by the API itself and calling the same JSON API every other client uses. There is no build
 step and no server-side rendering; the page holds no data until the API returns it.
 
 | Screen | API |
@@ -1241,10 +1241,40 @@ response still renders the result, and closes the stream.
 The lesson player is text and images: the deck, narration and video are blocked for learners because they can hold
 answer slides (see [security](security.md#lesson-reading)); serving them needs an answer-free render first.
 
+## Interface languages
+
+Both apps speak English, Spanish and Simplified Chinese. The words live in one dictionary per language
+(`i18n-en.js`, `i18n-es.js`, `i18n-zh.js` in `app/api/web/`: stable keys to templates, with plural forms), apart from
+the engine (`i18n.js`) and the pages' scripts, which name keys only. A key a language lacks is shown in English.
+
+- **The choice** is made in the header's menu and kept in `localStorage` under `ta.lang`: a language code and nothing
+  else, shared by both apps and followed by every open tab. Until someone chooses, the browser's language decides
+  (Spanish, Chinese, else English), and nothing is stored.
+- **A change** rewrites the texts in place: `tr(key, params)` returns a live text, and the pages' `h()` remembers
+  where each is shown. Nothing is fetched or rendered again, so the route, typed input, dialogs and a running session
+  stay. A live text put into a template string is frozen in one language: use params, or `I18N.join`.
+- **Dates, numbers and percentages** use `Intl` with the locales `en`, `es` and `zh-CN`. The dates and
+  numbers sent and stored do not change.
+- **The interface's language never decides the language of content.** Lessons and plans use the learner's
+  `language_of_instruction`, which no page sets from the interface's language. The title suggested for a new goal is
+  content too (it is saved, planned from and shown to teachers), so it is written with `I18N.content` in that same
+  language. Saved content is never translated or rewritten. `<html lang>` is the interface's language; the student
+  app marks lessons, questions and turns with the teaching language, and the dashboard, which is not told it, with
+  `lang=""` (unknown), so a screen reader does not read them as the interface's.
+- **The API** is unchanged and answers in English. Its statuses are labelled by the pages, and its own sentences
+  (errors, the reason for the next action) are matched word for word against the English `server.*` texts; one that
+  matches none is shown as it came. When you add or reword such a sentence, change its `server.*` text too.
+- **Not translated**: lessons, exercises, answers, course and topic names, and whatever a person wrote. The privacy
+  notice stays in English (the deployer edits it), and so does the word `DELETE` that confirms a deletion.
+
+To add a language, add its dictionary file, list it in `FILES` (`app/api/routes/web.py`) and in both pages.
+`tests/unit/test_i18n.py` checks that the dictionaries match each other, the pages and the API's sentences;
+`tests/browser/test_language.py` checks every page for untranslated text and that it fits.
+
 ## Teacher dashboard
 
-`/app/teacher.html` is the teacher's page (MVP item 7): the same stylesheet and rules as the student app (one
-dependency-free script, `app/api/web/teacher.js`, text set with `textContent` only, the same strict CSP), for a
+`/app/teacher.html` is the teacher's page (MVP item 7): the same stylesheet and rules as the student app (its
+own dependency-free script, `app/api/web/teacher.js`, text set with `textContent` only, the same strict CSP), for a
 principal with the `teacher` role. It reads learners' data through the routes a teacher may read; its writes are the
 teacher's own (creating a class, rotating its join code, the lesson-approval setting) and the teacher reviews below,
 all on class routes: approving or rejecting a previewed lesson and overriding an UNCERTAIN grade.

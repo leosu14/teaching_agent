@@ -265,11 +265,11 @@ def test_the_skip_link_moves_focus_to_the_page_without_changing_the_route(world,
     # after the skip link: the header, then the sidebar
     order = []
     page.evaluate("document.getElementById('skip-link').focus()")
-    for _ in range(7):
+    for _ in range(8):
         page.keyboard.press("Tab")
-        order.append(page.evaluate("document.activeElement.innerText.trim()"))
+        order.append(page.evaluate("document.activeElement.ariaLabel || document.activeElement.innerText.trim()"))
     assert order[0].startswith("Teaching Agent")
-    assert order[1:] == ["Overview", "Classes", "Assignments", "Lessons", "Review", "Sign out"]
+    assert order[1:] == ["Language", "Overview", "Classes", "Assignments", "Lessons", "Review", "Sign out"]
     assert page.problems == []
 
 
