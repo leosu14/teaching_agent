@@ -50,6 +50,7 @@ def test_the_counts(before_0009) -> None:
             of.tenant_and_no_tenant, of.without_profile) == (6, 2, 1, 1, 1, 1, 1)
     assert of.total == (of.no_class + of.classes_without_tenant + of.one_tenant + of.several_tenants
                         + of.tenant_and_no_tenant)
+    assert of.only_in_spend_ledger == 1  # a deleted learner's kept spend
     p = inv.pairs
     assert (p.distinct_pairs, p.same_id, p.different_id, p.learners_with_several_users) == (4, 2, 2, 1)
     assert inv.ids is None
@@ -105,3 +106,20 @@ def test_a_missing_or_foreign_database_is_reported_and_never_created(tmp_path, m
     engine.dispose()
     code, out = run(monkeypatch, capsys, f"sqlite:///{tmp_path / 'other.sqlite'}")
     assert code == 2 and "not a teaching agent database" in out
+
+
+@pytest.mark.parametrize("form", ["sqlite:///{0}/none.db?timeout=5", "sqlite:///{0}/a#b.db", "sqlite:///{0}/a%23b.db",
+                                  "sqlite+pysqlite:///{0}/none.db", "sqlite:///file:{0}/none.db?uri=true"])
+def test_no_form_of_url_creates_a_missing_file(tmp_path, form) -> None:
+    with pytest.raises(OperationalError, match="unable to open"):
+        take_inventory(form.format(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("form", ["sqlite:///{0}?timeout=5", "sqlite+pysqlite:///{0}", "sqlite:///file:{0}?uri=true"])
+def test_every_form_of_url_reads_the_file_the_app_uses_without_touching_it(before_0009, tmp_path, form) -> None:
+    file = tmp_path / ("plain.db" if "uri=true" in form else "a#b.db")  # `#` ends the name in a URI
+    (tmp_path / "old db.sqlite").rename(file)
+    before = file.read_bytes()
+    assert take_inventory(form.format(file)).learners.total == 6
+    assert file.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [file.name]

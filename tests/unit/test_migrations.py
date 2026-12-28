@@ -360,6 +360,44 @@ def test_dropping_the_account_tables_is_refused_while_one_holds_a_row(tmp_path) 
     assert upgrade(u).after == HEAD and diffs(u) == []
 
 
+def test_a_drop_that_fails_half_way_changes_nothing_and_no_one_writes_meanwhile(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    from alembic import op
+
+    u = url(tmp_path)
+    upgrade(u)
+    real, dropped = op.drop_table, []
+
+    def failing(table, **kw):
+        if len(dropped) == 3:
+            other = sqlite3.connect(tmp_path / u.rsplit("/", 1)[1], timeout=0)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("INSERT INTO users VALUES ('u', 'active', NULL, '', '', 1)")
+            other.close()
+            raise RuntimeError("the disk failed")
+        dropped.append(table)
+        real(table, **kw)
+
+    monkeypatch.setattr("alembic.op.drop_table", failing)
+    with pytest.raises(StepBackRefused, match="disk failed"):
+        step_back(u, BEFORE_ACCOUNTS, drop_empty_tables=True)
+    assert len(dropped) == 3 and revision(u) == HEAD and diffs(u) == []
+
+
+def test_0009_refuses_a_table_of_another_application(tmp_path) -> None:
+    u = url(tmp_path)
+    _at_0008_with_people(u)
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE users (id INTEGER, email TEXT)"))
+    with pytest.raises(RuntimeError, match="already has a table 'users'"):
+        upgrade(u)
+    assert revision(u) == BEFORE_ACCOUNTS
+    assert not {"user_roles", "user_identities"} & set(inspect(engine).get_table_names())
+    engine.dispose()
+
+
 @pytest.mark.parametrize("to", ["0007_withdraw_orphaned_releases", HEAD, "0010_later", "base"])
 def test_stepping_back_is_refused_past_a_revision_that_is_not_additive_or_to_an_unknown_one(tmp_path, to) -> None:
     u = url(tmp_path)

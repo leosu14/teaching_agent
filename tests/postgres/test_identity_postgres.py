@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 
 import pytest
 from alembic import command
@@ -125,6 +126,39 @@ def test_upgrade_step_back_and_drop_leave_the_existing_rows_as_they_were(fresh_d
     engine.dispose()
     step_back(fresh_db, BEFORE_ACCOUNTS, drop_empty_tables=True)
     assert read(fresh_db) == (BEFORE_ACCOUNTS, before)
+
+
+def test_the_drop_waits_for_an_account_being_stored_and_then_refuses(fresh_db) -> None:
+    upgrade(fresh_db)
+    engine = create_engine(fresh_db)
+    out: list = []
+
+    def drop() -> None:
+        try:
+            out.append(step_back(fresh_db, BEFORE_ACCOUNTS, drop_empty_tables=True))
+        except Exception as exc:  # noqa: BLE001 - the test looks at it
+            out.append(exc)
+
+    with engine.begin() as conn:
+        conn.execute(insert(T["users"]).values(user_id="usr_1", status="active", created_at=NOW, updated_at=NOW))
+        thread = threading.Thread(target=drop)
+        thread.start()
+        deadline = time.monotonic() + 10
+        with engine.connect() as other:
+            while not other.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+                assert time.monotonic() < deadline and thread.is_alive()
+                time.sleep(0.02)
+    thread.join(timeout=10)
+    engine.dispose()
+    assert isinstance(out[0], StepBackRefused) and len(read(fresh_db)[1]["users"]) == 1
+
+
+def test_grants_and_revocations_at_once_never_fail(service) -> None:
+    user_id = service.create_user(NewUser(issuer="https://idp", subject="s"))[0].user_id
+    for _ in range(10):
+        found = together(lambda i: service.grant_role(user_id, PlatformRole.TEACHER) if i % 2
+                         else service.revoke_role(user_id, PlatformRole.TEACHER))
+        assert not [x for x in found if isinstance(x, Exception)]
 
 
 def test_the_inventory_reads_in_a_transaction_the_server_keeps_read_only(fresh_db) -> None:

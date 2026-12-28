@@ -89,19 +89,19 @@ class SqlIdentityRepository:
     def grant(self, grant: RoleGrant) -> tuple[RoleGrant, bool]:
         """Give the role. A role they already have keeps its first grant (False)."""
         key = (grant.user_id, grant.role.value)
-        try:
-            with self._sessions.begin() as s:
-                self._require(s, grant.user_id)
-                if (row := s.get(UserRoleRow, key)) is not None:
-                    return self._grant(row), False
-                s.add(UserRoleRow(user_id=grant.user_id, role=grant.role.value, granted_by=grant.granted_by,
-                                  granted_at=grant.granted_at))
-            return grant, True
-        except IntegrityError:  # a concurrent grant of the same role committed first
-            with self._sessions() as s:
-                if (row := s.get(UserRoleRow, key)) is None:
+        for last_try in (False, False, True):
+            try:
+                with self._sessions.begin() as s:
+                    self._require(s, grant.user_id)
+                    if (row := s.get(UserRoleRow, key)) is not None:
+                        return self._grant(row), False
+                    s.add(UserRoleRow(user_id=grant.user_id, role=grant.role.value, granted_by=grant.granted_by,
+                                      granted_at=grant.granted_at))
+                return grant, True
+            except IntegrityError:  # a concurrent grant committed first: read it, or grant again if it was revoked
+                if last_try:
                     raise
-                return self._grant(row), False
+        raise AssertionError("unreachable")
 
     def revoke(self, user_id: str, role: PlatformRole) -> bool:
         with self._sessions.begin() as s:

@@ -24,6 +24,8 @@ def add_existing_people(conn: Connection) -> None:
             {"display_name": f"Secret Name {learner}"})))
     conn.execute(insert(T["learning_goals"]).values(goal_id="g", learner_id="ghost", domain="d", status="ACTIVE",
                                                     body="{}"))
+    spend = {c.name: "x" if c.type.python_type is str else 1 for c in T["spend_entries"].c if not c.nullable}
+    conn.execute(insert(T["spend_entries"]).values({**spend, "learner_id": "deleted", "created_at": NOW}))
     for i, (user, learner) in enumerate((("both", "both"), ("both", "both"), ("parent", "one"), ("one", "one"),
                                          ("production", "alone"))):
         conn.execute(insert(T["tasks"]).values(task_id=f"t{i}", user_id=user, learner_id=learner, status="COMPLETED",

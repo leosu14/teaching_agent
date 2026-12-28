@@ -137,6 +137,8 @@ def step_back(url: str, to: str, *, drop_empty_tables: bool = False) -> str:
     engine = _engine(url)
     try:
         with engine.begin() as conn:
+            if engine.dialect.name == "sqlite":  # its driver starts no transaction for DDL: one now, for all of it
+                conn.execute(text("BEGIN IMMEDIATE"))
             current = current_revision(conn)
             if current is None or current not in {r.revision for r in script.walk_revisions()}:
                 raise StepBackRefused(f"the database is at {current or 'no revision'}, which this version does not know")

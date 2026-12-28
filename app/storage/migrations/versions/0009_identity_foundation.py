@@ -23,12 +23,25 @@ branch_labels = None
 depends_on = None
 additive = True
 
-TABLES = ('users', 'user_identities', 'user_roles', 'teacher_profiles', 'student_profiles', 'user_preferences')
+COLUMNS = {
+    'users': {'user_id', 'status', 'display_name', 'created_at', 'updated_at', 'version'},
+    'user_identities': {'identity_id', 'user_id', 'issuer', 'subject', 'created_at'},
+    'user_roles': {'user_id', 'role', 'granted_by', 'granted_at'},
+    'teacher_profiles': {'user_id', 'created_at'},
+    'student_profiles': {'user_id', 'created_at'},
+    'user_preferences': {'user_id', 'interface_language', 'timezone', 'updated_at', 'version'},
+}
+TABLES = tuple(COLUMNS)
 
 
 def upgrade() -> None:
     # A database adopted from `create_all`, or stepped back from this revision, has them already.
-    present = set(sa.inspect(op.get_bind()).get_table_names())
+    inspector = sa.inspect(op.get_bind())
+    present = set(inspector.get_table_names()) & set(COLUMNS)
+    for table in sorted(present):
+        if {c['name'] for c in inspector.get_columns(table)} != COLUMNS[table]:
+            raise RuntimeError(f"the database already has a table {table!r} that is not this application's; "
+                               "nothing was changed")
     if 'users' not in present:
         op.create_table('users',
         sa.Column('user_id', sa.String(length=128), nullable=False),

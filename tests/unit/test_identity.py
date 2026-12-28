@@ -75,7 +75,7 @@ def test_an_account_never_takes_over_an_existing_id(service) -> None:
 
 @pytest.mark.parametrize("field,value", [("issuer", ""), ("issuer", "has space"), ("subject", ""), ("subject", "é"),
                                          ("subject", "x\n"), ("subject", "x" * 256), ("issuer", "x" * 513),
-                                         ("display_name", "x" * 201)])
+                                         ("display_name", "x" * 201), ("display_name", "a\x00b")])
 def test_an_unusable_sign_in_is_refused(field, value) -> None:
     with pytest.raises(ValidationError):
         NewUser(**{"issuer": ISSUER, "subject": "s", field: value})
@@ -131,8 +131,11 @@ def test_preferences_are_replaced_only_at_the_version_read(service) -> None:
         with pytest.raises(PreferencesConflict):
             service.save_preferences(user.user_id, PreferencesInput(), expected_version=stale)
     assert service.preferences(user.user_id) == second
-    with pytest.raises(ValidationError):
-        PreferencesInput(interface_language="<b>")
+    for wrong in ({"interface_language": "<b>"}, {"timezone": "../etc"}):
+        with pytest.raises(ValidationError):
+            PreferencesInput(**wrong)
+    for zone in ("EST5EDT", "NZ-CHAT", "GB-Eire", "GMT+0", "America/Argentina/Buenos_Aires", "Etc/GMT-14"):
+        assert PreferencesInput(timezone=zone).timezone == zone
 
 
 def test_nothing_is_stored_for_an_unknown_user(service) -> None:

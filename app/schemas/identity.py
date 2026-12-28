@@ -58,7 +58,7 @@ class NewUser(Schema):
 
     issuer: str = Field(min_length=1, max_length=512, pattern=_TOKEN)
     subject: str = Field(min_length=1, max_length=255, pattern=_TOKEN)
-    display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    display_name: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class RoleGrant(Schema):
@@ -69,10 +69,11 @@ class RoleGrant(Schema):
 
 
 class PreferencesInput(Schema):
-    """What a user sets. The interface's language only: the language a learner is taught in is the learner's."""
+    """What a user sets. The interface's language only: the language a learner is taught in is the learner's. The
+    time zone has the form of an IANA name; whether the zone exists is not checked."""
 
     interface_language: str | None = Field(default=None, max_length=35, pattern=r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$")
-    timezone: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$")
+    timezone: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$")
 
 
 class UserPreferences(PreferencesInput):

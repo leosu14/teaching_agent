@@ -6,6 +6,7 @@ runs on a database from before the account tables too, and it selects only the c
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,7 +15,8 @@ from urllib.parse import quote
 
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, func, inspect, select, text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.pool import NullPool
 
 from app.schemas.inventory import (
     RESERVED_IDS,
@@ -32,6 +34,7 @@ ACCOUNT_TABLES = ("users", "user_identities", "user_roles", "teacher_profiles", 
 USER_COLUMNS = (("tasks", "user_id"), ("classes", "teacher_id"), ("lesson_releases", "decided_by"))
 USER_BODY_FIELDS = (("learning_cycles", "user_id"), ("class_assignments", "created_by"),
                     ("grade_overrides", "teacher_id"))
+SPEND_LEDGER = "spend_entries"  # keeps a deleted learner's id
 REQUIRED_TABLES = ("tasks", "learners", "classes", "class_members")
 
 
@@ -42,9 +45,13 @@ class NotAnApplicationDatabase(Exception):
 
 @contextmanager
 def read_only(url: str) -> Iterator[Connection]:
-    if url.startswith("sqlite:///"):
-        path = Path(url.removeprefix("sqlite:///")).absolute()
-        engine = create_engine(f"sqlite:///file:{quote(str(path))}?mode=ro&uri=true")
+    parsed = make_url(url)
+    if parsed.get_backend_name() == "sqlite":
+        name = parsed.database or ""
+        path = name if name.startswith("file:") else f"file:{quote(str(Path(name).absolute()))}"
+        uri = f"{path}{'&' if '?' in path else '?'}mode=ro"
+        # Connected here, not through a URL: SQLAlchemy would decode the quoted path and could lose `mode=ro`.
+        engine = create_engine("sqlite://", poolclass=NullPool, creator=lambda: sqlite3.connect(uri, uri=True))
     else:
         engine = create_engine(url)
     try:
@@ -110,7 +117,9 @@ class _Reader:
         users = [self._column(*c) for c in USER_COLUMNS] + [self._body_field(*f) for f in USER_BODY_FIELDS]
         learners = [self._column(t, "learner_id") for t in self._learner_tables()]
         user_ids = set().union(*(ids for _, ids in users))
-        learner_ids = set().union(*(ids for _, ids in learners))
+        ledger = f"{SPEND_LEDGER}.learner_id"
+        learner_ids = set().union(*(ids for s, ids in learners if s.source != ledger))
+        in_ledger = set().union(*(ids for s, ids in learners if s.source == ledger))
         profiles = self._column("learners", "learner_id")[1]
 
         classes = self._table("classes")
@@ -150,7 +159,8 @@ class _Reader:
                 classes_without_tenant=sum(t == {None} for t in learner_tenants.values()),
                 one_tenant=sum(len(t) == 1 and None not in t for t in learner_tenants.values()),
                 several_tenants=len(several), tenant_and_no_tenant=len(mixed),
-                without_profile=len(learner_ids - profiles)),
+                without_profile=len(learner_ids - profiles),
+                only_in_spend_ledger=len(in_ledger - learner_ids)),
             pairs=UserLearnerPairs(
                 distinct_pairs=len(pairs), same_id=sum(u == i for u, i in pairs),
                 different_id=sum(u != i for u, i in pairs),

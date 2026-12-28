@@ -19,7 +19,7 @@ class IdSource(Schema):
 
 
 class LearnerRelations(Schema):
-    """Every learner id found anywhere, counted once, by the classes it is in now."""
+    """Every learner id found outside the spend ledger, counted once, by the classes it is in now."""
 
     total: int = 0
     no_class: int = 0
@@ -28,6 +28,7 @@ class LearnerRelations(Schema):
     several_tenants: int = 0
     tenant_and_no_tenant: int = 0
     without_profile: int = 0  # an id some table names, with no `learners` row
+    only_in_spend_ledger: int = 0  # not in `total`: the ledger is kept when a learner is deleted
 
 
 class UserLearnerPairs(Schema):

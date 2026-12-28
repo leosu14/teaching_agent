@@ -109,7 +109,8 @@ teacher and learner ids per table, how learners relate to classes and tenants, a
 any stored record is linked to an account; the command links and guesses nothing. It reads in a transaction the
 database itself keeps read-only (PostgreSQL: `READ ONLY`, one snapshot; SQLite: the file is opened read-only) and also
 runs on a database that is not at revision 0009 yet, so it can run before the release. On a large database, run it at a
-quiet time: it reads whole tables. It prints counts only; `--show-ids` adds the tenants and the ids of the ambiguous
+quiet time: it reads whole tables. Ids found only in the spend ledger, which is kept when a learner is deleted,
+are counted apart. It prints counts only; `--show-ids` adds the tenants and the ids of the ambiguous
 cases, which may be personal data (an id can be an email address), so do not share that output. Exit codes: 0 done,
 2 configuration or not this application's database, 3 the database could not be read.
 

@@ -44,6 +44,8 @@ def lines(inv: IdentityInventory) -> list[str]:
         f"Learner ids in existing data: {learners.total} distinct",
         *map(_source, inv.learner_sources),
         f"  without a learner profile: {learners.without_profile}",
+        f"  only in the spend ledger, which outlives a deleted learner (not counted above or below): "
+        f"{learners.only_in_spend_ledger}",
         "",
         f"Classes: {inv.classes} ({inv.classes_without_tenant} without a tenant), of {inv.distinct_teachers} teachers "
         f"and {inv.tenants} tenants",
