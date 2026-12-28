@@ -1085,17 +1085,20 @@ async function renderGoalForm() {
   const levelValue = () => level.value;
   const domain = () => (courses.length ? course().subject : subject.value.trim().toLowerCase());
   let typed = false;
+  // The title is content: it is saved, planned from and shown to teachers. So its suggestion is in the language the
+  // learner is taught in, not in the interface's.
+  const teaching = (app.profile && app.profile.preferences && app.profile.preferences.language_of_instruction) || "en";
   const suggest = () => {
     if (typed) return;
     const s = domain();
-    title.value = levelValue() && s ? String(tr("goalform.suggestion", { level: levelValue(), subject: subjectLabel(s), Subject: subjectName(s) })) : "";
+    title.value = levelValue() && s
+      ? I18N.content(teaching, "goalform.suggestion", { level: levelValue(), subject: subjectLabel(s), Subject: subjectName(s) }) : "";
   };
   title.addEventListener("input", () => { typed = true; });
   subject.addEventListener("change", fillLevels);
   subject.addEventListener("input", suggest);
   level.addEventListener("change", suggest);
   fillLevels();
-  I18N.bind(title, "suggestion", suggest); // a title the learner has not touched follows the interface's language
   const feedback = h("div");
   app.pending.goal = app.pending.goal || newId("goal");
   const form = h("form", {

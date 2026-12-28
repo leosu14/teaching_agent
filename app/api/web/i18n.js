@@ -26,6 +26,9 @@ const I18N = (() => {
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key); // older browsers have no Object.hasOwn
   let changed = false; // whether the language changed since the page loaded
 
+  // "es-MX" is Spanish, "zh-TW" Chinese: only a tag's primary part counts.
+  const primaryOf = (tag) => String(tag || "").toLowerCase().split("-")[0];
+
   class Live {
     constructor(read) { this.read = read; }
     toString() { return String(this.read()); }
@@ -63,6 +66,19 @@ const I18N = (() => {
   const fill = (text, params) => text.replace(/\{(\w+)\}/g, (all, name) => (own(params, name) ? shown(params[name]) : all));
 
   const tr = (key, params = {}) => live(() => fill(template(key, params), params));
+
+  // A text that becomes content (a suggested title, saved as shown): a plain string in the language `code`, or in English
+  // when the interface does not speak it, whatever language the interface is in.
+  function content(code, key, params) {
+    const shownIn = current;
+    const primary = primaryOf(code);
+    current = languages.has(primary) ? primary : FALLBACK;
+    try {
+      return String(tr(key, params));
+    } finally {
+      current = shownIn;
+    }
+  }
 
   // `group.value` as a label, for the API's statuses and kinds: a value without a label is shown in plain words.
   const label = (group, value) => live(() => (has(`${group}.${value}`) ? tr(`${group}.${value}`)
@@ -190,9 +206,9 @@ const I18N = (() => {
     }
   }
 
-  // The browser's first language, or English: only its primary part counts ("es-MX" is Spanish, "zh-TW" Chinese).
+  // The browser's first language, or English.
   function detected() {
-    const code = String(navigator.language || "").toLowerCase().split("-")[0];
+    const code = primaryOf(navigator.language);
     return languages.has(code) ? code : FALLBACK;
   }
 
@@ -275,6 +291,6 @@ const I18N = (() => {
     window.addEventListener("pageshow", (e) => { if (e.persisted) apply(preferred()); });
   });
 
-  return { Live, live, register, has, tr, label, subjectLabel, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
+  return { Live, live, register, has, tr, content, label, subjectLabel, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
     attribute, rich, painted, choose, language: () => current, languages: () => [...languages.keys()] };
 })();

@@ -14,6 +14,7 @@ import re
 import pytest
 
 from app.api.routes import web
+from app.schemas.learner import LearnerPreferences, LearnerProfileInput
 from tests.browser import test_student_app as student
 from tests.browser import test_teacher_dashboard as dashboard
 from tests.browser import test_teacher_overview as overview
@@ -265,7 +266,7 @@ def test_switching_keeps_the_route_and_what_was_typed(done, visit) -> None:
     reads = []
     page.on("request", lambda r: reads.append(r.url))
     choose(page, "es")
-    assert page.get_by_test_id("goal-title").input_value() == "Alcanzar el nivel B1 de español"  # only a suggestion
+    assert page.get_by_test_id("goal-title").input_value() == "Reach B1 Spanish"  # it becomes content: not translated
     page.get_by_test_id("goal-title").fill("Order food in Madrid")
     page.locator("#date").fill("2030-05-01")
     choose(page, "zh")
@@ -273,6 +274,28 @@ def test_switching_keeps_the_route_and_what_was_typed(done, visit) -> None:
     assert page.get_by_test_id("goal-title").input_value() == "Order food in Madrid"
     assert page.get_by_test_id("level").input_value() == "B1" and page.locator("#date").input_value() == "2030-05-01"
     assert reads == []  # nothing was loaded again
+
+
+@pytest.mark.parametrize("taught_in,suggested", [("en", "Reach C1 Spanish"), ("es-MX", "Alcanzar el nivel C1 de español"),
+                                                 ("zh", "达到西班牙语 C1 水平"), ("fr", "Reach C1 Spanish")])
+def test_a_new_goals_title_is_in_the_teaching_language(container, site, visit, taught_in, suggested) -> None:  # noqa: F811
+    """The interface's language never decides the language of what is saved and taught from."""
+    url, token = site(container, "someone")
+    container.learner_service.upsert("someone", LearnerProfileInput(
+        display_name="Ana", preferences=LearnerPreferences(language_of_instruction=taught_in)))
+    page = visit(url, "/app/#/goal/new", token)
+    page.get_by_test_id("goal-title").wait_for()
+    for code in ("es", "zh", "en", "zh"):
+        choose(page, code)
+        page.get_by_test_id("level").select_option("C1")
+        assert page.get_by_test_id("goal-title").input_value() == suggested, code
+    page.get_by_test_id("save-goal").click()
+    expect(page.locator("main h1")).to_contain_text("你好")
+    [goal] = container.memory.goals("someone")
+    assert goal.title == suggested
+    assert container.memory.get("someone").preferences.language_of_instruction == taught_in
+    choose(page, "es")  # and what is saved stays as it is
+    expect(page.locator("main")).to_contain_text(suggested)
 
 
 def test_switching_keeps_answers_and_an_open_dialog(cycle_env_at, site, visit) -> None:  # noqa: F811

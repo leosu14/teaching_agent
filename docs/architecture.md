@@ -1255,8 +1255,10 @@ the engine (`i18n.js`) and the pages' scripts, which name keys only. A key a lan
   stay. A live text put into a template string is frozen in one language: use params, or `I18N.join`.
 - **Dates, numbers and percentages** use `Intl` with the locales `en`, `es` and `zh-CN`. The dates and
   numbers sent and stored do not change.
-- **A new goal's title** is suggested in the interface's language. It is an ordinary field that the learner sees and
-  can edit, so it is saved as shown and is content from then on: a later change of language leaves it alone.
+- **The interface's language never decides the language of content.** Lessons and plans use the learner's
+  `language_of_instruction`, which no page sets from the interface's language. The title suggested for a new goal is
+  content too (it is saved, planned from and shown to teachers), so it is written with `I18N.content` in that same
+  language. Saved content is never translated or rewritten.
 - **The API** is unchanged and answers in English. Its statuses are labelled by the pages, and its own sentences
   (errors, the reason for the next action) are matched word for word against the English `server.*` texts; one that
   matches none is shown as it came. When you add or reword such a sentence, change its `server.*` text too.
