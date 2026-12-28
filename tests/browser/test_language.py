@@ -14,14 +14,18 @@ import re
 import pytest
 
 from app.api.routes import web
+from app.schemas.common import utcnow
 from app.schemas.learner import LearnerPreferences, LearnerProfileInput
+from app.schemas.review import ReleaseStatus
+from app.schemas.task import TaskStatus
 from tests.browser import test_student_app as student
 from tests.browser import test_teacher_dashboard as dashboard
+from tests.browser import test_teacher_lesson_decisions as decisions
 from tests.browser import test_teacher_overview as overview
 from tests.browser import test_teacher_redesign as redesign
 from tests.learning_cycle_fixtures import LEARNER
 
-site, world = student.site, dashboard.world
+site, world, lessons = student.site, dashboard.world, decisions.lessons
 expect = pytest.importorskip("playwright.sync_api").expect
 
 TIMEOUT = 30_000
@@ -91,12 +95,15 @@ def fits(page) -> bool:
 # Every text a person can see or a screen reader reads out: [where, text]. <time> is left out (it moves with the clock).
 TEXTS = """() => {
   const out = [];
+  let last = null; // neighbouring text nodes are one text
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   while (walker.nextNode()) {
     const n = walker.currentNode;
     if (n.nodeType === Node.TEXT_NODE) {
       if (!n.data.trim() || n.parentElement.closest("time, noscript, #language, #sign-out[hidden]")) continue;
-      out.push([n.parentElement.tagName.toLowerCase() + "." + n.parentElement.className, n.data.trim()]);
+      if (n.previousSibling?.nodeType === Node.TEXT_NODE && last === n.previousSibling) out.at(-1)[1] += n.data.trimEnd();
+      else out.push([n.parentElement.tagName.toLowerCase() + "." + n.parentElement.className, n.data.trim()]);
+      last = n;
       continue;
     }
     for (const a of ["aria-label", "title", "placeholder", "alt", "data-label"]) {
@@ -544,6 +551,127 @@ def test_a_page_painted_after_a_switch_is_in_the_new_language(done, visit) -> No
         route.continue_()
     expect(page.locator("main h1")).to_have_text("Progreso")
     assert page.get_by_test_id("mastered").locator("h3").inner_text().startswith("Dominado")
+
+
+# --- approving a lesson on a phone, in every language (the rules themselves: test_teacher_lesson_decisions.py) ---------
+
+APPROVE = {"en": 'Approve "How things used to be" for Ben Okafor?',
+           "es": "¿Aprobar «How things used to be» para Ben Okafor?",
+           "zh": "要批准 Ben Okafor 的课时“How things used to be”吗？"}
+REJECT = {"en": 'Reject "Finished actions in the past" for Ana Ruiz?',
+          "es": "¿Rechazar «Finished actions in the past» para Ana Ruiz?",
+          "zh": "要拒绝 Ana Ruiz 的课时“Finished actions in the past”吗？"}
+OPEN_FIRST = {"en": "Open the preview to approve or reject this lesson.",
+              "es": "Abre la vista previa para aprobar o rechazar esta lección.", "zh": "打开预览后即可批准或拒绝此课时。"}
+ON_HOLD = {"en": "on hold", "es": "a la espera", "zh": "等待中"}
+NOTE = "Repasar primero las terminaciones."
+
+
+@pytest.fixture
+def waiting(world, visit):  # noqa: F811
+    """`waiting(width, language)`: the teacher's Lessons, three lessons waiting, their previews stubbed."""
+    def opener(width, language=None, before=None):
+        return decisions.open_lessons(world, lambda url, path, token, viewport: visit(
+            url, path, token, width=viewport["width"], language=language, before=before), {"width": width, "height": 844})
+    return opener
+
+
+@pytest.mark.parametrize("width", [375, 390])
+@pytest.mark.parametrize("code", ["en", "es", "zh"])
+def test_on_a_phone_the_lesson_read_is_the_one_approved(world, lessons, waiting, width, code) -> None:  # noqa: F811
+    page = waiting(width, code)
+    expect(page.get_by_test_id("approve")).to_have_count(0)
+    expect(decisions.card(page, "task-ben").locator(".hint")).to_have_text(OPEN_FIRST[code])
+    decisions.read(page, "task-ana")
+    decisions.read(page, "task-ben")
+    decision = page.get_by_test_id("lesson-decision")
+    assert decision.get_attribute("data-task") == "task-ben"
+    expect(decision.get_by_test_id("decision-lesson")).to_have_text("How things used to be")
+    expect(decision.get_by_test_id("decision-learner")).to_have_text("Ben Okafor")
+    assert fits(page)
+    decisions.first_approve_after_the_preview(page).click()
+    dialog = page.get_by_test_id("dialog")
+    expect(dialog.locator("h2")).to_have_text(APPROVE[code])
+    assert "Ben Okafor" in dialog.locator("#dialog-text").inner_text() and "Ana" not in dialog.inner_text()
+    assert set(lessons.statuses().values()) == {"PENDING"}
+    page.get_by_test_id("dialog-confirm").click()
+    expect(page.get_by_test_id("pending-lesson")).to_have_count(2)
+    assert lessons.statuses() == {"task-ana": "PENDING", "task-ben": "APPROVED", "task-chi": "PENDING"}
+    assert page.problems == []
+
+
+def test_switching_keeps_the_question_its_note_and_its_lesson(world, lessons, waiting) -> None:  # noqa: F811
+    page = waiting(390)
+    choose(page, "es")  # before any preview: the decisions are not on the page yet
+    decisions.read(page, "task-ana")
+    decision = page.get_by_test_id("lesson-decision")
+    assert decision.inner_text().replace("\n", " ").startswith("TU DECISIÓN SOBRE Finished actions in the past para Ana Ruiz")
+    assert decision.get_by_role("button").all_inner_texts() == ["Aprobar", "Rechazar"]
+    decision.get_by_test_id("reject").click()
+    note = page.get_by_test_id("dialog-note")
+    note.fill(NOTE)
+    for code in ("zh", "en", "es"):
+        page.evaluate("code => I18N.choose(code)", code)  # another tab's choice: the header is behind the dialog
+        expect(page.get_by_test_id("dialog").locator("h2")).to_have_text(REJECT[code])
+        expect(note).to_have_value(NOTE)
+        assert page.url.endswith("#/lessons")
+        assert decision.get_attribute("data-task") == "task-ana"
+    assert decision.locator("strong").all_inner_texts() == ["Finished actions in the past", "Ana Ruiz"]
+    page.route("**/reject", decisions.refuse)
+    page.get_by_test_id("dialog-confirm").click()
+    page.get_by_test_id("error").wait_for()
+    choose(page, "zh")
+    page.unroute("**/reject")
+    decision.get_by_test_id("reject").click()
+    expect(note).to_have_value(NOTE)
+    page.get_by_test_id("dialog-confirm").click()
+    expect(page.get_by_test_id("pending-lesson")).to_have_count(2)
+    assert lessons.statuses() == {"task-ana": "REJECTED", "task-ben": "PENDING", "task-chi": "PENDING"}
+    [stored] = world.container.lesson_releases.for_class(lessons.classroom, ReleaseStatus.REJECTED)
+    assert (stored.task_id, stored.note) == ("task-ana", NOTE)
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_waiting_lessons_fit_in_every_language(world, lessons, waiting, width) -> None:  # noqa: F811
+    for status in (TaskStatus.RUNNING, TaskStatus.WAITING, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+        decisions.hold(world, lessons.class_id, f"task-{status.value}", "learner-task-ana", "accents", utcnow(), status)
+    page = waiting(width)
+    decisions.read(page, "task-ben")
+    for code in ("en", "es", "zh"):
+        choose(page, code)
+        assert fits(page) and page.evaluate(HEADER) == [], code
+        expect(decisions.card(page, "task-WAITING").locator(".badge")).to_have_text(ON_HOLD[code])
+        scope = decisions.card(page, "task-ben") if width >= 1024 else page.get_by_test_id("lesson-decision")
+        for button in ("approve", "reject"):
+            box = scope.get_by_test_id(button).bounding_box()
+            assert box["x"] >= 0 and box["x"] + box["width"] <= width
+        scope.get_by_test_id("reject").click()
+        box = page.get_by_test_id("dialog").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width
+        page.get_by_test_id("dialog-cancel").click()
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_no_waiting_lesson_shows_an_untranslated_string(world, lessons, waiting, width) -> None:  # noqa: F811
+    for status in (TaskStatus.RUNNING, TaskStatus.WAITING, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+        decisions.hold(world, lessons.class_id, f"task-{status.value}", "learner-task-ana", "accents", utcnow(), status)
+    page = waiting(width, "zh", before=bracketed)
+    assert untranslated(page) == []
+    decisions.read(page, "task-ana")
+    assert untranslated(page) == []
+    for button in ("approve", "reject"):
+        if width < 1024 or button == "reject":  # on a desktop approving asks nothing
+            page.locator(f"[data-testid={button}]:enabled").first.click()
+            page.get_by_test_id("dialog").wait_for()
+            assert untranslated(page) == []
+            page.get_by_test_id("dialog-cancel").click()
+    page.route("**/dashboard", decisions.refuse)
+    page.reload()
+    page.get_by_test_id("lessons-unknown").wait_for()
+    assert untranslated(page) == []
+    assert page.problems == []
 
 
 # --- the headers -----------------------------------------------------------------------------------------------------

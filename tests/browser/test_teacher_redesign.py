@@ -235,6 +235,8 @@ def test_rendered_teacher_components_meet_wcag_contrast(world, browser, scheme) 
             page.goto(f"{world.url}/app/teacher.html{view}")
             ready(page)
             if view.endswith("/lessons"):  # a disabled button (as while a request runs), and the confirmation dialog
+                page.get_by_test_id("preview").click()  # below 1024 px the decision is at the end of the preview
+                page.get_by_test_id("lesson-decision").wait_for()
                 page.evaluate("document.querySelector('[data-testid=approve]').disabled = true")
                 page.get_by_test_id("reject").click()
                 page.get_by_test_id("dialog").wait_for()
@@ -244,6 +246,8 @@ def test_rendered_teacher_components_meet_wcag_contrast(world, browser, scheme) 
         assert low == []
         page.goto(f"{world.url}/app/teacher.html#/class/{a}/lessons")
         ready(page)
+        page.get_by_test_id("preview").click()
+        page.get_by_test_id("approve").wait_for()
         page.evaluate("document.querySelector('[data-testid=approve]').disabled = true")
         opacity = page.evaluate("getComputedStyle(document.querySelector('[data-testid=approve]')).opacity")
         assert float(opacity) == 1  # a muted palette, not a faded button (#89 review F3)
