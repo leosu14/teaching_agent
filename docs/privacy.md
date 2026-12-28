@@ -48,7 +48,10 @@ Everything below is keyed by the learner id the gateway asserts (`X-Auth-Learner
 Not learner data: `classes` and `class_assignments` (a teacher's: an assignment names no learner),
 `assessment_rubrics` (an author's), and the shared state's bookkeeping: `rate_limit_starts` and `rate_limit_slots`
 (a provider's request counts), `stream_slots` (an open stream's slot: a SHA-256 of the principal and an expiry,
-deleted when the stream closes or the slot expires). Every table is in one of two lists in
+deleted when the stream closes or the slot expires). Nor are the six account tables (`users`, `user_identities`,
+`user_roles`, `teacher_profiles`, `student_profiles`, `user_preferences`): they are a person's account, not linked to
+any learner id, and nothing fills them yet. Deleting a learner does not touch them; how an account is deleted must be
+decided before registration is offered. Every table is in one of two lists in
 `app/storage/repositories.py`, `ERASED_TABLES` and `KEPT_TABLES`, and `tests/unit/test_learner_deletion.py` fails
 when a table is in neither, so a new table cannot hold learner data without deciding how it is deleted.
 

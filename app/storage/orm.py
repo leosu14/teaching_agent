@@ -522,3 +522,70 @@ class ResearchCacheRow(Base):
     body: Mapped[str] = mapped_column(Text)
     created_ms: Mapped[int] = mapped_column(BigInteger)
     expires_ms: Mapped[int] = mapped_column(BigInteger)
+
+
+# --- accounts (multi-user identity, PR 1: app/schemas/identity.py) ---------------------------------------------------
+# Who a person is, beside the learning tables and pointing at none of them. No route or access check reads these yet,
+# and nothing links a stored teacher, user or learner id to an account. No delete cascades: an account is disabled.
+
+
+class UserRow(Base):
+    """One person's account. `user_id` is made by the server; it is as wide as the ids the learning tables hold."""
+
+    __tablename__ = "users"
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16))
+    display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
+class UserIdentityRow(Base):
+    """A sign-in of a user: the subject one issuer knows them by. A subject is unique within its issuer only, so the
+    pair names at most one user; a user may have several."""
+
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_user_identities_issuer_subject"),)
+    identity_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), index=True)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UserRoleRow(Base):
+    """A platform role of a user. The primary key makes a grant idempotent."""
+
+    __tablename__ = "user_roles"
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(32), primary_key=True)
+    granted_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TeacherProfileRow(Base):
+    """The user as a teacher. A profile describes; it never grants access (`user_roles` does)."""
+
+    __tablename__ = "teacher_profiles"
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudentProfileRow(Base):
+    """The user as a student. What they learn stays in the learning tables, under learner ids; none is named here."""
+
+    __tablename__ = "student_profiles"
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UserPreferencesRow(Base):
+    """A user's settings on every device; `version` is its optimistic lock."""
+
+    __tablename__ = "user_preferences"
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), primary_key=True)
+    interface_language: Mapped[str | None] = mapped_column(String(35), nullable=True)
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")

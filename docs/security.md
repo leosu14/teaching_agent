@@ -210,6 +210,26 @@ session view: PR17 M1) do so for a teacher's read too; they never drive a child 
 bearer secrets: anyone with a learner's credentials and the code can join that learner, and a leaked code should
 be rotated. There is no rate limit on joins at the API (gateway limits apply).
 
+### Open, high priority: learning data is not isolated between schools
+
+A teacher may read all of a rostered learner's work, whichever school (tenant) it was done for. When a learner is in
+classes of two schools, teachers of each can read the work done in the other. Classes, rosters and join codes are
+tenant-scoped; learners, tasks, sessions and grades are not. **Do not onboard a second real school** until
+organization-level isolation (PR 4 of the multi-user identity milestone, with one learning record per school) is
+implemented, tested and enabled. The account tables below do not change this. The identity inventory
+([deployment](deployment.md#identity-inventory)) counts the learners it concerns.
+
+### Accounts (not used for access yet)
+
+`users`, `user_identities`, `user_roles`, `teacher_profiles`, `student_profiles` and `user_preferences` (revision 0009)
+are the foundation for accounts. No route reads or writes them: the `Principal` still comes from the authenticator
+alone, so a stored role, profile or `disabled` status gives and removes no access today. Their rules for later use:
+
+- The server makes the user id. A sign-in is matched only by its exact issuer and subject, never by a name or an email
+  address (none is stored), and never connects to an existing learner, teacher or user id.
+- Only a row of `user_roles` is a role. Profiles and preferences are not, and an unknown stored role is an error.
+- Accounts are disabled, not deleted, and no foreign key cascades.
+
 ### Teacher review
 
 Important item 2 ([architecture](architecture.md#teacher-review)). The teacher of a class may approve lessons before

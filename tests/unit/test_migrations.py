@@ -11,13 +11,16 @@ from app.storage.migrate import (
     BASELINE,
     AdoptionRefused,
     SchemaNotCurrent,
+    StepBackRefused,
     check,
     current_revision,
     head_revision,
     schema_differences,
+    step_back,
     upgrade,
 )
 from app.storage.orm import Base
+from tests.identity_fixtures import ACCOUNT_TABLES, NOW, T, add_existing_people, contents
 
 
 def url(tmp_path, name="db") -> str:
@@ -42,7 +45,8 @@ def diffs(u: str) -> list:
         engine.dispose()
 
 
-HEAD = "0008_spend_idempotency_index"  # the newest revision: finding a clip's earlier submissions (#96)
+HEAD = "0009_identity_foundation"  # the newest revision: the account tables
+BEFORE_ACCOUNTS = "0008_spend_idempotency_index"
 
 
 def test_one_head_on_top_of_the_baseline() -> None:
@@ -279,3 +283,108 @@ def test_withdraws_only_the_pending_lessons_of_learners_who_left_their_class(tmp
     assert statuses() == after
     upgrade(u)
     assert statuses() == after
+
+
+# --- revision 0009: the account tables, and stepping back from it ----------------------------------------------------
+
+
+def _at_0008_with_people(u: str) -> dict:
+    from alembic import command
+
+    from app.storage.migrate import alembic_config
+    command.upgrade(alembic_config(u), BEFORE_ACCOUNTS)
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        add_existing_people(conn)
+        before = contents(conn)
+    engine.dispose()
+    return before
+
+
+def _contents(u: str) -> dict:
+    engine = create_engine(u)
+    with engine.connect() as conn:
+        found = contents(conn)
+    engine.dispose()
+    return found
+
+
+def _add_account(u: str) -> None:
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(T["users"].insert().values(user_id="usr_1", status="active", created_at=NOW, updated_at=NOW))
+    engine.dispose()
+
+
+def test_0009_adds_empty_tables_and_changes_no_existing_row(tmp_path) -> None:
+    u = url(tmp_path)
+    before = _at_0008_with_people(u)
+    assert not set(ACCOUNT_TABLES) & set(before)
+    assert upgrade(u).after == HEAD and diffs(u) == []
+    after = _contents(u)
+    assert {t: after.pop(t) for t in ACCOUNT_TABLES} == dict.fromkeys(ACCOUNT_TABLES, [])  # no account is made
+    assert after == before
+
+
+def test_stepping_back_lets_the_previous_version_start_and_keeps_the_accounts(tmp_path, monkeypatch) -> None:
+    u = url(tmp_path)
+    before = _at_0008_with_people(u)
+    upgrade(u)
+    _add_account(u)
+    with monkeypatch.context() as previous:  # the version before: its newest revision is 0008
+        previous.setattr("app.storage.migrate.head_revision", lambda: BEFORE_ACCOUNTS)
+        with pytest.raises(SchemaNotCurrent):
+            create_db(u, "migrations")
+        assert step_back(u, BEFORE_ACCOUNTS) == HEAD
+        dispose(create_db(u, "migrations"))
+    assert revision(u) == BEFORE_ACCOUNTS
+    after = _contents(u)
+    assert len(after["users"]) == 1 and {t: rows for t, rows in after.items() if t not in ACCOUNT_TABLES} == before
+    assert upgrade(u).after == HEAD and diffs(u) == [] and _contents(u) == after
+
+
+def test_dropping_the_account_tables_is_refused_while_one_holds_a_row(tmp_path) -> None:
+    u = url(tmp_path)
+    before = _at_0008_with_people(u)
+    upgrade(u)
+    _add_account(u)
+    with pytest.raises(StepBackRefused, match="hold data .users."):
+        step_back(u, BEFORE_ACCOUNTS, drop_empty_tables=True)
+    assert revision(u) == HEAD and len(_contents(u)["users"]) == 1
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(T["users"].delete())
+    engine.dispose()
+    step_back(u, BEFORE_ACCOUNTS, drop_empty_tables=True)
+    assert revision(u) == BEFORE_ACCOUNTS and _contents(u) == before
+    assert upgrade(u).after == HEAD and diffs(u) == []
+
+
+@pytest.mark.parametrize("to", ["0007_withdraw_orphaned_releases", HEAD, "0010_later", "base"])
+def test_stepping_back_is_refused_past_a_revision_that_is_not_additive_or_to_an_unknown_one(tmp_path, to) -> None:
+    u = url(tmp_path)
+    upgrade(u)
+    with pytest.raises(StepBackRefused):
+        step_back(u, to)
+    assert revision(u) == HEAD
+
+
+def test_stepping_back_needs_a_database_this_version_knows(tmp_path) -> None:
+    u = url(tmp_path)
+    dispose(create_db(u))
+    with pytest.raises(StepBackRefused, match="no revision"):
+        step_back(u, BEFORE_ACCOUNTS)
+
+
+def test_the_step_back_command(tmp_path, monkeypatch, capsys) -> None:
+    from app.storage.migrate import main
+
+    u = url(tmp_path)
+    upgrade(u)
+    monkeypatch.setenv("TA_DATABASE_URL", u)
+    for wrong in (["step-back"], ["upgrade", "--to", BEFORE_ACCOUNTS], ["check", "--drop-empty-tables"]):
+        with pytest.raises(SystemExit):
+            main(wrong)
+    assert main(["step-back", "--to", BEFORE_ACCOUNTS]) == 0
+    assert f"stepped back from {HEAD} to {BEFORE_ACCOUNTS}" in capsys.readouterr().out
+    assert main(["step-back", "--to", BEFORE_ACCOUNTS]) == 1 and revision(u) == BEFORE_ACCOUNTS
