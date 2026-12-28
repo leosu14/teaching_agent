@@ -121,7 +121,7 @@ security matrix still covers every other route.
   calls the API with `credentials: "same-origin"` and the gateway signs each request as for any other client. The
   page starts with `GET /me` (the caller's user id, learner ids and roles) and acts for the one learner in scope (a
   guardian picks one; an account without learners is told so). In `static` development mode the page asks for a
-  development token and keeps it in `sessionStorage` (this tab only); a `401` returns to that screen.
+  development token and keeps it in `sessionStorage` (this tab only); a `401` returns to that screen. The teacher page also keeps a rejection note not yet sent there, until it is sent or the teacher signs out.
 - **Headers.** Every file is served with `Content-Security-Policy: default-src 'none'; script-src 'self';
   style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none';
   form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
