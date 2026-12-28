@@ -519,3 +519,54 @@ def test_the_count_shown_for_the_bundled_course_is_what_the_api_assigns(world, o
         page.get_by_test_id("assignment-level").select_option(level)
         assigned = len(targets_for_level(concepts_of(pilot), level, pilot.levels))  # what a level resolves to
         assert page.get_by_test_id("assignment-level-scope").inner_text().endswith(f": {assigned} skills.")
+
+
+# --- the teaching language -------------------------------------------------------------------------------------------
+
+
+def test_the_teacher_chooses_the_teaching_language_and_the_learner_sees_it(world, open_page) -> None:
+    teacher = open_page(world.url, FORM.format(world.class_id), world.teacher, courses=[COURSE])
+    sent = []
+    teacher.on("request", lambda r: sent.append(r.post_data_json) if r.method == "POST" else None)
+    language = teacher.get_by_test_id("assignment-language")
+    expect(teacher.get_by_label("Teaching language")).to_have_count(1)
+    expect(language.locator("option")).to_have_text(["English", "Spanish"])
+    assert language.input_value() == "en"
+    # the dashboard's own language is another matter: changing it changes the names, not the choice
+    teacher.get_by_test_id("language-select").select_option("es")
+    expect(language.locator("option")).to_have_text(["inglés", "español"])
+    assert language.input_value() == "en" and sent == []
+    teacher.get_by_test_id("language-select").select_option("en")
+    fill(teacher)
+    language.select_option("es")
+    teacher.get_by_test_id("create-assignment").click()
+    teacher.get_by_test_id("assignment-created").wait_for()
+    assert [body["teaching_language"] for body in sent] == ["es"]
+    teacher.get_by_test_id("assignment-link").click()
+    line = teacher.get_by_test_id("assignment-summary").get_by_test_id("assignment-language")
+    assert line.inner_text() == "Teaching language: Spanish"
+
+    student = open_page(world.url, "/app/#/learning", world.student)
+    writes = []
+    student.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
+    shown = assigned_card(student).get_by_test_id("teaching-language")
+    assert shown.inner_text() == "Teaching language: Spanish"
+    assert "Teaching language: Spanish" in student.get_by_test_id("assignment").inner_text()
+    student.get_by_test_id("language-select").select_option("zh")
+    expect(shown).to_have_text("教学语言：西班牙语")
+    student.reload()
+    expect(shown).to_have_text("教学语言：西班牙语")
+    assert writes == []  # the interface's language is the page's own: nothing is sent
+    [goal] = [g for g in world.container.curriculum_service.goals(LEARNER) if "assignment_id" in g.metadata]
+    assert goal.metadata["teaching_language"] == "es"
+    assert teacher.problems == [] and student.problems == []
+
+
+def test_an_assignment_from_before_says_whose_language_it_uses(world, open_page) -> None:
+    made = world.assign({"title": "The preterite", "domain": "spanish", "topics": ["preterite"],
+                         "due_at": "2099-01-01T12:00:00Z"})
+    teacher = open_page(world.url, f"/app/teacher.html#/class/{world.class_id}/assignment/{made['assignment_id']}",
+                        world.teacher)
+    assert "each learner's own setting" in teacher.get_by_test_id("assignment-language").inner_text()
+    student = open_page(world.url, "/app/#/learning", world.student)
+    assert assigned_card(student).get_by_test_id("teaching-language").inner_text() == "Teaching language: English"

@@ -1255,12 +1255,14 @@ the engine (`i18n.js`) and the pages' scripts, which name keys only. A key a lan
   stay. A live text put into a template string is frozen in one language: use params, or `I18N.join`.
 - **Dates, numbers and percentages** use `Intl` with the locales `en`, `es` and `zh-CN`. The dates and
   numbers sent and stored do not change.
-- **The interface's language never decides the language of content.** Lessons and plans use the learner's
-  `language_of_instruction`, which no page sets from the interface's language. The title suggested for a new goal is
+- **The interface's language never decides the language of content.** Lessons and plans use the assignment's
+  teaching language, else the learner's `language_of_instruction` (see "Teaching language" under Class assignments);
+  no page sets either from the interface's language. The title suggested for a new goal is
   content too (it is saved, planned from and shown to teachers), so it is written with `I18N.content` in that same
   language. Saved content is never translated or rewritten. `<html lang>` is the interface's language; the student
-  app marks lessons, questions and turns with the teaching language, and the dashboard, which is not told it, with
-  `lang=""` (unknown), so a screen reader does not read them as the interface's.
+  app marks lessons, questions and turns with the teaching language, and so does the dashboard a lesson's preview; other
+  content, whose language the API does not say, has `lang=""` there (unknown), so a screen reader does not read it as
+  the interface's.
 - **The API** is unchanged and answers in English. Its statuses are labelled by the pages, and its own sentences
   (errors, the reason for the next action) are matched word for word against the English `server.*` texts; one that
   matches none is shown as it came. When you add or reword such a sentence, change its `server.*` text too.
@@ -1360,7 +1362,7 @@ on it unchanged (`app/schemas/assignment.py`, `app/services/assignments.py`).
 
 | Route | What |
 |---|---|
-| `POST /classes/{id}/assignments` | Create: `title`, `description`, `domain`, exactly one of `target_level` (with an optional `framework_id`) or `topics`, `due_at` (an aware time; stored in UTC), optional `idempotency_key`. No learner list: always the whole class |
+| `POST /classes/{id}/assignments` | Create: `title`, `description`, `domain`, exactly one of `target_level` (with an optional `framework_id`) or `topics`, `due_at` (an aware time; stored in UTC), optional `teaching_language` (`en` or `es`), optional `idempotency_key`. No learner list: always the whole class |
 | `GET /classes/{id}/assignments`, `/assignments/{aid}` | The class's assignments with totals; one assignment with each roster learner's progress |
 | `PATCH /classes/{id}/assignments/{aid}` | `title`, `description`, `due_at` only; the targets cannot change (422): cancel and assign again |
 | `POST /classes/{id}/assignments/{aid}/cancel` | Cancel (idempotent) |
@@ -1372,6 +1374,16 @@ on it unchanged (`app/schemas/assignment.py`, `app/services/assignments.py`).
   `metadata.class_id`, `target_date = due_at`, and the concepts the topics or level were resolved to **once, at
   creation** (a topic is the knowledge base concepts with that `topic`; a level, `targets_for_level`), with
   `target_source: explicit`. `LearningGoal.completed_at` is new (in the goal's JSON body, no column).
+- **Teaching language.** What the assignment's lessons, exercises, feedback and tutoring are written in, chosen by the
+  teacher in the form and fixed at creation, like the targets (cancel and assign again to change it). It is in the
+  assignment's JSON body (no column, no migration) and copied to each goal as `metadata.teaching_language`, which no
+  learner can set. `CurriculumService` puts it in the curriculum and lesson requests it makes from the goal, else the
+  learner's own `language_of_instruction`; every stage then follows its *request* (`language_of_instruction`), so a
+  profile changed mid-lesson, a resume or a retry does not mix languages. Agents whose output learners read are told
+  so by `TEACHING_LANGUAGE_RULE` (`app/agents/base.py`), and the reviewer checks it. An assignment without one (every
+  assignment made before) teaches each learner in their own language, as before, and is stored without the field.
+  Nothing existing is translated: titles, course content and finished lessons stay as written. Chinese is not offered
+  yet: the answer-leak check (`reveals`) cannot find an answer inside text without spaces.
 - **Materializing.** Creating gives the assignment to every learner on the roster; a learner who joins later gets
   every active one in `POST /learners/{id}/classes`, with the original deadline (D5). Both are idempotent: the goal
   id is `stable_id("goal", learner, assignment)`, made through `CurriculumService.create_goal` with the assignment id as
@@ -1401,9 +1413,10 @@ on it unchanged (`app/schemas/assignment.py`, `app/services/assignments.py`).
 - **A deadline that has passed.** A new assignment is refused (422) when its `due_at` is before now (exactly now is
   not, as for `OVERDUE`). Repeating the create of a stored one still works after its deadline, late joiners still get
   it, and a teacher's change of `due_at` may still name a past time.
-- **Repeating a create.** The same idempotency key (or, without one, the same content) with the same targets returns
-  the stored assignment as it is now, even after its title or deadline changed; the same key with other targets is
-  409. The same content after the assignment was cancelled is a new assignment.
+- **Repeating a create.** The same idempotency key (or, without one, the same content) with the same targets and
+  teaching language returns the stored assignment as it is now, even after its title or deadline changed; the same
+  key with other targets or another language is 409. The same content after the assignment was cancelled is a new
+  assignment.
 - **Status, derived when read (D4, D8).** Per learner: `CANCELLED`, `NOT_ASSIGNED`, `COMPLETED` (the goal is
   COMPLETED, or its mastery completion rule holds now), `OVERDUE` (not completed and *after* `due_at`: exactly at it
   is not), `IN_PROGRESS` (a curriculum with evidence or teaching on an objective), `NOT_STARTED`; plus `paused`, per

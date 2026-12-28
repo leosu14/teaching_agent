@@ -410,6 +410,7 @@ class VisualPlanningInput(Schema):
     subject: str | None = None
     topic: str | None = None
     level: str | None = None
+    language: str | None = None  # the teaching language: learners read each visual's description
     objectives: list[str] = Field(default_factory=list)
     sections: list[VisualSectionBrief] = Field(default_factory=list)
     max_visuals: int = Field(default=6, ge=0)

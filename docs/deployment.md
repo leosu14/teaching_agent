@@ -30,6 +30,13 @@ image with managed PostgreSQL and a managed bucket.
 
 Release order: build the image, run `migrate`, run `check`, then replace `api`, `worker` and `gateway`.
 
+**Rolling back past the teaching language.** An assignment created with a `teaching_language` cannot be read by the
+versions before that field (they refuse unknown fields), so its class's and learners' assignments would fail to load.
+Replace every `api` and `worker` before teachers use the new form, and once such assignments exist, fix forward
+instead of rolling back. Assignments without one are stored as before and read by both. With narration on,
+`TTS_LANGUAGES` must cover both English and Spanish, and `TA_AUDIO_LANGUAGE` must stay unset, or every lesson is
+narrated in that one language.
+
 ## The production profile
 
 `TA_DEPLOYMENT=production` makes the API and the worker refuse to start unless every deployment check passes; the

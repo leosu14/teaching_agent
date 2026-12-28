@@ -9,6 +9,9 @@ at creation, to the knowledge-base concepts the goal targets (D1).
 
 - Whole class only (D2): every learner on the roster when it is created, and every learner who joins later (D5, with
   the original `due_at`).
+- An assignment may name its teaching language: the language its learners' lessons, exercises and feedback are written
+  in. It is fixed at creation, like the targets, and copied to each goal (`goal_language`). Without one (every
+  assignment made before it existed) a learner is taught in their own profile's language.
 - `due_at` is an instant, stored in UTC (D3). Overdue is display only (D4).
 - Targets cannot be changed (D6); title, description and `due_at` can, and reach the learners' goals without any
   replanning or model call (D10).
@@ -26,13 +29,20 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from app.schemas.common import Schema
+from app.schemas.learner import LearningGoal
 
 ASSIGNMENT_KEY = "assignment_id"  # LearningGoal.metadata: the assignment the goal was materialized from
 CLASS_KEY = "class_id"  # LearningGoal.metadata: that assignment's class
+TEACHING_LANGUAGE_KEY = "teaching_language"  # LearningGoal.metadata: that assignment's teaching language, if it has one
+ASSIGNMENT_KEYS = (ASSIGNMENT_KEY, CLASS_KEY, TEACHING_LANGUAGE_KEY)  # goal metadata only an assignment sets
+# The languages a teacher can assign in (BCP 47). It is stored as plain text, so adding one changes no stored data.
+# Chinese waits for answer checks that can read text without spaces (app/utils/text.py, `reveals`).
+TeachingLanguage = Literal["en", "es"]
 LOCKED_MESSAGE = "this goal is set by your teacher: only its priority, and pausing or resuming it, can be changed"
 TOPICS_MAX = 50
 
@@ -83,6 +93,7 @@ class ClassAssignment(Schema):
     target_level: str | None = None  # a level goal ...
     topics: list[AssignedTopic] = Field(default_factory=list)  # ... or course topics (exactly one of the two)
     target_concepts: list[str] = Field(min_length=1)  # resolved once, at creation
+    teaching_language: str | None = None  # None: each learner's own profile language
     due_at: AwareDatetime
     status: AssignmentStatus = AssignmentStatus.ACTIVE
     created_at: datetime
@@ -94,6 +105,10 @@ class ClassAssignment(Schema):
     @classmethod
     def _utc(cls, value: datetime) -> datetime:
         return utc(value)
+
+    def body(self) -> str:
+        """The JSON it is stored as. No teaching language is left out, so such a record stays as it always was."""
+        return self.model_dump_json(exclude={"teaching_language"} if self.teaching_language is None else None)
 
     @property
     def is_active(self) -> bool:
@@ -125,6 +140,7 @@ class CreateAssignment(Schema):
     framework_id: str | None = Field(default=None, min_length=1, max_length=64)
     target_level: str | None = Field(default=None, min_length=1, max_length=32)
     topics: list[str] = Field(default_factory=list)  # at most TOPICS_MAX
+    teaching_language: TeachingLanguage | None = None  # None: each learner is taught in their own profile's language
     due_at: AwareDatetime  # a naive time is refused (422): it names no instant (D3)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -163,7 +179,8 @@ class CreateAssignment(Schema):
 
 class UpdateAssignment(Schema):
     """PATCH /classes/{class_id}/assignments/{assignment_id}: title, description and deadline only. The targets
-    (domain, level, topics) cannot be changed (D6): a body naming them is refused (422) by `extra="forbid"`."""
+    (domain, level, topics) and the teaching language cannot be changed (D6): a body naming them is
+    refused (422) by `extra="forbid"`."""
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
@@ -205,6 +222,7 @@ class AssignmentView(Schema):
     framework_id: str
     target_level: str | None = None
     topics: list[str] = Field(default_factory=list)
+    teaching_language: str | None = None  # None: each learner's own profile language
     due_at: datetime
     status: AssignmentStatus
     created_at: datetime
@@ -251,9 +269,16 @@ class LearnerAssignment(Schema):
     domain: str
     target_level: str | None = None
     topics: list[str] = Field(default_factory=list)
+    teaching_language: str | None = None  # None: the learner's own profile language
     due_at: datetime
     assignment_status: AssignmentStatus
     progress: LearnerAssignmentProgress
+
+
+def goal_language(goal: LearningGoal) -> str | None:
+    """The teaching language of the assignment a goal was materialized from; None for a learner's own goal and for an
+    assignment without one."""
+    return goal.metadata.get(TEACHING_LANGUAGE_KEY) if goal.metadata.get(ASSIGNMENT_KEY) else None
 
 
 class AssignmentConflict(Exception):

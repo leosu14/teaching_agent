@@ -48,6 +48,7 @@ class AudioPlannerAgent(Agent[AudioPlanningRequest, AudioPlan]):
         tier=ModelTier.STANDARD,
         tools=("tts.voices", "audio_plan.validate"),
     )
+    writes_for_learners = True
     instructions = "Plan the narration for this approved presentation."
 
     async def run(self, data: AudioPlanningRequest, ctx: AgentContext) -> AudioPlan:

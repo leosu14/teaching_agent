@@ -87,6 +87,11 @@ const I18N = (() => {
   // A course's subject. Its id is whatever the course says ("IELTS"): one without a label is shown as it is.
   const subjectLabel = (id) => live(() => (has(`subject.${id}`) ? tr(`subject.${id}`) : String(id || "")));
 
+  // A language's own name ("es": Spanish, español, 西班牙语); a code the browser does not know is shown as it is.
+  const languageName = (code) => live(() => {
+    try { return new Intl.DisplayNames(locale(), { type: "language" }).of(code); } catch (_) { return String(code); }
+  });
+
   const join = (separator, ...parts) => live(() => parts.flat().filter(Boolean).join(String(separator)));
   const list = (items) => join(tr("list.separator"), items);
 
@@ -291,6 +296,6 @@ const I18N = (() => {
     window.addEventListener("pageshow", (e) => { if (e.persisted) apply(preferred()); });
   });
 
-  return { Live, live, register, has, tr, content, label, subjectLabel, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
+  return { Live, live, register, has, tr, content, label, subjectLabel, languageName, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
     attribute, rich, painted, choose, language: () => current, languages: () => [...languages.keys()] };
 })();

@@ -228,9 +228,11 @@ class LearnerSnapshot(Schema):
     recent_mistakes: list[MistakeRecord]
     preferences: LearnerPreferences
 
-    def for_provider(self) -> LearnerSnapshot:
-        """The snapshot as a model may see it: the learner's state without their internal identifier."""
-        return self.model_copy(update={"learner_id": ANONYMOUS_LEARNER})
+    def for_provider(self, language: str) -> LearnerSnapshot:
+        """The snapshot as a model may see it: the learner's state without their internal identifier, and with the
+        teaching language of the lesson request (the profile's may be another one, or have changed since)."""
+        preferences = self.preferences.model_copy(update={"language_of_instruction": language})
+        return self.model_copy(update={"learner_id": ANONYMOUS_LEARNER, "preferences": preferences})
 
     def has_evidence_for(self, concept_ids: list[str], min_confidence: float) -> bool:
         by_id = {c.concept_id: c for c in self.concept_mastery}

@@ -30,6 +30,7 @@ class SemanticGraderAgent(Agent[SemanticGradingRequest, SemanticGradeCandidate])
         max_output_tokens=1500,
         llm_timeout_seconds=45.0,
     )
+    writes_for_learners = True
     instructions = "Grade the learner's answer against the rubric. Respond with the candidate grade."
 
     def __init__(self, config: AssessmentConfig | None = None, system_prompt: str | None = None) -> None:

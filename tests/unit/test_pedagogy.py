@@ -208,7 +208,7 @@ def test_learner_context_for_providers_carries_no_identity() -> None:
     memory, _, graph = learner(DEMO)
     model = model_of(memory, graph)
     plan = PedagogicalPlanner().plan(model, KnowledgeGapAnalyzer().analyze(model, graph, goal()), goal(), graph)
-    context = learner_context(model, plan.brief(), ["A1", "A2", "B1", "B2"]).model_dump_json()
+    context = learner_context(model, plan.brief(), ["A1", "A2", "B1", "B2"], "en").model_dump_json()
     assert LEARNER not in context and "Ana Example" not in context
     assert LEARNER not in plan.brief().model_dump_json()  # the brief the teacher receives is anonymous too
 

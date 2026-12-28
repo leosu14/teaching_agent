@@ -227,6 +227,7 @@ class LearningCycleView(Schema):
     steps: list[CycleStep]
     waiting: CycleWaiting | None = None
     prompt: LearnerPrompt | None = None
+    language: str | None = None  # the teaching language of its lesson (BCP 47); None before there is one
     failure: CycleFailure | None = None
     outcome: CycleOutcome | None = None
     artifact_ids: dict[str, str] = Field(default_factory=dict)

@@ -89,7 +89,7 @@ def build_brief(data: VisualRequest) -> VisualBrief:
             examples=[e for e in s.examples if safe(e)], analogy=safe(s.analogy)))
     planning = VisualPlanningInput(
         lesson_title=safe(data.lesson.title), subject=safe(objective.subject), topic=safe(objective.topic),
-        level=safe(data.lesson.level),
+        level=safe(data.lesson.level), language=data.language,
         objectives=[o.description for o in data.lesson.objectives if safe(o.description)],
         sections=briefs, max_visuals=data.max_visuals, max_generated_images=data.max_generated_images,
         max_searched_images=data.max_searched_images)

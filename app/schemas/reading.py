@@ -40,6 +40,7 @@ class LessonReading(Schema):
     task_id: str  # the lesson task
     title: str | None = None
     level: str | None = None
+    language: str | None = None  # the teaching language it was written for (BCP 47)
     objectives: list[str] = Field(default_factory=list)
     introduction: list[str] = Field(default_factory=list)
     sections: list[ReadingSection] = Field(default_factory=list)

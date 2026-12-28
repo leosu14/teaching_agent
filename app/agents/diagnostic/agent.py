@@ -22,6 +22,7 @@ class KnowledgeDiagnosticAgent(Agent[DiagnosticInput, DiagnosticStep]):
         tools=("rag.concept_map",),
         permissions=frozenset({"knowledge:read"}),
     )
+    writes_for_learners = True
     instructions = "Run the next step of the diagnostic for this learner."
 
     async def run(self, data: DiagnosticInput, ctx: AgentContext) -> DiagnosticStep:
