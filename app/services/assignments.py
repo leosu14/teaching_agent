@@ -31,6 +31,7 @@ from app.learner.memory import LearnerMemoryService, UnknownGoal, UnknownLearner
 from app.schemas.assignment import (
     ASSIGNMENT_KEY,
     CLASS_KEY,
+    TEACHING_LANGUAGE_KEY,
     AssignedTopic,
     AssignmentConflict,
     AssignmentDetail,
@@ -102,14 +103,17 @@ class AssignmentService:
         if framework not in self._memory.frameworks.ids():
             raise InvalidAssignment(f"unknown level framework {framework!r}")
         topics, targets = await self._resolve(data, framework)
-        content = data.model_dump(mode="json", exclude={"idempotency_key"})
+        # Left out when not given: a repeat of a request made before the field existed still finds its assignment.
+        unset = {"teaching_language"} if data.teaching_language is None else set()
+        content = data.model_dump(mode="json", exclude={"idempotency_key", *unset})
         key = data.idempotency_key or stable_id("asgreq", *(f"{k}={content[k]}" for k in sorted(content)))
         assignment_id = stable_id("asg", classroom.class_id, key)
         now = self._clock()
         assignment = ClassAssignment(
             assignment_id=assignment_id, class_id=classroom.class_id, created_by=teacher_id, title=data.title,
             description=data.description, domain=data.domain, framework_id=framework, target_level=data.target_level,
-            topics=topics, target_concepts=targets, due_at=data.due_at, created_at=now, updated_at=now)
+            topics=topics, target_concepts=targets, teaching_language=data.teaching_language,
+            due_at=data.due_at, created_at=now, updated_at=now)
         stored, created = self._store(assignment, now)
         if not created and not self._same(stored, assignment):
             raise AssignmentConflict("this idempotency key was used for a different assignment")
@@ -235,6 +239,7 @@ class AssignmentService:
                 assignment_id=assignment.assignment_id, class_id=classroom.class_id, class_name=classroom.name,
                 title=assignment.title, description=assignment.description, domain=assignment.domain,
                 target_level=assignment.target_level, topics=[t.topic for t in assignment.topics],
+                teaching_language=assignment.teaching_language,
                 due_at=assignment.due_at, assignment_status=assignment.status,
                 progress=self._progress(assignment, record, learner_id, when)))
         return out
@@ -296,6 +301,7 @@ class AssignmentService:
         """The learner's goal for the assignment, made unless it exists; None when the knowledge base no longer has
         all of its concepts (D12)."""
         graph = await self._curriculum.graph(assignment.domain)
+        language = {TEACHING_LANGUAGE_KEY: assignment.teaching_language} if assignment.teaching_language else {}
         if any(c not in graph for c in assignment.target_concepts):
             return None
         data = GoalInput(
@@ -303,7 +309,7 @@ class AssignmentService:
             target_level=assignment.target_level, target_concepts=assignment.target_concepts,
             target_date=assignment.due_at, priority=3, idempotency_key=assignment.assignment_id,
             metadata={ASSIGNMENT_KEY: assignment.assignment_id, CLASS_KEY: assignment.class_id,
-                      FRAMEWORK_KEY: assignment.framework_id})
+                      FRAMEWORK_KEY: assignment.framework_id, **language})
         try:
             goal, _ = await self._curriculum.create_goal(learner_id, data)
         except InvalidGoal:
@@ -377,9 +383,10 @@ class AssignmentService:
 
     @staticmethod
     def _same(stored: ClassAssignment, new: ClassAssignment) -> bool:
-        """The same assignment as far as a repeated create can tell: the same targets. Its title, description and
-        deadline may have been changed since (a retry of the original create then returns it as it is now)."""
-        keys = ("domain", "framework_id", "target_level")
+        """The same assignment as far as a repeated create can tell: the same targets and teaching language. Its
+        title, description and deadline may have been changed since (a retry of the original create then returns it as
+        it is now)."""
+        keys = ("domain", "framework_id", "target_level", "teaching_language")
         return all(getattr(stored, k) == getattr(new, k) for k in keys) and \
             [t.topic for t in stored.topics] == [t.topic for t in new.topics]
 
@@ -392,8 +399,8 @@ class AssignmentService:
             assignment_id=assignment.assignment_id, class_id=assignment.class_id, title=assignment.title,
             description=assignment.description, domain=assignment.domain, framework_id=assignment.framework_id,
             target_level=assignment.target_level, topics=[t.topic for t in assignment.topics],
-            due_at=assignment.due_at, status=assignment.status, created_at=assignment.created_at,
-            updated_at=assignment.updated_at, cancelled_at=assignment.cancelled_at,
+            teaching_language=assignment.teaching_language, due_at=assignment.due_at, status=assignment.status,
+            created_at=assignment.created_at, updated_at=assignment.updated_at, cancelled_at=assignment.cancelled_at,
             overdue=assignment.is_active and when > assignment.due_at, totals=totals or AssignmentTotals())
 
     def _progress(self, assignment: ClassAssignment, record: AssignmentLearner | None, learner_id: str,

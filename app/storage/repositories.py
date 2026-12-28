@@ -2008,7 +2008,7 @@ class SqlAssignmentRepository:
                 s.add(ClassAssignmentRow(assignment_id=assignment.assignment_id, class_id=assignment.class_id,
                                          status=assignment.status.value, due_at=assignment.due_at,
                                          created_at=assignment.created_at, updated_at=assignment.updated_at,
-                                         version=1, body=assignment.model_copy(update={"version": 1}).model_dump_json()))
+                                         version=1, body=assignment.model_copy(update={"version": 1}).body()))
                 return assignment.model_copy(update={"version": 1}), True
         except IntegrityError:  # a concurrent create of the same assignment committed first
             found = self.get(assignment.assignment_id)
@@ -2042,7 +2042,7 @@ class SqlAssignmentRepository:
                 return current
             changed = changed.model_copy(update={"version": row.version + 1})
             row.status, row.due_at, row.updated_at = changed.status.value, changed.due_at, changed.updated_at
-            row.version, row.body = changed.version, changed.model_dump_json()
+            row.version, row.body = changed.version, changed.body()
             return changed
 
     # --- learners (learner data) ---------------------------------------------------------------------------------

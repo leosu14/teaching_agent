@@ -1321,6 +1321,9 @@ function levelScope(courses, c, level) {
   return lower.length ? tr("scope.includes", { level, levels, n: skills }) : tr("scope.lowest", { level, n: skills });
 }
 
+// The languages an assignment can be taught in (the API's TeachingLanguage): not the interface's, which offers more.
+const TEACHING_LANGUAGES = ["en", "es"];
+
 // `done(view)` after a new assignment was created; `sending()` when one is about to be submitted;
 // `refresh()` when the class turned out to have an assignment that the list may not show yet.
 function newAssignmentForm(classId, courses, done, sending, refresh) {
@@ -1338,6 +1341,8 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
   } else {
     subject = h("input", { type: "text", id: "assignment-subject", maxlength: 128, required: true, "data-testid": "assignment-subject" });
   }
+  const language = h("select", { id: "assignment-language", "aria-describedby": "assignment-language-hint", "data-testid": "assignment-language" },
+    TEACHING_LANGUAGES.map((code) => h("option", { value: code }, I18N.languageName(code))));
   const course = () => courses.find((c) => c.subject === subject.value) || null;
   const fillTargets = () => {
     const c = course();
@@ -1404,6 +1409,7 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
         sending();
         feedback.replaceChildren();
         const body = { title: title.value.trim(), description: description.value.trim(), domain: subject.value.trim(),
+          teaching_language: language.value,
           due_at: isNaN(when) ? null : when.toISOString() };
         if (kind.value === "level") {
           body.target_level = targets.querySelector("#assignment-level").value.trim();
@@ -1441,6 +1447,8 @@ function newAssignmentForm(classId, courses, done, sending, refresh) {
     h("div", {}, h("label", { for: "assignment-subject", text: tr("goalform.course") }), subject),
     h("div", {}, h("label", { for: "assignment-kind", text: tr("form.kind") }), kind)),
   targets,
+  h("label", { for: "assignment-language", text: tr("form.language") }), language,
+  h("span", { class: "hint", id: "assignment-language-hint" }, tr("form.language_hint")),
   h("label", { for: "assignment-due", text: tr("form.due") }), due,
   h("span", { class: "hint" }, tr("form.due_hint")),
   h("section", { class: "notice info small assign-next", "aria-labelledby": "assignment-after", "data-testid": "assignment-explained" },
@@ -1538,6 +1546,8 @@ async function renderAssignment(classId, assignmentId, opts = {}) {
     h("div", { class: "card", "data-testid": "assignment-summary" },
       a.description ? h("p", { text: a.description }) : null,
       h("p", { class: "small" }, a.topics.length ? tr("assign.topics", { topics: list(a.topics) }) : levelTarget(a)),
+      h("p", { class: "small", "data-testid": "assignment-language" }, a.teaching_language
+        ? tr("assign.language", { language: I18N.languageName(a.teaching_language) }) : tr("assign.language_own")),
       h("p", { class: "small", "data-testid": "assignment-due" }, when(a.due_at, "tdue.when"), h("span", { class: "muted" }, " · ", fmtDate(a.due_at))),
       h("p", { class: "muted small", "data-testid": "assignment-totals" }, assignmentTotals(a.totals)),
       distribution(detail.learners)),
@@ -1775,20 +1785,21 @@ function decidedList(groups) {
       l.note ? h("p", { class: "note small", "data-testid": "decided-note" }, h("span", { class: "who" }, tr("decided.note")), h("span", { text: l.note })) : null)))]));
 }
 
-// What a course or a person wrote, under a page in the interface's language: the API does not say which language it is
-// in, and `lang=""` says just that to a screen reader, instead of claiming the interface's.
+// What a course or a person wrote, under a page in the interface's language: where the API does not say which language
+// it is in, `lang=""` says just that to a screen reader, instead of claiming the interface's.
 const UNKNOWN = "";
 
 function readingNode(r) {
-  const parts = [h("span", { class: "eyebrow" }, tr("lessons.preview")), r.title ? h("h3", { lang: UNKNOWN, text: r.title }) : h("h3", { text: tr("step.LESSON") })];
-  (r.introduction || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
+  const lang = r.language || UNKNOWN;
+  const parts = [h("span", { class: "eyebrow" }, tr("lessons.preview")), r.title ? h("h3", { lang, text: r.title }) : h("h3", { text: tr("step.LESSON") })];
+  (r.introduction || []).forEach((p) => parts.push(h("p", { lang, text: p })));
   (r.sections || []).forEach((s) => {
-    if (s.heading) parts.push(h("h4", { lang: UNKNOWN, text: s.heading }));
-    (s.paragraphs || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
-    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small", lang: UNKNOWN }, s.examples.map((e) => h("li", { text: e }))));
-    if (s.analogy) parts.push(h("p", { class: "muted", lang: UNKNOWN, text: s.analogy }));
+    if (s.heading) parts.push(h("h4", { lang, text: s.heading }));
+    (s.paragraphs || []).forEach((p) => parts.push(h("p", { lang, text: p })));
+    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small", lang }, s.examples.map((e) => h("li", { text: e }))));
+    if (s.analogy) parts.push(h("p", { class: "muted", lang, text: s.analogy }));
   });
-  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", lang: UNKNOWN, text: p })));
+  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", lang, text: p })));
   if (r.withheld) parts.push(h("p", { class: "muted small" }, tr("reading.withheld", { n: r.withheld })));
   return h("div", { class: "reading" }, parts);
 }

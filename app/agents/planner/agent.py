@@ -17,6 +17,7 @@ class CurriculumPlannerAgent(Agent[PlannerInput, LessonPlan]):
         output_model=LessonPlan,
         tier=ModelTier.REASONING,
     )
+    writes_for_learners = True
     instructions = "Plan the next lesson for this learner."
 
     def check(self, output: LessonPlan, source: PlannerInput) -> None:

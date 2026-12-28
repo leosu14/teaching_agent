@@ -21,7 +21,7 @@ from app.schemas.curriculum import (
 )
 from app.schemas.learner import LearningGoal
 from app.schemas.task import TaskErrorView, TaskStatus
-from app.schemas.assignment import ASSIGNMENT_KEY, CLASS_KEY
+from app.schemas.assignment import ASSIGNMENT_KEYS
 from app.services.container import Container
 from app.storage.repositories import NotFound
 
@@ -57,7 +57,7 @@ async def create_goal(learner_id: str, body: GoalInput, response: Response,
     if key is not None and key.startswith("asg_"):
         key = f"own:{key}"
     body = body.model_copy(update={"idempotency_key": key, "metadata": {
-        k: v for k, v in body.metadata.items() if k not in (ASSIGNMENT_KEY, CLASS_KEY)}})
+        k: v for k, v in body.metadata.items() if k not in ASSIGNMENT_KEYS}})
     goal, created = await c.curriculum_service.create_goal(learner_id, body)
     if not created:
         response.status_code = 200

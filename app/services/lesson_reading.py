@@ -131,7 +131,8 @@ class LessonReadingService:
                 references.append(r)
         return LessonReading(
             lesson_id=m.artifact.artifact_id, task_id=m.task.task_id, title=f.text(lesson.title),
-            level=f.text(lesson.level), objectives=f.items(o.description for o in lesson.objectives),
+            level=f.text(lesson.level), language=m.request.language_of_instruction,
+            objectives=f.items(o.description for o in lesson.objectives),
             introduction=f.sentences(lesson.introduction), sections=sections, summary=f.sentences(lesson.summary),
             references=references, withheld=f.withheld)
 

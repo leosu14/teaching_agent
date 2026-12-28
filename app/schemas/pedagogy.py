@@ -233,12 +233,13 @@ class LearnerContext(Schema):
     concepts: list[ConceptContext] = Field(default_factory=list)
 
 
-def learner_context(model: LearnerModel, plan: PlanBrief, levels: list[str]) -> LearnerContext:
+def learner_context(model: LearnerModel, plan: PlanBrief, levels: list[str], language: str) -> LearnerContext:
     """The provider-facing projection of the learner model for one lesson: only the plan's concepts, as difficulty
-    bands and error counts. Nothing identifies the learner and no history or answers leave the system."""
+    bands and error counts. Nothing identifies the learner and no history or answers leave the system. `language`: the
+    lesson request's, never the profile's, which may be another one or have changed since."""
     return LearnerContext(
         domain=model.domain, level=model.level, target_level=model.target_level, levels=levels,
-        language_of_instruction=model.preferences.language_of_instruction,
+        language_of_instruction=language,
         explanation_style=model.preferences.explanation_style,
         concepts=[ConceptContext(concept_id=t.concept_id, name=t.name,
                                  band=t.band if model.has_evidence(t.concept_id) else "unknown",

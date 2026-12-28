@@ -856,10 +856,22 @@ class LearningCycleService:
         return LearningCycleView(
             cycle_id=cycle.cycle_id, learner_id=cycle.learner_id, idempotency_key=cycle.idempotency_key,
             status=cycle.status, action=cycle.action, steps=cycle.steps, waiting=cycle.waiting,
-            prompt=await self._prompt(cycle) if with_prompt else None, failure=cycle.failure, outcome=cycle.outcome,
+            prompt=await self._prompt(cycle) if with_prompt else None, language=self._language(cycle),
+            failure=cycle.failure, outcome=cycle.outcome,
             artifact_ids=cycle.artifact_ids, created=created, replayed=replayed, created_at=cycle.created_at,
             updated_at=cycle.updated_at, completed_at=cycle.completed_at, version=cycle.version,
             busy_until=cycle.lease.until if cycle.status in ACTIVE_CYCLE_STATUSES and self.lease_live(cycle) else None)
+
+    def _language(self, cycle: LearningCycle) -> str | None:
+        """The language the cycle's questions and turns are in: its lesson's, as stored when that was requested."""
+        lesson = next((s for s in cycle.steps if s.kind == StepKind.LESSON and s.child_id), None)
+        if lesson is None:
+            return None
+        try:
+            plan = self._tasks.get(lesson.child_id).plan
+        except NotFound:  # deleted meanwhile
+            return None
+        return plan.lesson_request.language_of_instruction if plan is not None else None
 
     async def _prompt(self, cycle: LearningCycle) -> LearnerPrompt | None:
         """The learner's view of the waiting point: never an answer key."""

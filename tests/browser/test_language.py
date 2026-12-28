@@ -404,11 +404,11 @@ def test_questions_and_turns_keep_their_language_too(cycle_env_at, site, visit, 
     assert lang_of(page.locator(content)) == "en" and lang_of(page.locator("main h1")) == "es"
 
 
-def test_the_dashboard_does_not_claim_a_language_for_content(world, visit) -> None:  # noqa: F811
+def test_the_dashboard_marks_a_lesson_with_its_language_and_claims_none_it_is_not_told(world, visit) -> None:  # noqa: F811
     overview.busy_world(world)
     page = visit(world.url, f"{TEACHER_PAGE}#/lessons", world.teacher, language="es")
     page.get_by_test_id("preview").click()
-    assert lang_of(page.locator(".reading h3")) == lang_of(page.locator(".reading > p")) == ""
+    assert lang_of(page.locator(".reading h3")) == lang_of(page.locator(".reading > p")) == "en"
     page.goto(f"{world.url}{TEACHER_PAGE}#/review")
     assert lang_of(page.locator(".question-text")) == lang_of(page.get_by_test_id("learner-answer")) == ""
     assert lang_of(page.locator("main h1")) == "es"

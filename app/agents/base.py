@@ -29,6 +29,15 @@ from app.tools.base import ToolCaller
 from app.tools.manager import ToolManager
 from app.utils.retry import retry_async
 
+# Appended to the prompt of every agent whose output learners read (`writes_for_learners`).
+TEACHING_LANGUAGE_RULE = """
+Teaching language: the input's `language` or `language_of_instruction` (a BCP 47 code) is the language the learner is
+taught in. Write every text the learner reads (titles, objectives, explanations, questions, instructions, narration,
+captions, hints and feedback) in it, whatever language the rest of the input is in. Keep in the language being studied
+the words, examples and answers that teach or test that language. Never translate ids, field names, enumerated values
+or verbatim quotes.
+"""
+
 I = TypeVar("I", bound=BaseModel)
 O = TypeVar("O", bound=BaseModel)
 
@@ -73,11 +82,14 @@ class AgentContext:
 
 class Agent(ABC, Generic[I, O]):
     spec: ClassVar[AgentSpec]
+    writes_for_learners: ClassVar[bool] = False  # its prompt then says which language to write in
     instructions: ClassVar[str] = "Produce the output for the input below."
 
     def __init__(self, system_prompt: str | None = None) -> None:
         if system_prompt is None:  # default: prompt.md next to the agent's module
             system_prompt = Path(inspect.getfile(type(self))).with_name("prompt.md").read_text(encoding="utf-8")
+            if self.writes_for_learners:
+                system_prompt = system_prompt.rstrip("\n") + "\n" + TEACHING_LANGUAGE_RULE
         self.system_prompt = system_prompt
         self.caller = ToolCaller(caller_id=f"agent:{self.spec.id}", allowed_tools=frozenset(self.spec.tools),
                                  permissions=self.spec.permissions)

@@ -17,6 +17,7 @@ class TeacherAgent(Agent[TeacherInput, LessonContent]):
         tier=ModelTier.REASONING,
         max_output_tokens=8000,
     )
+    writes_for_learners = True
     instructions = "Write the lesson content. If a revision is requested, fix every listed issue."
 
     def check(self, output: LessonContent, source: TeacherInput) -> None:

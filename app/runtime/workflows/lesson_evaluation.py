@@ -119,7 +119,7 @@ def _evaluation_input(stage: str):
     def build(v: StateView) -> EvaluationInput:
         return EvaluationInput(
             stage=stage, request=_request(v), lesson=_lesson(v), plan=_plan(v),
-            snapshot=v.output("learner_snapshot", LearnerSnapshot).for_provider(),
+            snapshot=v.output("learner_snapshot", LearnerSnapshot).for_provider(_request(v).language_of_instruction),
             assessment=_assessment(v) if stage == "evaluate" else None,
             response=v.output("answers", AssessmentResponse) if stage == "evaluate" else None,
             grades=_grades(v) if stage == "evaluate" else [],

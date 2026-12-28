@@ -89,6 +89,7 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
         permissions=frozenset({"network", "media:generate", "artifact:write", "artifact:read"}),
         timeout_seconds=300.0,
     )
+    writes_for_learners = True
     instructions = "Plan the visuals for this approved lesson."
 
     # --- planning ------------------------------------------------------------------------------

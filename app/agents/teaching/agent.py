@@ -23,8 +23,17 @@ from app.schemas.teaching import (
 from app.utils.text import reveals
 
 AGENT_ID = "teaching_session"
-LIMITATION = ("I can only answer from this lesson and its sources, and they do not cover that question. "
-              "Let's stay with the lesson's topic; you can ask about it in a lesson on that subject.")
+LIMITATIONS = {  # by the teaching language's primary subtag; English for any other
+    "en": ("I can only answer from this lesson and its sources, and they do not cover that question. "
+           "Let's stay with the lesson's topic; you can ask about it in a lesson on that subject."),
+    "es": ("Solo puedo responder con esta lección y sus fuentes, y no tratan esa pregunta. "
+           "Sigamos con el tema de la lección; puedes preguntarlo en una lección sobre ese tema."),
+}
+
+
+def limitation(language: str) -> str:
+    """What the teacher says when the material does not cover the learner's question."""
+    return LIMITATIONS.get(language.split("-")[0].lower(), LIMITATIONS["en"])
 
 
 class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
@@ -41,6 +50,7 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
         permissions=frozenset({"knowledge:read"}),
         max_output_tokens=2000,
     )
+    writes_for_learners = True
     instructions = "Write the teacher's turn for the input's action (or answer the learner's question)."
 
     async def run(self, data: TeachingTurnInput, ctx: AgentContext) -> TeacherTurnOutput:
@@ -55,7 +65,7 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
         base = {"action": TeachingAction.EXPLAIN, "concept_id": data.objective.concept_id,
                 "difficulty": data.difficulty, "expected_response_type": "none"}
         if not pack.items:  # nothing in the material covers it: a structured limitation, no model call
-            return TeacherTurnOutput(**base, response=LIMITATION, grounded=False,
+            return TeacherTurnOutput(**base, response=limitation(data.language), grounded=False,
                                      limitation="the lesson, its research and the knowledge base do not cover this "
                                                 "question")
         grounded = data.model_copy(update={"sources": pack.items})

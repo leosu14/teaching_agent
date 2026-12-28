@@ -40,7 +40,7 @@ from app.schemas.curriculum import (
     ReplanReason,
     curriculum_id_for,
 )
-from app.schemas.assignment import ASSIGNMENT_KEY, CLASS_KEY, GoalLocked
+from app.schemas.assignment import ASSIGNMENT_KEYS, GoalLocked, goal_language
 from app.schemas.events import EventType
 from app.schemas.learner import GoalStatus, LearningGoal, stable_id
 from app.schemas.lesson import LessonRequest
@@ -188,8 +188,8 @@ class CurriculumService:
             update["target_concepts"], update["target_source"] = await self._targets(goal.domain, concepts, level,
                                                                                       framework)
         if "metadata" in update:  # the framework and an assignment link are not the learner's to change (#62)
-            kept = {k: goal.metadata[k] for k in (ASSIGNMENT_KEY, CLASS_KEY) if k in goal.metadata}
-            given = {k: v for k, v in update["metadata"].items() if k not in (ASSIGNMENT_KEY, CLASS_KEY)}
+            kept = {k: goal.metadata[k] for k in ASSIGNMENT_KEYS if k in goal.metadata}
+            given = {k: v for k, v in update["metadata"].items() if k not in ASSIGNMENT_KEYS}
             update["metadata"] = {**given, FRAMEWORK_KEY: goal.metadata.get(FRAMEWORK_KEY), **kept}
         now = self._clock()
 
@@ -223,6 +223,12 @@ class CurriculumService:
                 task = await self.build_curriculum(goal_id, user_id=user_id, reason=ReplanReason.TARGET_DATE_CHANGED)
         return changed, task
 
+    def _teaching_language(self, goal: LearningGoal) -> str:
+        """What the goal's curriculum and lessons are written in: its assignment's teaching language, else the
+        learner's own preference. Decided when the task is created and kept in its request."""
+        profile = self._memory.get_or_create(goal.learner_id)
+        return goal_language(goal) or profile.preferences.language_of_instruction
+
     # --- curricula ----------------------------------------------------------------------------------------------
 
     async def build_curriculum(self, goal_id: str, *, user_id: str, reason: ReplanReason | None = None) -> Task:
@@ -254,8 +260,7 @@ class CurriculumService:
         request = LessonRequest(raw_request=f"Plan the curriculum for {goal.title or goal.description}",
                                 subject=goal.domain, topic=goal.title or goal.domain, framework_id=framework,
                                 target_level=goal.target_level,
-                                language_of_instruction=self._memory.get_or_create(goal.learner_id)
-                                .preferences.language_of_instruction,
+                                language_of_instruction=self._teaching_language(goal),
                                 capabilities=[CAPABILITY])
         # The task id is derived from the build key (and how many earlier attempts were given up), so concurrent
         # callers create one planning task, not one each; the task's lease then lets only one of them run it.
@@ -368,12 +373,11 @@ class CurriculumService:
                             curriculum_version=version.version, action_id=action.action_id,
                             objective_artifact_id=version.artifact_ids.get(objective.objective_id),
                             cycle_artifact_id=cycle_artifact_id)
-        profile = self._memory.get_or_create(goal.learner_id)
         request = LessonRequest(
             raw_request=f"{action.action.value.title()} {concept.name} ({goal.title or goal.domain})",
             subject=goal.domain, topic=concept.topic or concept.name,
             framework_id=goal.metadata.get(FRAMEWORK_KEY) or DEFAULT_FRAMEWORK, target_level=goal.target_level,
-            language_of_instruction=profile.preferences.language_of_instruction, capabilities=LESSON_CAPABILITIES)
+            language_of_instruction=self._teaching_language(goal), capabilities=LESSON_CAPABILITIES)
         return self._tasks.create_lesson(lesson_request=request, learner_id=goal.learner_id, user_id=user_id,
                                          metadata={**(metadata or {}), GOAL_KEY: goal.goal_id,
                                                    FOCUS_KEY: focus.model_dump(mode="json")})

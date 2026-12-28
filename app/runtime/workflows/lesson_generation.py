@@ -479,7 +479,9 @@ def build_lesson_workflow(request: LessonRequest, options: LessonWorkflowOptions
                 for k in range(1, round_number)
             ]
             return DiagnosticInput(
-                request=_request(v), snapshot=v.output("learner_snapshot", LearnerSnapshot).for_provider(),
+                request=_request(v),
+                snapshot=v.output("learner_snapshot", LearnerSnapshot).for_provider(
+                    _request(v).language_of_instruction),
                 rounds=history, round_number=round_number, max_rounds=rounds,
                 memory_confidence_threshold=options.memory_confidence, questioning=options.questioning,
             )
@@ -680,7 +682,8 @@ def build_lesson_workflow(request: LessonRequest, options: LessonWorkflowOptions
 
 def _learner_context(v: StateView):
     return learner_context(_model(v), _pedagogical_plan(v).brief(),
-                           v.output("learner_snapshot", LearnerSnapshot).framework_levels)
+                           v.output("learner_snapshot", LearnerSnapshot).framework_levels,
+                           _request(v).language_of_instruction)
 
 
 def _plan_concepts(v: StateView):

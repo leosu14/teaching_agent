@@ -211,7 +211,7 @@ async def test_brief_holds_only_teaching_text_without_answers(visual_request) ->
     dumped = brief.planning.model_dump_json()
     assert_absent(dumped, "the brief")
     assert set(VisualPlanningInput.model_fields) == {
-        "lesson_title", "subject", "topic", "level", "objectives", "sections", "max_visuals",
+        "lesson_title", "subject", "topic", "level", "language", "objectives", "sections", "max_visuals",
         "max_generated_images", "max_searched_images"}
     lesson = visual_request.lesson
     for forbidden in [lesson.introduction, lesson.summary, *(s.section_id for s in lesson.sections),

@@ -143,8 +143,9 @@ function meter(fraction, good, name) {
   return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": name ? tr("meter.label", { name, percent: percent(pct / 100) }) : percent(pct / 100) }, bar);
 }
 
-// The language the learner is taught in: the `lang` of lessons, questions and turns (<html lang> is the interface's),
-// so a screen reader reads each in its own.
+// The learner's own teaching language: what their goals are taught in, unless an assignment names another. A lesson and
+// a cycle say which language theirs is; it is the `lang` of their text (<html lang> is the interface's), so a screen
+// reader reads each in its own.
 const taught = () => (app.profile && app.profile.preferences && app.profile.preferences.language_of_instruction) || "en";
 
 const fmtDate = I18N.dateTime;
@@ -895,6 +896,10 @@ function goalRank(g) {
 
 // A goal the learner's teacher assigned to their class (Important item 3): the class and the due date are shown, and
 // the learner may change only its priority, or pause and resume it.
+function taughtIn(assigned) {
+  return tr("goals.language", { language: I18N.languageName(assigned.teaching_language || taught()) });
+}
+
 function assignmentBadges(assigned) {
   const p = assigned.progress;
   if (p.status === "OVERDUE") return h("span", { class: "badge bad", "data-testid": "overdue" }, tr("assignment.OVERDUE"));
@@ -914,6 +919,7 @@ function goalCard(goal, curriculum, assigned) {
   if (assigned) {
     card.append(h("p", { class: "small assigned", "data-testid": "assigned-by" },
       tr("goals.assigned", { name: assigned.class_name, date: fmtDate(assigned.due_at) })));
+    card.append(h("p", { class: "small muted", "data-testid": "teaching-language" }, taughtIn(assigned)));
     if (assigned.description) card.append(h("p", { class: "small", text: assigned.description }));
     if (assigned.assignment_status === "ACTIVE" && (goal.status === "ACTIVE" || goal.status === "PAUSED")) {
       card.append(assignedControls(goal));
@@ -976,7 +982,7 @@ function assignmentsCard(items) {
         h("span", { class: "row badges" }, assignmentBadges(a),
           p.status === "OVERDUE" ? null : h("span", { class: p.status === "COMPLETED" ? "badge good" : a.assignment_status === "CANCELLED" ? "badge neutral" : "badge" }, status))),
       h("p", { class: "muted small" }, join(" · ", a.class_name, tr("due.on", { date: fmtDate(a.due_at) }),
-        p.planned ? tr("goals.skills", { done: p.objectives_mastered, n: p.objectives_required }) : null)),
+        taughtIn(a), p.planned ? tr("goals.skills", { done: p.objectives_mastered, n: p.objectives_required }) : null)),
       p.planned && p.objectives_required ? meter(p.objectives_mastered / p.objectives_required, p.status === "COMPLETED", a.title) : null);
   })));
 }
@@ -1304,6 +1310,7 @@ async function respond(cycle, payload, feedback, controls, refocus) {
 }
 
 function sheetForm(cycle, prompt, lessonLink) {
+  const lang = cycle.language || taught();
   const diagnostic = prompt.kind === "DIAGNOSTIC_QUESTIONS";
   const fields = [];
   const total = prompt.questions.length;
@@ -1320,7 +1327,7 @@ function sheetForm(cycle, prompt, lessonLink) {
     let input;
     if (Array.isArray(q.choices) && q.choices.length) {
       input = h("div", { role: "radiogroup", "aria-labelledby": `${name}-label` }, q.choices.map((choice, j) =>
-        h("label", { class: "choice" }, h("input", { type: "radio", name, value: choice, id: `${name}-${j}` }), h("span", { lang: taught() }, choice))));
+        h("label", { class: "choice" }, h("input", { type: "radio", name, value: choice, id: `${name}-${j}` }), h("span", { lang }, choice))));
       fields.push({ q, read: () => (input.querySelector("input:checked") || {}).value || "" });
     } else {
       input = h("input", { type: "text", id: name, autocomplete: "off", "aria-labelledby": `${name}-label`, "data-testid": "sheet-answer" });
@@ -1328,7 +1335,7 @@ function sheetForm(cycle, prompt, lessonLink) {
     }
     input.addEventListener("input", recount);
     input.addEventListener("change", recount);
-    return h("div", { class: "question" }, h("p", { id: `${name}-label` }, h("span", { class: "q-num" }, `${i + 1}. `), h("span", { lang: taught() }, q.prompt)), input);
+    return h("div", { class: "question" }, h("p", { id: `${name}-label` }, h("span", { class: "q-num" }, `${i + 1}. `), h("span", { lang }, q.prompt)), input);
   });
   recount();
   const feedback = h("div");
@@ -1360,6 +1367,7 @@ function sheetForm(cycle, prompt, lessonLink) {
 
 async function sessionView(cycle, lessonLink) {
   const prompt = cycle.prompt;
+  const lang = cycle.language || taught();
   const step = cycle.steps.find((s) => s.kind === "TEACHING_SESSION");
   let turns = prompt.teacher_turns;
   if (step && step.child_id) {
@@ -1367,7 +1375,7 @@ async function sessionView(cycle, lessonLink) {
   }
   const chat = h("div", { class: "chat", "data-testid": "chat", role: "log", "aria-label": tr("chat.label") }, turns.map((t) =>
     h("div", { class: t.speaker === "LEARNER" ? "bubble learner" : "bubble teacher" },
-      h("span", { class: "who" }, tr(t.speaker === "LEARNER" ? "chat.you" : "chat.teacher")), h("span", { lang: taught() }, t.content))));
+      h("span", { class: "who" }, tr(t.speaker === "LEARNER" ? "chat.you" : "chat.teacher")), h("span", { lang }, t.content))));
   const q = prompt.question;
   const feedback = h("div");
   const text = h("input", { type: "text", id: "reply", autocomplete: "off", maxlength: 2000, "data-testid": "reply" });
@@ -1375,7 +1383,7 @@ async function sessionView(cycle, lessonLink) {
   const ask = h("button", { type: "button", class: "secondary", "data-testid": "ask" }, tr("chat.ask"));
   const stop = h("button", { type: "button", class: "link", "data-testid": "stop" }, tr("chat.stop"));
   const choices = q && q.choices && q.choices.length ? h("div", { class: "row choice-row", role: "group", "aria-label": tr("chat.choices") }, q.choices.map((c) =>
-    h("button", { type: "button", class: "secondary", lang: taught(), "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls, "#reply") } }, c))) : null;
+    h("button", { type: "button", class: "secondary", lang, "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls, "#reply") } }, c))) : null;
   const controls = [send, ask, stop, ...(choices ? [...choices.children] : [])];
   const hint = h("p", { class: "hint", id: "reply-hint", "data-testid": "reply-hint" }, tr("chat.hint", { ask: tr("chat.ask") }));
   text.setAttribute("aria-describedby", "reply-hint");
@@ -1442,7 +1450,7 @@ async function renderLesson(lessonId) {
   if (r.error) return show(back, h("h1", { text: tr("step.LESSON") }), errorBox(r.error));
   if (r.status === 409) return show(back, h("h1", { text: tr("step.LESSON") }), h("p", { class: "notice info" }, tr("lesson.preparing")));
   const d = r.data;
-  const lang = taught();
+  const lang = d.language || taught();
   const titled = d.sections.filter((s) => s.heading);
   const sectionId = (i) => `lesson-section-${i}`;
   // A table of contents for longer lessons: buttons that scroll to the section (an in-page link would change the

@@ -40,6 +40,7 @@ class SlidePlannerAgent(Agent[SlidePlanningRequest, SlideDeckPlan]):
         tier=ModelTier.STANDARD,
         tools=("slide_plan.validate",),
     )
+    writes_for_learners = True
     instructions = "Plan the slides for this approved lesson."
 
     async def run(self, data: SlidePlanningRequest, ctx: AgentContext) -> SlideDeckPlan:

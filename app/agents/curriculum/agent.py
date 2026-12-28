@@ -23,6 +23,7 @@ class LearningPathPlannerAgent(Agent[CurriculumBrief, CurriculumProposal]):
         output_model=CurriculumProposal,
         tier=ModelTier.REASONING,
     )
+    writes_for_learners = True
     instructions = "Word the objectives of this curriculum and explain the learning path."
 
     def check(self, output: CurriculumProposal, source: CurriculumBrief) -> None:

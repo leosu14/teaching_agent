@@ -20,6 +20,7 @@ class LearnerEvaluationAgent(Agent[EvaluationInput, EvaluationStep]):
         output_model=EvaluationStep,
         tier=ModelTier.STANDARD,
     )
+    writes_for_learners = True
     instructions = "Run the requested stage of the post-lesson evaluation."
 
     async def run(self, data: EvaluationInput, ctx: AgentContext) -> EvaluationStep:
