@@ -379,6 +379,41 @@ def test_the_apis_sentences_and_formats_follow_the_language(world, visit) -> Non
     assert page.evaluate(formats) == ["May 4, 2030", "50%", "12,345 learners", "1 learner"]
 
 
+def lang_of(locator) -> str:
+    return locator.first.evaluate("el => el.closest('[lang]').lang")
+
+
+def test_content_keeps_its_own_language_for_screen_readers(done, visit) -> None:
+    url, token, routes = done
+    page = visit(url, f"/app/{routes[-1]}", token, language="zh")
+    lesson = page.get_by_test_id("lesson")
+    lesson.wait_for()
+    assert page.evaluate("document.documentElement.lang") == "zh-CN"
+    assert lang_of(lesson.locator("h1")) == lang_of(lesson.locator(".lesson-intro")) == lang_of(lesson.locator("section p")) == "en"
+    assert lang_of(lesson.locator(".lesson-goals h2")) == "zh-CN"
+    choose(page, "es")
+    assert lang_of(lesson.locator("section p")) == "en" and lang_of(lesson.locator(".lesson-goals h2")) == "es"
+
+
+@pytest.mark.parametrize("stage,content", [("diagnostic", ".question p span:last-child"), ("session", ".bubble.teacher span:last-child")])
+def test_questions_and_turns_keep_their_language_too(cycle_env_at, site, visit, stage, content) -> None:  # noqa: F811
+    url, token = site(cycle_env_at(stage).container, LEARNER)
+    page = visit(url, "/app/", token, language="es")
+    page.get_by_test_id("continue").click()
+    page.locator(content).first.wait_for()
+    assert lang_of(page.locator(content)) == "en" and lang_of(page.locator("main h1")) == "es"
+
+
+def test_the_dashboard_does_not_claim_a_language_for_content(world, visit) -> None:  # noqa: F811
+    overview.busy_world(world)
+    page = visit(world.url, f"{TEACHER_PAGE}#/lessons", world.teacher, language="es")
+    page.get_by_test_id("preview").click()
+    assert lang_of(page.locator(".reading h3")) == lang_of(page.locator(".reading > p")) == ""
+    page.goto(f"{world.url}{TEACHER_PAGE}#/review")
+    assert lang_of(page.locator(".question-text")) == lang_of(page.get_by_test_id("learner-answer")) == ""
+    assert lang_of(page.locator("main h1")) == "es"
+
+
 # --- the words of every page ------------------------------------------------------------------------------------------
 
 

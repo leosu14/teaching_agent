@@ -1775,16 +1775,20 @@ function decidedList(groups) {
       l.note ? h("p", { class: "note small", "data-testid": "decided-note" }, h("span", { class: "who" }, tr("decided.note")), h("span", { text: l.note })) : null)))]));
 }
 
+// What a course or a person wrote, under a page in the interface's language: the API does not say which language it is
+// in, and `lang=""` says just that to a screen reader, instead of claiming the interface's.
+const UNKNOWN = "";
+
 function readingNode(r) {
-  const parts = [h("span", { class: "eyebrow" }, tr("lessons.preview")), h("h3", { text: r.title || tr("step.LESSON") })];
-  (r.introduction || []).forEach((p) => parts.push(h("p", { text: p })));
+  const parts = [h("span", { class: "eyebrow" }, tr("lessons.preview")), r.title ? h("h3", { lang: UNKNOWN, text: r.title }) : h("h3", { text: tr("step.LESSON") })];
+  (r.introduction || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
   (r.sections || []).forEach((s) => {
-    if (s.heading) parts.push(h("h4", { text: s.heading }));
-    (s.paragraphs || []).forEach((p) => parts.push(h("p", { text: p })));
-    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small" }, s.examples.map((e) => h("li", { text: e }))));
-    if (s.analogy) parts.push(h("p", { class: "muted", text: s.analogy }));
+    if (s.heading) parts.push(h("h4", { lang: UNKNOWN, text: s.heading }));
+    (s.paragraphs || []).forEach((p) => parts.push(h("p", { lang: UNKNOWN, text: p })));
+    if (s.examples && s.examples.length) parts.push(h("ul", { class: "plain small", lang: UNKNOWN }, s.examples.map((e) => h("li", { text: e }))));
+    if (s.analogy) parts.push(h("p", { class: "muted", lang: UNKNOWN, text: s.analogy }));
   });
-  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", text: p })));
+  (r.summary || []).forEach((p) => parts.push(h("p", { class: "muted", lang: UNKNOWN, text: p })));
   if (r.withheld) parts.push(h("p", { class: "muted small" }, tr("reading.withheld", { n: r.withheld })));
   return h("div", { class: "reading" }, parts);
 }
@@ -1838,9 +1842,9 @@ function uncertainList(items, settled, withLearner, classId, done, alsoIn) {
       h("p", { class: "muted small" }, join(" · ", withLearner ? u.concept_name : null, label("source", u.source),
         tr("review.attempt", { number: u.attempt_number })), " · ", when(u.submitted_at),
       also.length ? [" · ", tr("review.also_in", { names: list(also) })] : null),
-      h("p", { class: "question-text", text: u.prompt }),
-      u.choices.length ? h("ul", { class: "plain small" }, u.choices.map((c) => h("li", { text: c }))) : null,
-      h("div", { class: "answer" }, h("span", { class: "who" }, tr("review.answer")), h("span", { "data-testid": "learner-answer", text: u.learner_answer })),
+      h("p", { class: "question-text", lang: UNKNOWN, text: u.prompt }),
+      u.choices.length ? h("ul", { class: "plain small", lang: UNKNOWN }, u.choices.map((c) => h("li", { text: c }))) : null,
+      h("div", { class: "answer" }, h("span", { class: "who" }, tr("review.answer")), h("span", { "data-testid": "learner-answer", lang: UNKNOWN, text: u.learner_answer })),
       u.later_attempts && !u.resolved ? h("p", { class: "muted small" }, tr("review.later", { n: u.later_attempts })) : null,
       !u.resolved && classId ? overrideButtons(classId, u, done) : null);
   }));

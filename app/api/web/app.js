@@ -143,6 +143,10 @@ function meter(fraction, good, name) {
   return h("div", { class: good ? "meter good" : "meter", role: "img", "aria-label": name ? tr("meter.label", { name, percent: percent(pct / 100) }) : percent(pct / 100) }, bar);
 }
 
+// The language the learner is taught in: the `lang` of lessons, questions and turns (<html lang> is the interface's),
+// so a screen reader reads each in its own.
+const taught = () => (app.profile && app.profile.preferences && app.profile.preferences.language_of_instruction) || "en";
+
 const fmtDate = I18N.dateTime;
 const fmtDay = (iso) => I18N.date(iso, { dateStyle: "medium" });
 // A course's subject ("spanish") as a name on its own: the capital is for the languages that have one.
@@ -1087,12 +1091,11 @@ async function renderGoalForm() {
   let typed = false;
   // The title is content: it is saved, planned from and shown to teachers. So its suggestion is in the language the
   // learner is taught in, not in the interface's.
-  const teaching = (app.profile && app.profile.preferences && app.profile.preferences.language_of_instruction) || "en";
   const suggest = () => {
     if (typed) return;
     const s = domain();
     title.value = levelValue() && s
-      ? I18N.content(teaching, "goalform.suggestion", { level: levelValue(), subject: subjectLabel(s), Subject: subjectName(s) }) : "";
+      ? I18N.content(taught(), "goalform.suggestion", { level: levelValue(), subject: subjectLabel(s), Subject: subjectName(s) }) : "";
   };
   title.addEventListener("input", () => { typed = true; });
   subject.addEventListener("change", fillLevels);
@@ -1317,7 +1320,7 @@ function sheetForm(cycle, prompt, lessonLink) {
     let input;
     if (Array.isArray(q.choices) && q.choices.length) {
       input = h("div", { role: "radiogroup", "aria-labelledby": `${name}-label` }, q.choices.map((choice, j) =>
-        h("label", { class: "choice" }, h("input", { type: "radio", name, value: choice, id: `${name}-${j}` }), choice)));
+        h("label", { class: "choice" }, h("input", { type: "radio", name, value: choice, id: `${name}-${j}` }), h("span", { lang: taught() }, choice))));
       fields.push({ q, read: () => (input.querySelector("input:checked") || {}).value || "" });
     } else {
       input = h("input", { type: "text", id: name, autocomplete: "off", "aria-labelledby": `${name}-label`, "data-testid": "sheet-answer" });
@@ -1325,7 +1328,7 @@ function sheetForm(cycle, prompt, lessonLink) {
     }
     input.addEventListener("input", recount);
     input.addEventListener("change", recount);
-    return h("div", { class: "question" }, h("p", { id: `${name}-label` }, h("span", { class: "q-num" }, `${i + 1}. `), q.prompt), input);
+    return h("div", { class: "question" }, h("p", { id: `${name}-label` }, h("span", { class: "q-num" }, `${i + 1}. `), h("span", { lang: taught() }, q.prompt)), input);
   });
   recount();
   const feedback = h("div");
@@ -1364,7 +1367,7 @@ async function sessionView(cycle, lessonLink) {
   }
   const chat = h("div", { class: "chat", "data-testid": "chat", role: "log", "aria-label": tr("chat.label") }, turns.map((t) =>
     h("div", { class: t.speaker === "LEARNER" ? "bubble learner" : "bubble teacher" },
-      h("span", { class: "who" }, tr(t.speaker === "LEARNER" ? "chat.you" : "chat.teacher")), t.content)));
+      h("span", { class: "who" }, tr(t.speaker === "LEARNER" ? "chat.you" : "chat.teacher")), h("span", { lang: taught() }, t.content))));
   const q = prompt.question;
   const feedback = h("div");
   const text = h("input", { type: "text", id: "reply", autocomplete: "off", maxlength: 2000, "data-testid": "reply" });
@@ -1372,7 +1375,7 @@ async function sessionView(cycle, lessonLink) {
   const ask = h("button", { type: "button", class: "secondary", "data-testid": "ask" }, tr("chat.ask"));
   const stop = h("button", { type: "button", class: "link", "data-testid": "stop" }, tr("chat.stop"));
   const choices = q && q.choices && q.choices.length ? h("div", { class: "row choice-row", role: "group", "aria-label": tr("chat.choices") }, q.choices.map((c) =>
-    h("button", { type: "button", class: "secondary", "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls, "#reply") } }, c))) : null;
+    h("button", { type: "button", class: "secondary", lang: taught(), "data-testid": "choice", on: { click: () => respond(cycle, { answer: c, kind: "answer" }, feedback, controls, "#reply") } }, c))) : null;
   const controls = [send, ask, stop, ...(choices ? [...choices.children] : [])];
   const hint = h("p", { class: "hint", id: "reply-hint", "data-testid": "reply-hint" }, tr("chat.hint", { ask: tr("chat.ask") }));
   text.setAttribute("aria-describedby", "reply-hint");
@@ -1439,6 +1442,7 @@ async function renderLesson(lessonId) {
   if (r.error) return show(back, h("h1", { text: tr("step.LESSON") }), errorBox(r.error));
   if (r.status === 409) return show(back, h("h1", { text: tr("step.LESSON") }), h("p", { class: "notice info" }, tr("lesson.preparing")));
   const d = r.data;
+  const lang = taught();
   const titled = d.sections.filter((s) => s.heading);
   const sectionId = (i) => `lesson-section-${i}`;
   // A table of contents for longer lessons: buttons that scroll to the section (an in-page link would change the
@@ -1446,33 +1450,33 @@ async function renderLesson(lessonId) {
   const toc = titled.length >= 3 ? h("nav", { class: "lesson-toc", "aria-label": tr("lesson.toc"), "data-testid": "lesson-toc" },
     h("p", { class: "group-label" }, tr("lesson.toc")),
     h("ol", {}, d.sections.map((s, i) => (s.heading ? h("li", {}, h("button", {
-      type: "button", class: "link",
+      type: "button", class: "link", lang,
       on: { click: () => { const el = document.getElementById(sectionId(i)); if (el) { el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); } } },
     }, s.heading)) : null)))) : null;
   const article = h("article", { class: "lesson", "data-testid": "lesson" },
     h("header", { class: "lesson-head" },
       h("div", { class: "row" }, d.level ? h("span", { class: "badge", "data-testid": "lesson-level" }, tr("lesson.level", { level: d.level })) : null,
         h("span", { class: "muted small" }, tr("lesson.sections", { n: d.sections.length }))),
-      h("h1", { text: d.title || tr("step.LESSON") })),
+      d.title ? h("h1", { lang, text: d.title }) : h("h1", { text: tr("step.LESSON") })),
     d.withheld ? h("p", { class: "notice small", "data-testid": "withheld" }, tr(d.question_open ? "lesson.withheld_open" : "lesson.withheld")) : null,
     d.objectives.length ? h("div", { class: "lesson-goals" }, h("h2", { text: tr("lesson.objectives") }),
-      h("ul", { class: "check-list" }, d.objectives.map((o) => h("li", {}, icon("check"), h("span", { text: o }))))) : null,
-    d.introduction.length ? h("p", { class: "lesson-intro", text: d.introduction.join(" ") }) : null,
+      h("ul", { class: "check-list" }, d.objectives.map((o) => h("li", {}, icon("check"), h("span", { lang, text: o }))))) : null,
+    d.introduction.length ? h("p", { class: "lesson-intro", lang, text: d.introduction.join(" ") }) : null,
     toc);
   d.sections.forEach((s, i) => {
-    const section = h("section", { "data-testid": "section", id: sectionId(i), tabindex: "-1" }, s.heading ? h("h2", { text: s.heading }) : null,
-      s.paragraphs.length ? h("p", { text: s.paragraphs.join(" ") }) : null,
+    const section = h("section", { "data-testid": "section", id: sectionId(i), tabindex: "-1" }, s.heading ? h("h2", { lang, text: s.heading }) : null,
+      s.paragraphs.length ? h("p", { lang, text: s.paragraphs.join(" ") }) : null,
       s.examples.length ? h("div", { class: "examples" }, h("h3", { text: tr("lesson.examples") }),
-        h("ul", { class: "example-list" }, s.examples.map((x) => h("li", { text: x })))) : null,
-      s.analogy ? h("aside", { class: "analogy", "aria-label": tr("lesson.analogy") }, h("strong", {}, tr("lesson.analogy")), h("p", { text: s.analogy })) : null);
+        h("ul", { class: "example-list", lang }, s.examples.map((x) => h("li", { text: x })))) : null,
+      s.analogy ? h("aside", { class: "analogy", "aria-label": tr("lesson.analogy") }, h("strong", {}, tr("lesson.analogy")), h("p", { lang, text: s.analogy })) : null);
     for (const img of s.images) {
-      const el = h("img", { alt: img.description || "", "data-testid": "image" });
-      section.append(h("figure", {}, el, img.description ? h("figcaption", { class: "muted small", text: img.description }) : null));
+      const el = h("img", { lang, alt: img.description || "", "data-testid": "image" });
+      section.append(h("figure", {}, el, img.description ? h("figcaption", { class: "muted small", lang, text: img.description }) : null));
       blobUrl(`/artifacts/${encodeURIComponent(img.artifact_id)}/content`).then((url) => { el.src = url; }).catch(() => el.closest("figure").remove());
     }
     article.append(section);
   });
-  if (d.summary.length) article.append(h("section", { class: "lesson-summary", "data-testid": "lesson-summary" }, h("h2", { text: tr("lesson.summary") }), h("p", { text: d.summary.join(" ") })));
+  if (d.summary.length) article.append(h("section", { class: "lesson-summary", "data-testid": "lesson-summary" }, h("h2", { text: tr("lesson.summary") }), h("p", { lang, text: d.summary.join(" ") })));
   if (d.references.length) {
     article.append(h("h2", { text: tr("lesson.sources") }), h("ul", { class: "plain small" }, d.references.map((ref) => h("li", {},
       ref.url ? h("a", { href: ref.url, target: "_blank", rel: "noopener noreferrer" }, ref.title) : ref.title,

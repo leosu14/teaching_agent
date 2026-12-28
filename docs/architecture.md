@@ -1258,7 +1258,9 @@ the engine (`i18n.js`) and the pages' scripts, which name keys only. A key a lan
 - **The interface's language never decides the language of content.** Lessons and plans use the learner's
   `language_of_instruction`, which no page sets from the interface's language. The title suggested for a new goal is
   content too (it is saved, planned from and shown to teachers), so it is written with `I18N.content` in that same
-  language. Saved content is never translated or rewritten.
+  language. Saved content is never translated or rewritten. `<html lang>` is the interface's language; the student
+  app marks lessons, questions and turns with the teaching language, and the dashboard, which is not told it, with
+  `lang=""` (unknown), so a screen reader does not read them as the interface's.
 - **The API** is unchanged and answers in English. Its statuses are labelled by the pages, and its own sentences
   (errors, the reason for the next action) are matched word for word against the English `server.*` texts; one that
   matches none is shown as it came. When you add or reword such a sentence, change its `server.*` text too.
