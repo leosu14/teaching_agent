@@ -39,9 +39,10 @@ def upgrade() -> None:
     inspector = sa.inspect(op.get_bind())
     present = set(inspector.get_table_names()) & set(COLUMNS)
     for table in sorted(present):
-        if {c['name'] for c in inspector.get_columns(table)} != COLUMNS[table]:
-            raise RuntimeError(f"the database already has a table {table!r} that is not this application's; "
-                               "nothing was changed")
+        # More columns are fine: a later version's `create_all` or revision may have added them.
+        if missing := COLUMNS[table] - {c['name'] for c in inspector.get_columns(table)}:
+            raise RuntimeError(f"the database already has a table {table!r} that is not this application's (it has no "
+                               f"{', '.join(sorted(missing))}); move it to another database or schema first")
     if 'users' not in present:
         op.create_table('users',
         sa.Column('user_id', sa.String(length=128), nullable=False),

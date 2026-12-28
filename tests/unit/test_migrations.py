@@ -398,6 +398,18 @@ def test_0009_refuses_a_table_of_another_application(tmp_path) -> None:
     engine.dispose()
 
 
+def test_0009_keeps_an_account_table_with_a_column_of_a_later_version(tmp_path) -> None:
+    u = url(tmp_path)
+    upgrade(u)
+    _add_account(u)
+    step_back(u, BEFORE_ACCOUNTS)
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE users ADD COLUMN later TEXT"))
+    engine.dispose()
+    assert upgrade(u).after == HEAD and len(_contents(u)["users"]) == 1
+
+
 @pytest.mark.parametrize("to", ["0007_withdraw_orphaned_releases", HEAD, "0010_later", "base"])
 def test_stepping_back_is_refused_past_a_revision_that_is_not_additive_or_to_an_unknown_one(tmp_path, to) -> None:
     u = url(tmp_path)
