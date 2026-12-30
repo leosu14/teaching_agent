@@ -31,6 +31,15 @@ on:
         description: "Run-wide ceiling in USD for every paid call of the run (above 0, at most 5.00)"
         required: true
         default: "1.00"
+      assignment_language:
+        description: "lesson: the usual run. es: the Spanish assignment run (ceiling at most 2.00, needs the approval below)"
+        type: choice
+        options: [lesson, es]
+        default: lesson
+      approve_paid_run:
+        description: "Spanish run only: type APPROVE PAID SPANISH RUN to approve spending on this one run"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -47,6 +56,8 @@ jobs:
     timeout-minutes: 45
     env:
       MAX_COST_USD_INPUT: ${{ inputs.max_cost_usd }}
+      ASSIGNMENT_LANGUAGE: ${{ inputs.assignment_language }}
+      APPROVE_PAID_RUN: ${{ inputs.approve_paid_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,7 +66,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Check the ceiling (above 0, at most 5.00 USD)
+      - name: Check the ceiling (above 0, at most 5.00 USD; 2.00 for the Spanish run) and the Spanish run's approval
         run: |
           python - <<'PY'
           import math, os, sys
@@ -64,8 +75,12 @@ jobs:
               value = float(raw)
           except ValueError:
               sys.exit(f"max_cost_usd={raw!r} is not a number")
-          if not math.isfinite(value) or not 0 < value <= 5.0:
-              sys.exit(f"max_cost_usd={raw!r} must be above 0 and at most 5.00")
+          spanish = os.environ["ASSIGNMENT_LANGUAGE"] == "es"
+          most = 2.0 if spanish else 5.0
+          if not math.isfinite(value) or not 0 < value <= most:
+              sys.exit(f"max_cost_usd={raw!r} must be above 0 and at most {most:.2f}")
+          if spanish and os.environ["APPROVE_PAID_RUN"] != "APPROVE PAID SPANISH RUN":
+              sys.exit("the paid Spanish run is not approved: approve_paid_run does not hold the approval phrase")
           print(f"ceiling: {value:.2f} USD")
           PY
       - name: Install the smoke test's client (the IdP's token signing and HTTP)
@@ -97,7 +112,12 @@ jobs:
           TTS_MODEL: ${{ vars.TTS_MODEL }}
           IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
           REVIEW_PUBLIC_KEY: ${{ vars.REVIEW_PUBLIC_KEY }}
-        run: python deploy/live_smoke.py --max-cost "$MAX_COST_USD_INPUT" --deadline-minutes 30
+        run: |
+          args=(--max-cost "$MAX_COST_USD_INPUT" --deadline-minutes 30)
+          if [ "$ASSIGNMENT_LANGUAGE" = "es" ]; then  # the script checks the ceiling and the approval again
+            args+=(--assignment-language es --approve-paid-run "$APPROVE_PAID_RUN")
+          fi
+          python deploy/live_smoke.py "${args[@]}"
       - name: Tear down the stack and remove the key files (always, also after a failure, timeout or cancel)
         if: always()
         run: python deploy/live_smoke.py teardown

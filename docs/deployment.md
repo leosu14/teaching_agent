@@ -254,6 +254,44 @@ and the same cap, scans and cleanup, the teacher's approval and a sealed bundle 
 throwaway key; then once more with `--fail-after review`, which must fail and leave nothing but the sealed bundle.
 `tests/e2e/test_live_smoke_flow.py` runs the same script in process against the API on every test run.
 
+### The Spanish assignment run
+
+`--assignment-language es` (the workflow's `assignment_language: es`) proves an assignment taught in Spanish instead of
+the usual lesson. The learner's profile says English, so any fallback shows. A teacher assigns `nouns and articles` in
+Spanish; a learning cycle makes that assignment's lesson (not `POST /tasks`), and the learner answers its diagnostic;
+the teacher previews and approves it as above; in tutoring the learner gives a wrong answer, asks for a hint, asks
+something the lesson does not cover and then finishes; the evaluation is answered with a wrong answer among the others.
+The run fails unless the assignment, the cycle and the reading all say `es`. Its stack is the same temporary one: it
+upgrades and touches no existing deployment, and it is thrown away with its Spanish assignment, so the rule against
+rolling back past the first such assignment does not apply to it. It does apply to every lasting deployment.
+
+**The rehearsal pays nobody.** CI's `deploy` job and `tests/e2e/test_live_smoke_flow.py` run it with `--mock`: mock
+providers, fake keys, and a failure unless the ledger names no provider but `mock` (`spend.providers` in the report).
+
+**The paid run needs a person's approval each time, and never costs more than 2.00 USD.** Do not start it before the
+upgrade instructions for assignment teaching languages (PR 112), the Spanish answer check (PR 114) and the video check
+for short slides (PR 115) are on `main` with green CI. Then, in Actions, `live-smoke`, Run workflow, branch `main`:
+
+1. `max_cost_usd`: `2.00` (more is refused), `assignment_language`: `es`.
+2. `approve_paid_run`: `APPROVE PAID SPANISH RUN`. Without the exact phrase nothing starts (exit code 2, before the keys
+   are written). Make the owner a required reviewer of the `staging` environment for a second gate.
+
+The workflow and the script (`SPANISH_CEILING_USD`) both refuse a higher ceiling. The script passes it to the API and the
+worker as `TA_BUDGET_TOTAL_MAX_COST_USD`, and reads back from the running configuration that it is set. The application
+reserves each call's highest cost against it before sending and refuses one that would pass it. A run the cap stops has
+failed: report it, do not raise the cap or start it again.
+
+**Checking the result.**
+
+1. The run is green, with `live smoke: torn down` and `live smoke: clean` in its last steps.
+2. `live-smoke-report.json`: `status` is `PASSED`, `languages` is `es` for `assignment`, `cycle` and `reading` and `en`
+   for `profile`, `spend.total_usd` is at most `2.00`, `spend.entries_still_reserved` is `0`, `leaks` and
+   `cleanup_errors` are empty.
+3. Open `live-smoke-review` as in "The human review" and read `REVIEW.md` (the lesson) and `SPANISH_REVIEW.md` (the
+   tutoring, the evaluation and what to judge: good Spanish, and no hint that gives an answer away). The script checks
+   the language setting, not the writing: the run is a pass only once a person has read both.
+4. Compare the cost with the OpenAI and Tavily usage pages.
+
 **Setting up `staging` (once, by the repository owner):** Settings, Environments, New environment `staging`;
 deployment branches: `main` only (a required reviewer is optional). Secrets: `OPENAI_API_KEY`, `TAVILY_API_KEY`.
 Variables: the models and billing parameters, their prices (below; for a GPT image model that includes

@@ -170,8 +170,11 @@ def render(preview: dict, release: dict, report: dict, images: list[str]) -> str
               f"- Answer-bearing pieces withheld from this preview: {preview.get('withheld', 0)}"]
     assignment = report.get("assignment") or {}
     if assignment.get("topic"):
-        lines += [f"- Assigned course topic: {assignment['topic']} (the lesson was requested on this topic and planned "
-                  "against the goal the assignment made; it is not linked to the assignment record)"]
+        how = (f"taught in `{assignment['teaching_language']}`; the lesson was made for the assignment by a learning "
+               "cycle. Read SPANISH_REVIEW.md too" if assignment.get("teaching_language") else
+               "the lesson was requested on this topic and planned against the goal the assignment made; it is not "
+               "linked to the assignment record")
+        lines += [f"- Assigned course topic: {assignment['topic']} ({how})"]
     lines += [""]
     if preview.get("objectives"):
         lines += ["## Objectives", "", *[f"- {o}" for o in preview["objectives"]], ""]

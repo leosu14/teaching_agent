@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import sys
 
 import jwt
@@ -28,7 +29,9 @@ from sqlalchemy import text
 from app.api.app import create_app
 from app.api.auth import ROLES, AuthenticationFailed, Principal
 from app.config.settings import REPO_ROOT
+from app.providers.tts.mock import MockTTSProvider
 from tests.auth import drain
+from tests.e2e import test_run_cap_api
 from tests.e2e.test_run_cap_api import capped
 
 
@@ -106,7 +109,9 @@ def in_process(tmp_path, mock_llm, monkeypatch):
     state: dict = {}
 
     def run(cap: float, *argv: str) -> int:
-        container = capped(tmp_path / f"cap-{cap}", mock_llm, cap)
+        spanish = "--assignment-language" in argv
+        container = capped(tmp_path / f"cap-{cap}", mock_llm, cap, **(
+            {"courses": live.LIVE_COURSE, "corpus_dir": REPO_ROOT / live.SPANISH_MOCK_CORPUS} if spanish else {}))
         state["container"] = container
         app = create_app(container, authenticator=GatewayAuth(key.public_key()))
 
@@ -239,3 +244,78 @@ def test_a_cap_too_small_for_the_lesson_fails_before_any_review_and_leaves_nothi
                               "WHERE scope_key = 'total:all' AND metric = 'cost_microusd';")
     assert reserved == ["0"] and int(settled[0]) <= 10_000  # never past the cap
     assert rows(container, "SELECT count(*) FROM lesson_releases WHERE status = 'APPROVED';") == ["0"]
+
+
+# --- the Spanish assignment (--assignment-language es) ----------------------------------------------------------------
+
+SPANISH = ("--assignment-language", "es")
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Every outgoing connection or name lookup is refused and remembered: a paid provider cannot be reached."""
+    tried: list = []
+
+    def refuse(*args, **_kw):
+        tried.append(args[-1] if args else None)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    return tried
+
+
+def test_the_spanish_assignment_is_taught_tutored_evaluated_and_sealed_without_a_paid_call(
+        in_process, no_network, mock_llm) -> None:
+    run, state, sealed_for, tmp_path = in_process
+    assert run(2.0, *SPANISH) == 0
+    r = report(tmp_path)
+    assert r["status"] == "PASSED" and r["mode"] == "mock" and r["leaks"] == [] and r["cleanup_errors"] == []
+    # nothing was paid: no connection was even tried, and every attempt in the ledger went to a mock provider
+    assert no_network == [] and r["spend"]["providers"] == ["mock"]
+    assert {e.provider for e in state["container"].spend.entries()} == {"mock"}
+    assert r["spend"]["ceiling_usd"] == 2.0 and 0 < r["spend"]["total_usd"] <= 2.0
+
+    # the assignment's language reached the lesson and the learner, whose own profile says English
+    assert r["languages"] == {"assignment": "es", "cycle": "es", "reading": "es", "profile": "en"}
+    assert r["assignment"]["topic"] == live.SPANISH_TOPIC and r["assignment"]["linked_to_lesson"] is True
+    said = {request.agent_id for request in mock_llm.requests}
+    assert {"teaching_session", "learner_evaluation"} <= said, said
+    assert r["evaluation_cost"]["attempts"] > 0 and r["lesson_cost"]["teaching_session"]["attempts"] > 0
+
+    [(_public, private)] = sealed_for
+    files = bundle.unseal(json.loads((tmp_path / "live-smoke-review.enc.json").read_text(encoding="utf-8")), private)
+    sheet = files["SPANISH_REVIEW.md"].decode()
+    for line in ("no lo sé", "¿Me das una pista?", "¿Cuál es la capital de Australia?", "## Evaluation"):
+        assert line in sheet, line
+    assert "Not reached" not in sheet and "SPANISH_REVIEW.md" in files["REVIEW.md"].decode()
+
+
+@pytest.mark.parametrize("cap, tts_price", [(2.0, 4000.0), (0.10, 15.0)])
+def test_the_spanish_runs_cap_refuses_the_call_that_would_pass_it(
+        in_process, no_network, monkeypatch, capsys, cap, tts_price) -> None:
+    """The application itself refuses, before sending: with speech priced so that the lesson costs over 2.00 USD, the
+    2.00 run stops there, having charged less, and what the speech provider was sent is worth less too."""
+    sent: list[int] = []
+    synthesize = MockTTSProvider.synthesize
+
+    async def counted(self, request, *args, **kw):
+        sent.append(len(request.text))
+        return await synthesize(self, request, *args, **kw)
+
+    monkeypatch.setattr(MockTTSProvider, "synthesize", counted)
+    monkeypatch.setitem(test_run_cap_api.PRICES, "tts_price_per_mchar", tts_price)
+    run, state, _sealed_for, tmp_path = in_process
+    assert run(cap, *SPANISH) == 1
+    r = report(tmp_path)
+    assert r["status"] == "FAILED" and r["review_bundle"] is None and "review" not in r["stages"]
+    container = state["container"]
+    [settled] = rows(container, "SELECT settled FROM spend_counters "
+                                "WHERE scope_key = 'total:all' AND metric = 'cost_microusd';")
+    assert 0 < int(settled) <= cap * 1_000_000
+    assert rows(container, "SELECT count(*) FROM spend_entries WHERE state = 'reserved';") == ["0"]
+    assert "BudgetExceededError" in capsys.readouterr().err
+    assert sum(sent) * tts_price <= cap * 1_000_000
+    assert bool(sent) is (tts_price > 1000)  # the 2.00 run got as far as speech and was stopped in the middle of it
+    assert no_network == []
