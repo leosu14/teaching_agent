@@ -390,6 +390,12 @@ one is left out:
 - always: the lesson's exercise and check-question answers, and the expected and acceptable answers of every
   assessment item registered on the lesson (by its artifact or its task id; the session's graded questions are
   registered there too);
+- **Short Spanish answers.** "la", "a" or "que" can be the answer to a blank and are also in most Spanish sentences.
+  In Spanish text, where the question is known, such a function word (`app/utils/mentions.py`) counts as stated when it
+  is quoted, marked, in capitals, named ("el artículo la"), left without what must follow it ("se usa la.", "usa la con
+  ..."), or used beside the same neighbour as in the question ("___ casa": "la casa"). Its ordinary use elsewhere does
+  not count, so an example with another word ("la mesa") passes; before, hints in Spanish were refused and the
+  session could stop. Every other answer, language and unknown question, and the images' check, count any whole word.
 - while a question is open for the learner: the pending question of any of their teaching sessions, and the answer
   keys of any of their tasks waiting on a sheet (diagnostic or evaluation), read from the stored records on every
   request (so any replica sees them). The reading is never an open book on a question being answered.

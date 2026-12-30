@@ -31,6 +31,11 @@ LIMITATIONS = {  # by the teaching language's primary subtag; English for any ot
 }
 
 
+def _states_answer(text: str, question, language: str) -> bool:
+    answers = [question.expected_answer, *question.accepted_answers]
+    return reveals(text, answers, language=language, prompts={a: [question.prompt] for a in answers})
+
+
 def limitation(language: str) -> str:
     """What the teacher says when the material does not cover the learner's question."""
     return LIMITATIONS.get(language.split("-")[0].lower(), LIMITATIONS["en"])
@@ -92,8 +97,8 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
             invented = sorted(set(output.citations) - allowed)
             if invented:
                 raise OutputRejected(f"citations {invented} are not in the grounding material; cite only its refs")
-            answers = self._answers(source)  # the open question, if any: it stays open after this answer
-            if reveals(output.response, answers) or reveals(output.limitation or "", answers):
+            # the open question, if any, stays open after this answer
+            if self._reveals(output.response, source) or self._reveals(output.limitation or "", source):
                 raise OutputRejected("a question is still open: do not reveal or confirm its answer; explain the "
                                      "material without stating the answer")
             return
@@ -112,16 +117,15 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
         if output.hint_level != expected_level:
             raise OutputRejected(f"hint_level must be {expected_level}")
         self._check_question(output, source)
-        answers = self._answers(source)
         if source.action == TeachingAction.HINT and not source.reveal_answer:
-            if reveals(output.response, answers):
+            if self._reveals(output.response, source):
                 raise OutputRejected("a hint must not reveal the expected answer")
             # misconception labels are served next to the hint while the question is open: each is checked alone
-            leaking = [i for i, m in enumerate(output.misconceptions) if reveals(m.misconception, answers)]
+            leaking = [i for i, m in enumerate(output.misconceptions) if self._reveals(m.misconception, source)]
             if leaking:
                 raise OutputRejected(f"misconceptions {leaking} reveal the expected answer; describe the "
                                      "misunderstanding without stating the answer")
-        if source.answer_outcome == "UNCERTAIN" and reveals(output.response, answers):
+        if source.answer_outcome == "UNCERTAIN" and self._reveals(output.response, source):
             raise OutputRejected("the question stays open after an ungradable answer: do not reveal the answer")
         allowed = ({s.ref for s in source.sections} | {c for s in source.sections for c in s.citations}
                    | {i.ref for i in source.sources} | {c for i in source.sources for c in i.citations})
@@ -136,9 +140,10 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
                 raise OutputRejected(f"misconceptions must be about concept {source.objective.concept_id}, not {stray}")
 
     @staticmethod
-    def _answers(source: TeachingTurnInput) -> list[str]:
+    def _reveals(text: str, source: TeachingTurnInput) -> bool:
+        """Does the text give away the answer to the question the learner is on, if there is one?"""
         q = source.question
-        return [q.expected_answer, *q.accepted_answers] if q is not None else []
+        return q is not None and _states_answer(text, q, source.language)
 
     @staticmethod
     def _check_question(output: TeacherTurnOutput, source: TeachingTurnInput) -> None:
@@ -153,8 +158,7 @@ class TeachingSessionAgent(Agent[TeachingTurnInput, TeacherTurnOutput]):
         if output.expected_response_type != ("multiple_choice" if q.kind == "multiple_choice" else "free_text"):
             raise OutputRejected("expected_response_type must match the question kind")
         if q.kind in ("short_answer", "free_text"):  # a multiple-choice question lists its answer among the choices
-            answers = [q.expected_answer, *q.accepted_answers]
-            if reveals(q.prompt, answers):
+            if _states_answer(q.prompt, q, source.language):
                 raise OutputRejected("the question must not contain its own answer")
-            if reveals(output.response, answers):  # served as the turn's text while the question is open
+            if _states_answer(output.response, q, source.language):  # served as the turn's text while the question is open
                 raise OutputRejected("the turn asking the question must not state its answer")

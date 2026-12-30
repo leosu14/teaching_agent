@@ -137,12 +137,12 @@ def test_held_back_text_comes_back_once_the_question_is_closed(cycle_env_at) -> 
     lesson = load_lesson(c.artifacts, c.task_service, task)
     assert any(reveals(s.explanation, [word]) for s in lesson.lesson.sections)
 
-    open_now = service.open_answers
-    service.open_answers = lambda learner_id: [*open_now(learner_id), word]
+    open_now = service.open_questions
+    service.open_questions = lambda learner_id: [*open_now(learner_id), (word, None)]
     try:
         held = service.reading(task)
     finally:
-        service.open_answers = open_now
+        service.open_questions = open_now
     shown = service.reading(task)
     assert stated(held.model_dump(), [word]) == [] and held.question_open
     assert stated(shown.model_dump(), [word]) and held.withheld > shown.withheld
