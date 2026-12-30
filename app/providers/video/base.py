@@ -90,12 +90,17 @@ class FrameStats:
     def __init__(self, mean: float, stddev: float, thumbnail: bytes) -> None:
         self.mean, self.stddev, self.thumbnail = mean, stddev, thumbnail
 
-    def differs_from(self, other: FrameStats, threshold: float = 2.0) -> bool:
-        """Mean absolute difference of the thumbnails, in luma levels."""
+    def differs_from(self, other: FrameStats, threshold: float = 2.0, spot: int = 10) -> bool:
+        """Whether the pictures differ, in luma levels of the thumbnails: on average by more than `threshold`, or
+        anywhere above the subtitles by more than `spot`. Two slides with a line of text each ("Practice" and
+        "Answers") are mostly the same background, so their average hardly moves; encoding alone moves no point of a
+        slide by more than a level or two. The subtitles' own area is left out of the second test, so a slide that
+        stayed the same under another subtitle does not pass it."""
         if len(self.thumbnail) != len(other.thumbnail) or not self.thumbnail:
             return True
-        diff = sum(abs(a - b) for a, b in zip(self.thumbnail, other.thumbnail)) / len(self.thumbnail)
-        return diff > threshold
+        diffs = [abs(a - b) for a, b in zip(self.thumbnail, other.thumbnail)]
+        above_subtitles = diffs[:len(diffs) * 26 // 36]  # rows 0-25 of 36 (FrameRenderer.with_subtitle)
+        return sum(diffs) / len(diffs) > threshold or max(above_subtitles, default=0) > spot
 
 
 def read_media(media: MediaReader, uri: str, checksum: str, what: str) -> bytes:

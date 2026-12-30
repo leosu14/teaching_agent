@@ -22,9 +22,18 @@ from app.providers.video.ffmpeg import (
     FFmpegVideoNormalizer,
     FFprobeVideoProber,
 )
+from app.providers.video.frames import FrameRenderer, png_bytes
 from app.providers.video_generation.mock import render_clip
 from app.schemas.generative_video import InsertionStrategy, VideoGenerationRequest
-from app.schemas.video import ClipNormalization, FrameSample, GeneratedClipInput, TransitionType, VideoPlan
+from app.schemas.video import (
+    ClipNormalization,
+    FrameSample,
+    GeneratedClipInput,
+    SlideCard,
+    TransitionType,
+    VideoConfig,
+    VideoPlan,
+)
 from app.storage.db import create_db, dispose
 from app.storage.object_store import FilesystemObjectStore
 from app.storage.repositories import SqlArtifactRepository
@@ -163,6 +172,30 @@ def test_subtitles_are_burned_in_where_narration_plays(default_video, no_subtitl
     assert diff(bottom(subs["cue"].thumbnail), bottom(plain["cue"].thumbnail)) > 10  # a subtitle box is there
     assert diff(subs["silent"].thumbnail, plain["silent"].thumbnail) < 2  # no narration, no subtitle
     assert diff(subs["cue"].thumbnail[:20 * w], plain["cue"].thumbnail[:20 * w]) < 2  # slide content unchanged
+
+
+def test_two_sparse_text_slides_are_told_apart_and_a_slide_that_stayed_is_not(tmp_path) -> None:
+    """A lesson with one short exercise: its practice and answer slides differ by a few words only. A slide that
+    stayed the same under another subtitle (of about the same length) is still caught."""
+    config = VideoConfig()
+    renderer = FrameRenderer(config)
+
+    def slide(title: str, line: str, number: int, subtitle: str):
+        card = renderer.card(SlideCard(deck_title="Nouns (A1)", title=title, lines=[line]), None, (number, 8))
+        return renderer.with_subtitle(card, subtitle, config.subtitles)
+
+    shown = [slide("Practice", "Write the definite article: ___ ventana", 5, "Now complete it."),
+             slide("Practice", "Write the definite article: ___ ventana", 5, "Check your answer."),
+             slide("Answers", "la (Compare with the lesson examples.)", 6, "Check your answer.")]
+    for i, frame in enumerate(shown):
+        (tmp_path / f"{i}.png").write_bytes(png_bytes(frame))
+    video = tmp_path / "slides.mp4"
+    FFmpegAdapter().run(FFmpegCommand(
+        workspace=tmp_path, inputs=((("-framerate", "1"), tmp_path / "%d.png"),), output=video, maps=("0:v:0",),
+        output_options=("-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", "-r", "10")))
+    stats = PROBER.frame_stats(video, [FrameSample(label=str(i), time=i + 0.5) for i in range(3)])
+    assert stats["2"].differs_from(stats["1"])
+    assert not stats["1"].differs_from(stats["0"])
 
 
 def test_fade_goes_through_the_background_and_cut_does_not(rig, default_video) -> None:
