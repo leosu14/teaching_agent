@@ -27,12 +27,15 @@ POSSESSIVES = frozenset("mi mis tu tus su sus".split())
 PREPOSITIONS = frozenset("a al de del en con por para sin".split())
 VERBS = frozenset("es son está están hay".split())
 OTHERS = frozenset("que más cómo".split())
-FUNCTION_WORDS = ARTICLES | CLITICS | POSSESSIVES | PREPOSITIONS | VERBS | OTHERS
+_ALL = ARTICLES | CLITICS | POSSESSIVES | PREPOSITIONS | VERBS | OTHERS
+# The answers judged by their use: the words that nearly every Spanish text needs. The rest of _ALL ("más", "hay",
+# "está", "le"...) can be stated in too many ways that look like ordinary use, so any occurrence of them counts.
+FUNCTION_WORDS = ARTICLES | {"lo", "se"} | POSSESSIVES | PREPOSITIONS | {"es", "que"}
 
 # Words that are not the noun, verb or infinitive an article, pronoun, possessive or preposition needs after it.
 _LOOSE = frozenset("y e o u pero porque cuando si como antes después delante detrás aquí ahí allí siempre también "
                    "nunca ya entonces solo sólo no pues muy donde mientras aunque además junto".split())
-_LINKS = FUNCTION_WORDS | _LOOSE
+_LINKS = _ALL | _LOOSE
 # What a sentence about a word says of it: "por indica la causa", "la acompaña a nombres femeninos".
 _ABOUT = frozenset("es son va van indica indican expresa expresan significa sirve acompaña sustituye reemplaza "
                    "introduce marca une concuerda corresponde lleva funciona encaja aparece completa falta viene queda "
@@ -47,14 +50,11 @@ _SKIPPED = frozenset("aquí siempre solo sólo también mejor entonces simplemen
 _CATEGORIES = {
     "artículo": ARTICLES, "pronombre": ARTICLES | CLITICS | {"que"}, "relativo": frozenset({"que"}),
     "posesivo": POSSESSIVES, "preposición": PREPOSITIONS, "conjunción": frozenset({"que"}),
-    "palabra": ARTICLES | CLITICS | POSSESSIVES | {"por", "para", "más", "cómo", "hay"}, "adverbio": frozenset({"más"}), "respuesta": ARTICLES | CLITICS | POSSESSIVES,
-    "solución": ARTICLES, "opción": FUNCTION_WORDS, "comparativo": frozenset({"más"}),
-    "interrogativo": frozenset({"cómo"}), "verbo": frozenset({"está", "están", "hay"}),
-    "forma": frozenset({"está", "están", "hay"})}
-_MORE = frozenset("vez algo nada poco mucho".split())  # "una vez más."
+    "palabra": ARTICLES | CLITICS | POSSESSIVES | {"por", "para"}, "respuesta": ARTICLES | CLITICS | POSSESSIVES,
+    "solución": ARTICLES, "opción": FUNCTION_WORDS}
 _ASKED = frozenset("cómo quién dónde cuál qué".split())  # "¿Cómo es?"
 _ENGLISH = frozenset("the of to and is in with for that this it as an are be not or you your use uses used instead "
-                     "should before after when which".split())
+                     "should before after when which here takes take try add put goes write choose".split())
 _TOKEN = re.compile(r"[^\W_]+|[^\w\s]|_+")
 _WRAP = frozenset("«»“”‘’\"'`*()[]¿¡")
 _BLANK = re.compile(r"_+(?:\s+_+)+|_+|…|\.{3}|-{2,}|\[\s*\]|\(\s*\)")
@@ -84,7 +84,7 @@ def _content(tokens: Iterable[str], most: int = 1) -> list[str]:
             continue
         if not _is_word(t) or len(found) == most:
             break
-        if t.lower() not in FUNCTION_WORDS and t.lower() != "muy" and not t.isdigit():
+        if t.lower() not in _ALL and t.lower() != "muy" and not t.isdigit():
             found.append(t.lower())
     return found
 
@@ -102,29 +102,42 @@ def _mentioned(tokens: list[str], i: int, answer: str) -> bool:
     after = tokens[i + 1] if i + 1 < len(tokens) else None
     word, following = tokens[i], after.lower() if _is_word(after) else None
     if following is None:  # alone between marks, or left without what follows it
-        ends = _MORE if answer == "más" else _ASKED if answer in VERBS and after == "?" else ()
-        return not (_is_word(before) and before.lower() in ends)
+        return not (answer == "es" and after == "?" and _is_word(before) and before.lower() in _ASKED)
     starts = before is None or not _is_word(before)
     if word.isupper() and (len(word) > 1 or not starts) and not all(t.isupper() for t in tokens if _is_word(t)):
         return True
     if starts:
-        return _misplaced(answer, following) or (answer == "lo" and following in _ABOUT) or (
-            answer == "que" and following == "se")  # "lo sustituye al nombre", "que se usa para personas"
+        if answer == "que":  # "que une las frases", but ", que es femenino"
+            return before != "," or following in _ABOUT - {"es", "son"} or following == "se"
+        return _misplaced(answer, following)
     said = [t.lower() for t in tokens[max(0, i - 3):i]]
+    if answer in ("es", "que") and _governed(answer, said[-1], following):
+        return True
+    if answer in PREPOSITIONS - {"de", "en"} and said[-1] in ARTICLES:  # "falta la a"
+        return True
     if answer in _CATEGORIES.get(said[-1], ()) or (
             len(said) > 1 and said[-1] not in _LINKS and answer in _CATEGORIES.get(said[-2], ())):
         return True  # "el artículo la", "el artículo definido la"
     cue = said[-2] if said[-1] in _SKIPPED and len(said) > 1 else said[-1]
     if cue in _CUES:
         passive = len(said) > 1 and "se" in said[:-1]  # "se usa para hablar de..."
-        falls = cue in ("falta", "faltan") and answer in ("es", "son")  # "la palabra que falta es corta"
-        if (answer in VERBS | OTHERS and not falls) or answer in CLITICS - {"lo"}:
+        if answer in ("que", "se") or (answer == "es" and cue not in ("falta", "faltan")):  # "lo que falta es..."
             return True
         if answer in PREPOSITIONS and not passive and not (cue in ("va", "falta", "faltan") and answer == "a"):
             return True
-    if answer in VERBS and said[-1] in ARTICLES | PREPOSITIONS:  # "el es", "con está"
+    if answer == "es" and said[-1] in ARTICLES | PREPOSITIONS:  # "el es", "con está"
         return True
     return _misplaced(answer, following)
+
+
+def _governed(answer: str, before: str, following: str) -> bool:
+    """Is "es" or "que" what another verb asks for ("decimos es", "has olvidado que", "lo correcto es que")? Words that
+    end like those verbs count, so a few ordinary uses do too ("vemos que")."""
+    if before.endswith(("mos", "ado", "ido", "ar", "er", "ir")) or before in ("es", "era", "sería", "con"):
+        return True
+    if answer == "que":
+        return following in ("como", "y", "con", "antes", "después", "delante", "porque", "cuando", "aquí")
+    return before.endswith(("an", "en")) or following in PREPOSITIONS - {"de", "del", "para"}
 
 
 def _misplaced(answer: str, following: str) -> bool:
@@ -134,21 +147,21 @@ def _misplaced(answer: str, following: str) -> bool:
             following in _ABOUT and following not in ("falta", "marca"))
     if answer in POSSESSIVES:
         return following in _LINKS or following in _ABOUT
-    if answer in CLITICS:
-        if answer == "lo":
-            return following in _LINKS and following not in ("que", "más", "es", "son", "está", "están")
-        return (following in _LINKS and not (answer in ("se", "me", "te", "nos") and following in CLITICS | ARTICLES)
-                ) or following in ("es", "son")
+    if answer == "lo":
+        return following in _LINKS | _ABOUT and following not in ("que", "más")
+    if answer == "se":
+        return following in _LINKS and following not in CLITICS | ARTICLES
     if answer in PREPOSITIONS:
         ordinary = {"por": {"qué", "que"}, "para": {"que", "no"}, "de": {"que", "no"}, "sin": {"que"}, "en": {"que"},
                     "con": {"que"}, "a": {"que"}}.get(answer, set())
-        if following in ("se", "me", "te", "le", "les") or (answer == "a" and following == "infinitivo"):
+        if following in ("se", "me", "te", "le", "les") or (answer == "a" and following in ("infinitivo", "seguido")):
             return True
-        return following in _ABOUT or (following in PREPOSITIONS | VERBS | OTHERS | _LOOSE and following not in ordinary)
-    if answer in VERBS:
-        return following in _ABOUT
-    return following in ("y", "e", "o", "u", "adjetivo") and not (answer == "más" and following == "o") or (
-        answer != "más" and following in ("cuando", "porque"))
+        return following in _ABOUT or (
+            following in PREPOSITIONS | VERBS | OTHERS | _LOOSE and following not in ordinary)
+    if answer == "es":
+        return following in CLITICS or (
+            following in _ABOUT | _LOOSE - {"muy", "como", "siempre", "también", "nunca", "solo", "sólo"})
+    return False
 
 
 def gives_away(text: str, answer: str, prompts: Iterable[str]) -> bool | None:

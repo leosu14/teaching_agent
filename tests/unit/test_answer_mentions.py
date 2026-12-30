@@ -125,6 +125,23 @@ def test_naming_any_function_word_without_quotes_is_a_leak(answer, hint) -> None
     assert reveals(hint.format(answer), [answer], language="es", prompts={answer: [PROMPTS[answer]]})
 
 
+@pytest.mark.parametrize("answer", PROMPTS)
+@pytest.mark.parametrize("hint", [
+    "{} se usa en este caso.", "{} va en el hueco.", "{} es la palabra que falta.", "{} completa la frase.",
+    "{} es correcto porque encaja con la frase.", "La respuesta era {} y no otra.", "Has olvidado {} en el hueco.",
+    "Lo correcto es {} en este caso.", "La solución es {} porque encaja.", "Prueba con {} en el hueco.",
+    "Deberías decir {} aquí.", "Decimos {} en este caso."])
+def test_the_word_as_a_subject_or_after_any_verb_is_a_leak(answer, hint) -> None:
+    text = hint.format(answer)
+    assert reveals(text[0].upper() + text[1:], [answer], language="es", prompts={answer: [PROMPTS[answer]]})
+
+
+def test_rarer_function_words_are_as_strict_as_any_answer() -> None:
+    for answer, text in (("más", "Mira más de cerca."), ("hay", "Hay dos opciones."), ("está", "¿Dónde está?"),
+                         ("son", "¿Cuáles son?"), ("cómo", "¿Cómo se dice?"), ("le", "¿A quién le hablas?")):
+        assert reveals(text, [answer], language="es", prompts={answer: [PROMPTS[answer]]})
+
+
 @pytest.mark.parametrize("answer,text", [
     ("más", "Para comparar usamos más."), ("más", "Se forma con más + adjetivo + que."),
     ("más", "Falta el adverbio más delante del adjetivo."), ("más", "Se forma con más y que."),
@@ -173,7 +190,9 @@ def test_case_accents_and_unicode_forms() -> None:
             return unicodedata.normalize(form, text)
         assert es(f("Lima ESTÁ en Perú."), "está", prompt) and es(f("La forma es «está»."), "está", prompt)
         assert es(f("Lima está en Perú."), unicodedata.normalize("NFD", "está"), prompt)
-        assert not es(f("Fíjate en dónde está la ciudad."), "está", prompt)
+        assert es(f("Usa «él» aquí"), "él", prompt) and not es(f("La acción está aquí."), "esta", prompt)
+        assert not es(f("Fíjate en la terminación."), "la", f("Escribe el artículo: ___ canción"))
+        assert es(f("Es la canción."), "la", f("Escribe el artículo: ___ canción"))
         assert not es(f("Esta ciudad tiene mar."), "está", prompt)  # another word: the accent carries meaning
         assert not es(f("Piensa en él y en ella."), "el", CUADERNO)
         assert es(f("Usa «él» aquí."), "él", "Completa: ___ es mi hermano.")
@@ -215,7 +234,7 @@ def test_every_short_answer_of_the_course_can_still_be_caught() -> None:
 
     walk(course)
     short = {(a, p) for a, p in pairs if a.lower() in FUNCTION_WORDS}
-    assert {a.lower() for a, _ in short} >= {"la", "los", "una", "a", "es", "por", "para", "que", "se", "le"}
+    assert {a.lower() for a, _ in short} >= {"la", "los", "una", "a", "es", "por", "para", "que", "se"}
     for answer, prompt in short:
         for text in (answer, f"La respuesta es «{answer}».", f'Escribe "{answer}" en el hueco.',
                      f"La respuesta: {answer}.", f"Es {answer.upper()} lo correcto" if len(answer) > 1 else f"({answer})"):
