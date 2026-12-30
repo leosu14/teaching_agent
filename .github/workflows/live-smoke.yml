@@ -53,7 +53,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.assignment_language == 'es' && 65 || 45 }}
     env:
       MAX_COST_USD_INPUT: ${{ inputs.max_cost_usd }}
       ASSIGNMENT_LANGUAGE: ${{ inputs.assignment_language }}
@@ -81,6 +81,8 @@ jobs:
               sys.exit(f"max_cost_usd={raw!r} must be above 0 and at most {most:.2f}")
           if spanish and os.environ["APPROVE_PAID_RUN"] != "APPROVE PAID SPANISH RUN":
               sys.exit("the paid Spanish run is not approved: approve_paid_run does not hold the approval phrase")
+          if spanish and os.environ["GITHUB_RUN_ATTEMPT"] != "1":
+              sys.exit("an approval covers one run: start a new one instead of re-running this one")
           print(f"ceiling: {value:.2f} USD")
           PY
       - name: Install the smoke test's client (the IdP's token signing and HTTP)
@@ -96,7 +98,7 @@ jobs:
           printf '%s' "$TAVILY_API_KEY" > deploy/secrets/tavily_api_key
           chmod 0644 deploy/secrets/openai_api_key deploy/secrets/tavily_api_key  # read by the containers' user
       - name: Live smoke run (gateway, API, worker, PostgreSQL, S3, OpenAI, Tavily)
-        timeout-minutes: 35
+        timeout-minutes: ${{ inputs.assignment_language == 'es' && 55 || 35 }}
         env:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_INPUT_PRICE_PER_MTOK: ${{ vars.LLM_INPUT_PRICE_PER_MTOK }}
@@ -113,9 +115,11 @@ jobs:
           IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
           REVIEW_PUBLIC_KEY: ${{ vars.REVIEW_PUBLIC_KEY }}
         run: |
-          args=(--max-cost "$MAX_COST_USD_INPUT" --deadline-minutes 30)
+          args=(--max-cost "$MAX_COST_USD_INPUT")
           if [ "$ASSIGNMENT_LANGUAGE" = "es" ]; then  # the script checks the ceiling and the approval again
-            args+=(--assignment-language es --approve-paid-run "$APPROVE_PAID_RUN")
+            args+=(--deadline-minutes 50 --assignment-language es --approve-paid-run "$APPROVE_PAID_RUN")
+          else
+            args+=(--deadline-minutes 30)
           fi
           python deploy/live_smoke.py "${args[@]}"
       - name: Tear down the stack and remove the key files (always, also after a failure, timeout or cancel)

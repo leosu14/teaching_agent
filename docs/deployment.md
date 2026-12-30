@@ -260,26 +260,29 @@ throwaway key; then once more with `--fail-after review`, which must fail and le
 the usual lesson. The learner's profile says English, so any fallback shows. A teacher assigns `nouns and articles` in
 Spanish; a learning cycle makes that assignment's lesson (not `POST /tasks`), and the learner answers its diagnostic;
 the teacher previews and approves it as above; in tutoring the learner gives a wrong answer, asks for a hint, asks
-something the lesson does not cover and then finishes; the evaluation is answered with a wrong answer among the others.
-The run fails unless the assignment, the cycle and the reading all say `es`. Its stack is the same temporary one: it
-upgrades and touches no existing deployment, and it is thrown away with its Spanish assignment, so the rule against
-rolling back past the first such assignment does not apply to it. It does apply to every lasting deployment.
+something the lesson does not cover and then finishes; the evaluation's last answer is wrong on purpose (it may ask only
+one question) and must be graded so. The run fails unless the assignment, the cycle and the reading all say `es`. Its
+stack is the same temporary one: it upgrades and touches no existing deployment, and it is thrown away with its Spanish
+assignment, so the rule against rolling back past the first such assignment does not apply to it. It does apply to every
+lasting deployment.
 
 **The rehearsal pays nobody.** CI's `deploy` job and `tests/e2e/test_live_smoke_flow.py` run it with `--mock`: mock
 providers, fake keys, and a failure unless the ledger names no provider but `mock` (`spend.providers` in the report).
 
-**The paid run needs a person's approval each time, and never costs more than 2.00 USD.** Do not start it before the
+**The paid run needs a person's approval each time, and is capped at 2.00 USD.** Do not start it before the
 upgrade instructions for assignment teaching languages (PR 112), the Spanish answer check (PR 114) and the video check
 for short slides (PR 115) are on `main` with green CI. Then, in Actions, `live-smoke`, Run workflow, branch `main`:
 
 1. `max_cost_usd`: `2.00` (more is refused), `assignment_language`: `es`.
 2. `approve_paid_run`: `APPROVE PAID SPANISH RUN`. Without the exact phrase nothing starts (exit code 2, before the keys
-   are written). Make the owner a required reviewer of the `staging` environment for a second gate.
+   are written). An approval covers one run: a re-run of it is refused. Make the owner a required reviewer of the
+   `staging` environment for a second gate.
 
-The workflow and the script (`SPANISH_CEILING_USD`) both refuse a higher ceiling. The script passes it to the API and the
-worker as `TA_BUDGET_TOTAL_MAX_COST_USD`, and reads back from the running configuration that it is set. The application
-reserves each call's highest cost against it before sending and refuses one that would pass it. A run the cap stops has
-failed: report it, do not raise the cap or start it again.
+The workflow and the script (`SPANISH_CEILING_USD`) both refuse a higher ceiling. The script passes it to the API and
+the worker as `TA_BUDGET_TOTAL_MAX_COST_USD`; the deployment check, with the same configuration, must name it. The
+application reserves each call's highest cost against it before sending and refuses one that would pass it. A run the
+cap stops has failed: report it, do not raise the cap or start it again. The amounts come from the configured prices, so
+check those ("Prices" below) before the run.
 
 **Checking the result.**
 

@@ -929,6 +929,7 @@ def test_the_workflow_gates_the_spanish_run_before_the_keys_are_written_and_ci_o
     assert gate < text.index("secrets.OPENAI_API_KEY }}") and "most = 2.0 if spanish else 5.0" in text
     assert f'!= "{live.SPANISH_APPROVAL}"' in text and "default: lesson" in text
     assert '--assignment-language es --approve-paid-run "$APPROVE_PAID_RUN"' in text
+    assert text.index('os.environ["GITHUB_RUN_ATTEMPT"] != "1"') < text.index("secrets.OPENAI_API_KEY }}")
     ci = workflow("ci.yml")
     assert "--mock --assignment-language es --max-cost 2.00" in ci and "--approve-paid-run" not in ci
     assert all("--mock" in line for line in ci.splitlines() if "live_smoke.py" in line and "--max-cost" in line)
@@ -955,19 +956,34 @@ class CycleGateway:
         return self._next("GET", path)
 
 
-def test_a_cycle_request_cut_off_by_the_gateway_is_read_until_it_settles_and_never_sent_twice(monkeypatch) -> None:
+def cycle_view(status, busy=None):
+    return {"cycle_id": "c1", "status": status, "busy_until": busy}
+
+
+def drive(gateway, path="/learning-cycles/c1/responses", cycle_id="c1", monkeypatch=None):
     monkeypatch.setattr(live.time, "sleep", lambda _s: None)
-
-    def view(status, busy=None):
-        return {"cycle_id": "c1", "status": status, "busy_until": busy}
-
     run = live.Run(mock=True, max_cost=2.0, keys=live.Keys({}), language="es", learner="l1")
-    cut = CycleGateway((504, {}), (200, view("RUNNING", "later")), (200, view("RUNNING")), (409, {}),
-                       (200, view("WAITING")))
-    assert live.drive_cycle(run, cut, "/learning-cycles/c1/responses", {}, {}, cycle_id="c1")["status"] == "WAITING"
+    return live.drive_cycle(run, gateway, path, {"client_response_id": "r1"}, {}, cycle_id=cycle_id)
+
+
+def test_a_cycle_request_cut_off_by_the_gateway_is_read_until_it_settles_then_replayed(monkeypatch) -> None:
+    cut = CycleGateway((504, {}), (200, cycle_view("RUNNING", "later")), (200, cycle_view("WAITING")),
+                       (200, cycle_view("WAITING")))
+    assert drive(cut, monkeypatch=monkeypatch)["status"] == "WAITING"
     assert cut.calls == ["POST /learning-cycles/c1/responses", "GET /learning-cycles/c1", "GET /learning-cycles/c1",
-                         "POST /learning-cycles/c1/resume", "GET /learning-cycles/c1"]
-    lost = CycleGateway(live.smoke.httpx.ReadTimeout("slow"), (200, []), (200, [{"cycle_id": "c1"}]),
-                        (200, view("BLOCKED")))
-    assert live.drive_cycle(run, lost, "/learners/l1/learning-cycles", {}, {})["status"] == "BLOCKED"
-    assert sum(c.startswith("POST") for c in lost.calls) == 1
+                         "POST /learning-cycles/c1/responses"]
+
+
+def test_a_response_that_never_reached_the_application_is_not_taken_for_progress(monkeypatch) -> None:
+    dropped = CycleGateway((502, {}), (200, cycle_view("WAITING")), (200, cycle_view("COMPLETED")))
+    assert drive(dropped, monkeypatch=monkeypatch)["status"] == "COMPLETED"
+    refused = CycleGateway((409, {"detail": "another"}))  # a conflict nobody expected is a failure, not a retry
+    with pytest.raises(AssertionError):
+        drive(refused, monkeypatch=monkeypatch)
+
+
+def test_a_lost_start_finds_its_cycle_and_sends_the_same_start_again(monkeypatch) -> None:
+    lost = CycleGateway(live.smoke.httpx.ReadTimeout("slow"), (200, []), (409, {}), (200, [{"cycle_id": "c1"}]),
+                        (200, cycle_view("BLOCKED")), (200, cycle_view("BLOCKED")))
+    assert drive(lost, "/learners/l1/learning-cycles", None, monkeypatch)["status"] == "BLOCKED"
+    assert [c for c in lost.calls if c.startswith("POST")] == ["POST /learners/l1/learning-cycles"] * 3

@@ -289,7 +289,25 @@ def test_the_spanish_assignment_is_taught_tutored_evaluated_and_sealed_without_a
     sheet = files["SPANISH_REVIEW.md"].decode()
     for line in ("no lo sé", "¿Me das una pista?", "¿Cuál es la capital de Australia?", "## Evaluation"):
         assert line in sheet, line
+    assert "completion_reason" in sheet and "learner: no lo sé" in sheet  # the closing summary, the wrong answer
+    assert sheet.index("¿Cuál es la capital") < sheet.rindex("**teacher") < sheet.index("## Evaluation")
     assert "Not reached" not in sheet and "SPANISH_REVIEW.md" in files["REVIEW.md"].decode()
+
+
+def test_the_dialogue_is_sealed_also_when_the_tutor_fails(in_process, monkeypatch) -> None:
+    run, _state, sealed_for, tmp_path = in_process
+    drive = live.drive_cycle
+
+    def failing(run_, c, path, body, *args, **kw):
+        assert (body or {}).get("client_response_id") != "session-2", "the tutor failed"
+        return drive(run_, c, path, body, *args, **kw)
+
+    monkeypatch.setattr(live, "drive_cycle", failing)
+    assert run(2.0, *SPANISH) == 1
+    [(_public, private)] = sealed_for
+    files = bundle.unseal(json.loads((tmp_path / "live-smoke-review.enc.json").read_text(encoding="utf-8")), private)
+    sheet = files["SPANISH_REVIEW.md"].decode()
+    assert "¿Me das una pista?" in sheet and "Not reached" in sheet
 
 
 @pytest.mark.parametrize("cap, tts_price", [(2.0, 4000.0), (0.10, 15.0)])

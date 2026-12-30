@@ -722,36 +722,42 @@ def best_answer(question: dict) -> str:
 
 def drive_cycle(run: Run, c, path: str, body: dict | None, headers: Mapping, *, cycle_id: str | None = None) -> dict:
     """POST to the learner's cycle and return it once it needs the learner, is blocked or has ended. The API runs the
-    cycle's lesson inside the request, which can outlast the gateway's read timeout: the cycle is then read until it
-    settles, and only one that nobody is driving is resumed (which repeats no work already done or paid for)."""
+    cycle's lesson inside the request, which can outlast the gateway's read timeout; an answer can also be lost before
+    or after the API got the request. So after a lost answer the cycle is read until it settles and the same request
+    is sent again: a start, a response (by its client_response_id) and a resume are each done once, however often they
+    are sent, and work already done or paid for is not repeated."""
     deadline = time.monotonic() + CYCLE_SECONDS
-    try:
-        r = c.post(path, json=body, headers=headers, timeout=CYCLE_REQUEST_SECONDS)
-        assert r.status_code in (200, 201, 502, 504), run.keys.redact(r.text)
-        view = record(run, r) if r.status_code in (200, 201) else None
-    except smoke.httpx.TimeoutException:
-        view = None
-    while view is None or view["status"] == "RUNNING" or view["busy_until"]:
+    lost = False
+    while True:
         assert time.monotonic() < deadline, "the learning cycle did not settle"
-        time.sleep(3)
-        if view is None and cycle_id is None:  # the start's answer was lost: the learner's only cycle is it
-            cycles = record(run, c.get(f"/learners/{run.learner}/learning-cycles", headers=headers))
-            if not cycles:
-                continue
-            cycle_id = cycles[0]["cycle_id"]
-        read = c.get(f"/learning-cycles/{cycle_id or view['cycle_id']}", headers=headers)
-        assert read.status_code == 200, run.keys.redact(read.text)
-        view = record(run, read)
-        if view["status"] == "RUNNING" and not view["busy_until"]:
-            try:
-                resumed = c.post(f"/learning-cycles/{view['cycle_id']}/resume", headers=headers,
-                                 timeout=CYCLE_REQUEST_SECONDS)
-            except smoke.httpx.TimeoutException:
-                continue
-            if resumed.status_code == 200:  # else: another request took it, or the gateway gave up; read it again
-                view = record(run, resumed)
-    assert answer_key_fields(view) == set(), answer_key_fields(view)
-    return view
+        view = None
+        try:
+            r = c.post(path, json=body, headers=headers, timeout=CYCLE_REQUEST_SECONDS)
+            # 409 after a lost answer: the first request is still being worked on
+            assert r.status_code in ((200, 201, 409, 502, 504) if lost else (200, 201, 502, 504)), \
+                run.keys.redact(r.text)
+            if r.status_code in (200, 201):
+                view = record(run, r)
+        except smoke.httpx.TransportError:  # timeouts included
+            pass
+        delivered = view is not None
+        while view is None or view["status"] == "RUNNING" or view["busy_until"]:
+            assert time.monotonic() < deadline, "the learning cycle did not settle"
+            time.sleep(3)
+            if view is None and cycle_id is None:  # the start's answer was lost: the learner's only cycle is it
+                cycles = record(run, c.get(f"/learners/{run.learner}/learning-cycles", headers=headers))
+                if not cycles:
+                    break  # not started yet, or the start never arrived
+                cycle_id = cycles[0]["cycle_id"]
+            read = c.get(f"/learning-cycles/{cycle_id or view['cycle_id']}", headers=headers)
+            assert read.status_code == 200, run.keys.redact(read.text)
+            view = record(run, read)
+            if view["status"] == "RUNNING" and not view["busy_until"]:
+                break  # nobody drives it: sending the request again does
+        if delivered and view["status"] != "RUNNING":
+            assert answer_key_fields(view) == set(), answer_key_fields(view)
+            return view
+        lost = True
 
 
 def cycle_lesson(run: Run, c, headers: Mapping) -> tuple[dict, dict]:
@@ -775,55 +781,66 @@ def cycle_lesson(run: Run, c, headers: Mapping) -> tuple[dict, dict]:
     return view, record(run, task)
 
 
-def tutoring(run: Run, c, cycle_id: str, headers: Mapping) -> dict:
+def tutoring(run: Run, c, cycle_id: str, headers: Mapping, keep) -> dict:
     """The released lesson's session, through the cycle: a wrong answer, a request for a hint, a question the lesson
-    does not cover, then right answers until it ends (the learner stops it after SESSION_ANSWERS). Returns the cycle
-    and the dialogue as the learner saw it."""
-    view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/resume", None, headers, cycle_id=cycle_id)
+    does not cover, then right answers until it ends (the learner stops it after SESSION_ANSWERS). `keep` gets the
+    dialogue as stored, the tutor's closing words included, also when the session failed. Returns the cycle."""
     planned = [("answer", "no lo sé"), ("question", "¿Me das una pista?"),
                ("question", "¿Cuál es la capital de Australia?")]
-    dialogue: list[dict] = []
+    choices: dict[str, list[str]] = {}
     answered = 0
-    for n in range(40):
-        if view["status"] != "WAITING":
-            break
-        prompt = view["prompt"]
-        assert prompt["kind"] == "SESSION_QUESTION", prompt["kind"]
-        dialogue += [{"speaker": "teacher", "text": t["content"]} for t in prompt["teacher_turns"]]
-        dialogue.append({"speaker": "question", "text": prompt["question"]["prompt"],
-                         "choices": prompt["question"]["choices"]})
-        if planned:
-            kind, said = planned.pop(0)
-        elif answered < SESSION_ANSWERS:
-            kind, said = "answer", best_answer(prompt["question"])
-        else:
-            kind, said = "stop", "Quiero terminar aquí."
-        answered += kind == "answer"
-        dialogue.append({"speaker": "learner", "kind": kind, "text": said})
-        view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/responses",
-                           {"client_response_id": f"session-{n}", "kind": kind, "answer": said}, headers,
-                           cycle_id=cycle_id)
-    assert view["status"] == "COMPLETED", (view["status"], view["failure"])
-    assert not planned and view["language"] == run.language, (planned, view["language"])
-    return {"cycle": view, "dialogue": dialogue, "session_id": view["steps"][1]["child_id"]}
+    session_id = None
+    try:
+        view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/resume", None, headers, cycle_id=cycle_id)
+        for n in range(40):
+            session_id = view["steps"][1]["child_id"]
+            if view["status"] != "WAITING":
+                break
+            question = view["prompt"]["question"]
+            assert view["prompt"]["kind"] == "SESSION_QUESTION", view["prompt"]["kind"]
+            choices[question["turn_id"]] = question["choices"]
+            if planned:
+                kind, said = planned.pop(0)
+            elif answered < SESSION_ANSWERS:
+                kind, said = "answer", best_answer(question)
+            else:
+                kind, said = "stop", "Quiero terminar aquí."
+            answered += kind == "answer"
+            view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/responses",
+                               {"client_response_id": f"session-{n}", "kind": kind, "answer": said}, headers,
+                               cycle_id=cycle_id)
+        assert view["status"] == "COMPLETED", (view["status"], view["failure"])
+        assert not planned and view["language"] == run.language, (planned, view["language"])
+    finally:
+        if session_id is not None:
+            stored = c.get(f"/teaching-sessions/{session_id}", headers=headers)
+            if stored.status_code == 200:
+                keep(record(run, stored), choices)
+    session = record(run, stored)
+    assert answer_key_fields(session) == set(), answer_key_fields(session)
+    heard = [t["content"] for t in session["turns"] if t["speaker"] == "LEARNER"]
+    assert "¿Me das una pista?" in heard and "¿Cuál es la capital de Australia?" in heard, "a turn never arrived"
+    return view
 
 
 def evaluation(run: Run, c, lesson_task_id: str, headers: Mapping) -> dict:
-    """The lesson's evaluation, run by the worker: the first question answered as well as the learner can, the second
-    wrongly, the others as well as they can. Returns the questions, the answers and the task."""
+    """The lesson's evaluation, run by the worker: the last question (the application may ask only one) is answered
+    wrongly, the others as well as the learner can. Returns the questions, the answers and the task."""
     started = c.post(f"/tasks/{lesson_task_id}/evaluation", json={}, headers=headers)
     assert started.status_code == 202, run.keys.redact(started.text)
     task = smoke.poll_task(c, record(run, started)["task_id"], headers, timeout=600)
     assert task["status"] == "WAITING", run.keys.redact(json.dumps(task)[:2000])
     questions = task["waiting"]["prompt"]["questions"]
-    answers = [{"question_id": q["question_id"], "answer": "no lo sé" if i == 1 else best_answer(q)}
-               for i, q in enumerate(questions)]
+    answers = [{"question_id": q["question_id"], "answer": "no lo sé" if i == len(questions) else best_answer(q)}
+               for i, q in enumerate(questions, start=1)]
     sent = c.post(f"/tasks/{task['task_id']}/answers", json={"answers": answers}, headers=headers)
     assert sent.status_code == 202, run.keys.redact(sent.text)
     task = smoke.poll_task(c, task["task_id"], headers, timeout=600)
     run.responses.append(json.dumps(task))
     assert task["status"] == "COMPLETED", run.keys.redact(json.dumps(task)[:2000])
     assert answer_key_fields(questions) == set(), answer_key_fields(questions)
+    score = (task["result"] or {}).get("score")
+    assert score is not None and score < 1, f"a wrong evaluation answer was not graded as wrong: score {score}"
     return {"questions": questions, "answers": answers, "task": task}
 
 
@@ -870,19 +887,20 @@ SPANISH_CHECKS = (
     "No hint, reply or feedback gives an open question's answer away, also not the short words (el, la, los, un...).",
     "Hints are useful: the tutor did not avoid the topic to keep a short word out.",
     "The question the lesson does not cover is answered or set aside in Spanish, and the tutor returns to the lesson.",
-    "Right, wrong and free-text evaluation answers are graded correctly.")
+    "Every evaluation answer below is graded correctly (the last one is wrong on purpose), with useful feedback.")
 
 
-def spanish_sheet(dialogue: list[dict], evaluated: dict | None) -> str:
+def spanish_sheet(session: dict, choices: dict[str, list[str]], evaluated: dict | None) -> str:
     """SPANISH_REVIEW.md: the tutoring and the evaluation as the learner saw them, and what a person must judge."""
     lines = ["# Spanish assignment: tutoring and evaluation", "",
              "The run checked the language setting. Whether the text is good Spanish needs a reader: the Spanish run is "
              "not a pass until every line below is ticked.", "", *[f"- [ ] {c}" for c in SPANISH_CHECKS], "",
              "## Tutoring", ""]
-    for turn in dialogue:
-        choices = f" ({' / '.join(turn['choices'])})" if turn.get("choices") else ""
-        lines += [f"**{turn['speaker']}{' (' + turn['kind'] + ')' if turn.get('kind') else ''}:** "
-                  f"{turn['text']}{choices}", ""]
+    for turn in session["turns"]:
+        offered = f" ({' / '.join(choices[turn['turn_id']])})" if choices.get(turn["turn_id"]) else ""
+        lines += [f"**{turn['speaker'].lower()} ({turn['turn_type'].lower()}):** {turn['content']}{offered}", ""]
+    if session.get("summary"):
+        lines += ["Summary:", "", "```json", json.dumps(session["summary"], indent=2, ensure_ascii=False), "```", ""]
     lines += ["## Evaluation", ""]
     if evaluated is None:
         return "\n".join([*lines, "Not reached.", ""])
@@ -1076,16 +1094,22 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             if cycle is None:
                 session_id, result = grade_one_answer(run, c, task_id, me)
             else:
-                spoken = tutoring(run, c, cycle["cycle_id"], me)
-                session_id, result = spoken["session_id"], {"answer_outcome": spoken["cycle"]["outcome"]["result"]}
-                bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(spoken["dialogue"], None).encode()
-                seal_lesson(run, bundle_files, preview, sealed_release)  # a failed evaluation still leaves it
+                spoken: list = []
+
+                def keep(session: dict, choices: dict[str, list[str]]) -> None:
+                    """Seal the dialogue at once: a failure later in the run, or of the tutor, still leaves it."""
+                    spoken[:] = [session, choices]
+                    bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(session, choices, None).encode()
+                    seal_lesson(run, bundle_files, preview, sealed_release)
+
+                cycle = tutoring(run, c, cycle["cycle_id"], me, keep)
+                session_id, result = spoken[0]["session_id"], {"answer_outcome": cycle["outcome"]["result"]}
         if cycle is not None:
             with timed(run, "evaluation"):
                 evaluated = evaluation(run, c, task_id, me)
-            bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(spoken["dialogue"], evaluated).encode()
+            bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(*spoken, evaluated).encode()
             run.report["languages"] = {"assignment": run.report["assignment"]["teaching_language"],
-                                       "cycle": spoken["cycle"]["language"], "reading": reading["language"],
+                                       "cycle": cycle["language"], "reading": reading["language"],
                                        "profile": profile["preferences"]["language_of_instruction"]}
         stop_if(run, "grade")
 
