@@ -260,11 +260,11 @@ throwaway key; then once more with `--fail-after review`, which must fail and le
 the usual lesson. The learner's profile says English, so any fallback shows. A teacher assigns `nouns and articles` in
 Spanish; a learning cycle makes that assignment's lesson (not `POST /tasks`), and the learner answers its diagnostic;
 the teacher previews and approves it as above; in tutoring the learner gives a wrong answer, asks for a hint, asks
-something the lesson does not cover and then finishes; the evaluation's last answer is wrong on purpose (it may ask only
-one question) and must be graded so. The run fails unless the assignment, the cycle and the reading all say `es`. Its
-stack is the same temporary one: it upgrades and touches no existing deployment, and it is thrown away with its Spanish
-assignment, so the rule against rolling back past the first such assignment does not apply to it. It does apply to every
-lasting deployment.
+something the lesson does not cover and then finishes; one evaluation answer is wrong on purpose and must not be graded
+`CORRECT` (if every question lists choices, the learner may have to guess: the review sheet says so). The run fails
+unless the assignment, the cycle and the reading all say `es`. Its stack is the same temporary one: it upgrades and
+touches no existing deployment, and it is thrown away with its Spanish assignment, so the rule against rolling back past
+the first such assignment does not apply to it. It does apply to every lasting deployment.
 
 **The rehearsal pays nobody.** CI's `deploy` job and `tests/e2e/test_live_smoke_flow.py` run it with `--mock`: mock
 providers, fake keys, and a failure unless the ledger names no provider but `mock` (`spend.providers` in the report).
@@ -289,7 +289,8 @@ check those ("Prices" below) before the run.
 1. The run is green, with `live smoke: torn down` and `live smoke: clean` in its last steps.
 2. `live-smoke-report.json`: `status` is `PASSED`, `languages` is `es` for `assignment`, `cycle` and `reading` and `en`
    for `profile`, `spend.total_usd` is at most `2.00`, `spend.entries_still_reserved` is `0`, `leaks` and
-   `cleanup_errors` are empty.
+   `cleanup_errors` are empty. `evaluation` holds the outcome of each answer and of the wrong one; `UNCERTAIN` means the
+   grader was not sure enough, which the reviewer judges.
 3. Open `live-smoke-review` as in "The human review" and read `REVIEW.md` (the lesson) and `SPANISH_REVIEW.md` (the
    tutoring, the evaluation and what to judge: good Spanish, and no hint that gives an answer away). The script checks
    the language setting, not the writing: the run is a pass only once a person has read both.

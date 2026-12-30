@@ -724,10 +724,11 @@ def drive_cycle(run: Run, c, path: str, body: dict | None, headers: Mapping, *, 
     """POST to the learner's cycle and return it once it needs the learner, is blocked or has ended. The API runs the
     cycle's lesson inside the request, which can outlast the gateway's read timeout; an answer can also be lost before
     or after the API got the request. So after a lost answer the cycle is read until it settles and the same request
-    is sent again: a start, a response (by its client_response_id) and a resume are each done once, however often they
-    are sent, and work already done or paid for is not repeated."""
+    is sent again: a start and a response (by its client_response_id) are each done once however often they are sent,
+    and a resume goes on from where the cycle stands; work already done or paid for is not repeated. A cycle
+    that refuses the repeated request because it has ended, or stays blocked, is returned as it is."""
     deadline = time.monotonic() + CYCLE_SECONDS
-    lost = False
+    lost, refusals = False, 0
     while True:
         assert time.monotonic() < deadline, "the learning cycle did not settle"
         view = None
@@ -736,6 +737,7 @@ def drive_cycle(run: Run, c, path: str, body: dict | None, headers: Mapping, *, 
             # 409 after a lost answer: the first request is still being worked on
             assert r.status_code in ((200, 201, 409, 502, 504) if lost else (200, 201, 502, 504)), \
                 run.keys.redact(r.text)
+            refusals = refusals + 1 if r.status_code == 409 else 0
             if r.status_code in (200, 201):
                 view = record(run, r)
         except smoke.httpx.TransportError:  # timeouts included
@@ -744,17 +746,28 @@ def drive_cycle(run: Run, c, path: str, body: dict | None, headers: Mapping, *, 
         while view is None or view["status"] == "RUNNING" or view["busy_until"]:
             assert time.monotonic() < deadline, "the learning cycle did not settle"
             time.sleep(3)
-            if view is None and cycle_id is None:  # the start's answer was lost: the learner's only cycle is it
-                cycles = record(run, c.get(f"/learners/{run.learner}/learning-cycles", headers=headers))
+            find = view is None and cycle_id is None  # the start's answer was lost: the learner's only cycle is it
+            try:
+                read = c.get(f"/learners/{run.learner}/learning-cycles" if find else
+                             f"/learning-cycles/{cycle_id or view['cycle_id']}", headers=headers)
+            except smoke.httpx.TransportError:
+                continue
+            if read.status_code in (502, 504):
+                continue
+            assert read.status_code == 200, run.keys.redact(read.text)
+            if find:
+                cycles = record(run, read)
                 if not cycles:
                     break  # not started yet, or the start never arrived
                 cycle_id = cycles[0]["cycle_id"]
-            read = c.get(f"/learning-cycles/{cycle_id or view['cycle_id']}", headers=headers)
-            assert read.status_code == 200, run.keys.redact(read.text)
+                continue
             view = record(run, read)
             if view["status"] == "RUNNING" and not view["busy_until"]:
                 break  # nobody drives it: sending the request again does
-        if delivered and view["status"] != "RUNNING":
+        settled = view is not None and (delivered and view["status"] != "RUNNING"
+                                        or refusals and view["status"] in ("COMPLETED", "FAILED", "CANCELLED")
+                                        or refusals >= 10 and view["status"] == "BLOCKED")
+        if settled:
             assert answer_key_fields(view) == set(), answer_key_fields(view)
             return view
         lost = True
@@ -823,25 +836,57 @@ def tutoring(run: Run, c, cycle_id: str, headers: Mapping, keep) -> dict:
     return view
 
 
+def wrong_answer(questions: list[dict]) -> tuple[str, str, bool]:
+    """The question to answer wrongly, the answer, and whether it is certainly wrong: the last question that takes a
+    free answer. A choice must be one of those listed, so with choices only it is sure only for a known question."""
+    for q in reversed(questions):
+        if not q.get("choices"):
+            return q["question_id"], "no lo sé", True
+    for q in reversed(questions):
+        right = known_answers().get(q["prompt"])
+        others = [choice for choice in q["choices"] if choice != right]
+        if right in q["choices"] and others:
+            return q["question_id"], others[0], True
+    return questions[-1]["question_id"], questions[-1]["choices"][-1], False
+
+
 def evaluation(run: Run, c, lesson_task_id: str, headers: Mapping) -> dict:
-    """The lesson's evaluation, run by the worker: the last question (the application may ask only one) is answered
-    wrongly, the others as well as the learner can. Returns the questions, the answers and the task."""
+    """The lesson's evaluation, run by the worker: one question (the application may ask only one) is answered
+    wrongly, the others as well as the learner can. Returns the questions, the answers, the task, each answer's stored
+    grade as the learner may read it, and the wrong answer; `check_wrong_answer` judges that one."""
     started = c.post(f"/tasks/{lesson_task_id}/evaluation", json={}, headers=headers)
     assert started.status_code == 202, run.keys.redact(started.text)
     task = smoke.poll_task(c, record(run, started)["task_id"], headers, timeout=600)
     assert task["status"] == "WAITING", run.keys.redact(json.dumps(task)[:2000])
     questions = task["waiting"]["prompt"]["questions"]
-    answers = [{"question_id": q["question_id"], "answer": "no lo sé" if i == len(questions) else best_answer(q)}
-               for i, q in enumerate(questions, start=1)]
+    wrong_id, wrong, certain = wrong_answer(questions)
+    answers = [{"question_id": q["question_id"], "answer": wrong if q["question_id"] == wrong_id else best_answer(q)}
+               for q in questions]
     sent = c.post(f"/tasks/{task['task_id']}/answers", json={"answers": answers}, headers=headers)
     assert sent.status_code == 202, run.keys.redact(sent.text)
     task = smoke.poll_task(c, task["task_id"], headers, timeout=600)
     run.responses.append(json.dumps(task))
     assert task["status"] == "COMPLETED", run.keys.redact(json.dumps(task)[:2000])
     assert answer_key_fields(questions) == set(), answer_key_fields(questions)
-    score = (task["result"] or {}).get("score")
-    assert score is not None and score < 1, f"a wrong evaluation answer was not graded as wrong: score {score}"
-    return {"questions": questions, "answers": answers, "task": task}
+    grades = {}
+    for body in smoke.sql(f"SELECT body FROM assessment_attempts WHERE learner_id = {smoke.literal(run.learner)};"):
+        attempt = json.loads(body)
+        if attempt["task_id"] == task["task_id"]:
+            grade = c.get(f"/assessment-attempts/{attempt['attempt_id']}/grade", headers=headers)
+            assert grade.status_code == 200, run.keys.redact(grade.text)
+            grades[attempt["source_ref"]] = record(run, grade)
+    assert set(grades) == {q["question_id"] for q in questions}, "an evaluation answer has no stored grade"
+    run.report["evaluation"] = {"outcomes": [grades[q["question_id"]]["outcome"] for q in questions],
+                                "wrong_answer_outcome": grades[wrong_id]["outcome"], "wrong_answer_certain": certain}
+    return {"questions": questions, "answers": answers, "task": task, "grades": grades,
+            "wrong_id": wrong_id, "certain": certain}
+
+
+def check_wrong_answer(evaluated: dict) -> None:
+    """The wrong answer's own grade, not the score: an UNCERTAIN answer is not counted in that. UNCERTAIN is a
+    correct run (the grader was not sure enough), and the reviewer sees it."""
+    outcome = evaluated["grades"][evaluated["wrong_id"]]["outcome"]
+    assert not evaluated["certain"] or outcome != "CORRECT", "a wrong evaluation answer was graded as correct"
 
 
 def write_review_bundle(run: Run, files: dict[str, bytes]) -> None:
@@ -887,7 +932,7 @@ SPANISH_CHECKS = (
     "No hint, reply or feedback gives an open question's answer away, also not the short words (el, la, los, un...).",
     "Hints are useful: the tutor did not avoid the topic to keep a short word out.",
     "The question the lesson does not cover is answered or set aside in Spanish, and the tutor returns to the lesson.",
-    "Every evaluation answer below is graded correctly (the last one is wrong on purpose), with useful feedback.")
+    "Every evaluation answer below is graded correctly, with useful feedback.")
 
 
 def spanish_sheet(session: dict, choices: dict[str, list[str]], evaluated: dict | None) -> str:
@@ -906,8 +951,13 @@ def spanish_sheet(session: dict, choices: dict[str, list[str]], evaluated: dict 
         return "\n".join([*lines, "Not reached.", ""])
     said = {a["question_id"]: a["answer"] for a in evaluated["answers"]}
     for q in evaluated["questions"]:
-        lines += [f"- {q['prompt']}", f"  - learner: {said[q['question_id']]}"]
-    return "\n".join([*lines, "", "Result, with the feedback:", "", "```json",
+        qid, grade = q["question_id"], evaluated["grades"][q["question_id"]]
+        note = ("" if qid != evaluated["wrong_id"] else " (wrong on purpose)" if evaluated["certain"] else
+                " (a guess among the choices: check whether it is right)")
+        feedback = " ".join(filter(None, [grade["feedback"]["explanation"], *grade["feedback"]["errors"]]))
+        lines += [f"- {q['prompt']}" + (f" ({' / '.join(q['choices'])})" if q.get("choices") else ""),
+                  f"  - learner: {said[qid]}{note}", f"  - graded: {grade['outcome']}", f"  - feedback: {feedback}"]
+    return "\n".join([*lines, "", "Result:", "", "```json",
                       json.dumps(evaluated["task"]["result"], indent=2, ensure_ascii=False), "```", ""])
 
 
@@ -1108,6 +1158,8 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             with timed(run, "evaluation"):
                 evaluated = evaluation(run, c, task_id, me)
             bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(*spoken, evaluated).encode()
+            seal_lesson(run, bundle_files, preview, sealed_release)  # before the check, so a failure can be read
+            check_wrong_answer(evaluated)
             run.report["languages"] = {"assignment": run.report["assignment"]["teaching_language"],
                                        "cycle": cycle["language"], "reading": reading["language"],
                                        "profile": profile["preferences"]["language_of_instruction"]}

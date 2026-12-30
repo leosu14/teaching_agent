@@ -725,7 +725,7 @@ def test_the_reviewer_opens_the_bundle_into_an_empty_folder(tmp_path, capsys) ->
     key_file.write_bytes(reviewer().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                   serialization.NoEncryption()))
     sealed = tmp_path / "live-smoke-review.enc.json"
-    sealed.write_text(json.dumps(bundle.seal({"REVIEW.md": b"# Hola", "images/a.png": b"png"},
+    sealed.write_text(json.dumps(bundle.seal({"REVIEW.md": "# Hola".encode(), "images/a.png": b"png"},
                                              reviewer().public_key())))
     out = tmp_path / "review"
     assert bundle.main(["open", str(sealed), "--private-key", str(key_file), "--out", str(out)]) == 0
@@ -987,3 +987,37 @@ def test_a_lost_start_finds_its_cycle_and_sends_the_same_start_again(monkeypatch
                         (200, cycle_view("BLOCKED")), (200, cycle_view("BLOCKED")))
     assert drive(lost, "/learners/l1/learning-cycles", None, monkeypatch)["status"] == "BLOCKED"
     assert [c for c in lost.calls if c.startswith("POST")] == ["POST /learners/l1/learning-cycles"] * 3
+
+
+def test_an_ended_cycle_that_refuses_the_repeated_request_is_returned_at_once(monkeypatch) -> None:
+    ended = CycleGateway((504, {}), (200, cycle_view("FAILED")), (409, {}), (200, cycle_view("FAILED")))
+    assert drive(ended, monkeypatch=monkeypatch)["status"] == "FAILED" and ended.steps == []
+    # a cycle that still waits did not get the response: it is sent until it is taken
+    waits = CycleGateway((504, {}), (200, cycle_view("WAITING")), (409, {}), (200, cycle_view("WAITING")),
+                         (200, cycle_view("COMPLETED")))
+    assert drive(waits, monkeypatch=monkeypatch)["status"] == "COMPLETED"
+
+
+def test_a_lost_read_of_the_cycle_is_read_again(monkeypatch) -> None:
+    flaky = CycleGateway((504, {}), live.smoke.httpx.ReadTimeout("slow"), (502, {}), (200, cycle_view("WAITING")),
+                         (200, cycle_view("WAITING")))
+    assert drive(flaky, monkeypatch=monkeypatch)["status"] == "WAITING" and flaky.steps == []
+
+
+def test_the_wrong_evaluation_answer_is_one_the_application_accepts(monkeypatch) -> None:
+    monkeypatch.setattr(live, "known_answers", lambda: {"known": "la"})
+    free, known, unknown = ({"question_id": "f", "prompt": "p", "choices": []},
+                            {"question_id": "k", "prompt": "known", "choices": ["la", "el"]},
+                            {"question_id": "u", "prompt": "new", "choices": ["un", "una"]})
+    assert live.wrong_answer([free, known, unknown]) == ("f", "no lo sé", True)
+    assert live.wrong_answer([known, unknown]) == ("k", "el", True)
+    assert live.wrong_answer([unknown]) == ("u", "una", False)
+
+
+def test_only_a_certainly_wrong_answer_graded_correct_fails_the_run() -> None:
+    def check(outcome, certain=True):
+        live.check_wrong_answer({"grades": {"q": {"outcome": outcome}}, "wrong_id": "q", "certain": certain})
+
+    check("INCORRECT"), check("UNCERTAIN"), check("CORRECT", certain=False)
+    with pytest.raises(AssertionError):
+        check("CORRECT")

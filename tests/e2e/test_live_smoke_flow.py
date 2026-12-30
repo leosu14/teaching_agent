@@ -28,7 +28,9 @@ from sqlalchemy import text
 
 from app.api.app import create_app
 from app.api.auth import ROLES, AuthenticationFailed, Principal
+from app.assessment.engine import AssessmentEngine
 from app.config.settings import REPO_ROOT
+from app.providers.llm import mock_responders
 from app.providers.tts.mock import MockTTSProvider
 from tests.auth import drain
 from tests.e2e import test_run_cap_api
@@ -291,7 +293,47 @@ def test_the_spanish_assignment_is_taught_tutored_evaluated_and_sealed_without_a
         assert line in sheet, line
     assert "completion_reason" in sheet and "learner: no lo sé" in sheet  # the closing summary, the wrong answer
     assert sheet.index("¿Cuál es la capital") < sheet.rindex("**teacher") < sheet.index("## Evaluation")
+    assert "learner: no lo sé (wrong on purpose)\n  - graded: INCORRECT" in sheet
+    assert r["evaluation"]["wrong_answer_outcome"] == "INCORRECT" and r["evaluation"]["wrong_answer_certain"] is True
     assert "Not reached" not in sheet and "SPANISH_REVIEW.md" in files["REVIEW.md"].decode()
+
+
+def ask_in_the_evaluation(monkeypatch, change) -> None:
+    assess = mock_responders._assess
+
+    def changed(prompt):
+        sheet = assess(prompt)
+        questions = change(sheet.assessment.questions)
+        plan = sheet.assessment.model_copy(update={"questions": questions, "total_points": float(len(questions))})
+        return sheet.model_copy(update={"assessment": plan})
+
+    monkeypatch.setattr(mock_responders, "_assess", changed)
+
+
+def test_an_evaluation_of_choices_only_passes_and_says_the_answer_is_a_guess(in_process, monkeypatch) -> None:
+    run, _state, sealed_for, tmp_path = in_process
+    ask_in_the_evaluation(monkeypatch, lambda qs: [
+        q.model_copy(update={"kind": "multiple_choice", "prompt": "¿Cuál?", "choices": [q.expected_answer, "zzz"]})
+        for q in qs])
+    assert run(2.0, *SPANISH) == 0
+    assert report(tmp_path)["evaluation"]["wrong_answer_certain"] is False
+    [(_public, private)] = sealed_for
+    files = bundle.unseal(json.loads((tmp_path / "live-smoke-review.enc.json").read_text(encoding="utf-8")), private)
+    assert "learner: zzz (a guess among the choices" in files["SPANISH_REVIEW.md"].decode()
+
+
+def test_an_uncertain_grade_of_the_wrong_answer_is_a_correct_run(in_process, monkeypatch) -> None:
+    run, _state, _sealed_for, tmp_path = in_process
+    ask_in_the_evaluation(monkeypatch, lambda qs: [
+        *qs, qs[0].model_copy(update={"question_id": "explain", "kind": "free_text", "prompt": "Explica."})])
+    grade = AssessmentEngine.grade
+
+    async def unsure(self, item, rubric, answer, **kw):
+        return await grade(self, item, rubric, answer, **({**kw, "grader": None} if item.prompt == "Explica." else kw))
+
+    monkeypatch.setattr(AssessmentEngine, "grade", unsure)
+    assert run(2.0, *SPANISH) == 0
+    assert report(tmp_path)["evaluation"]["wrong_answer_outcome"] == "UNCERTAIN"
 
 
 def test_the_dialogue_is_sealed_also_when_the_tutor_fails(in_process, monkeypatch) -> None:
