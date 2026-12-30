@@ -107,6 +107,59 @@ def test_giving_the_answer_away_is_still_a_leak(answer, prompt, text) -> None:
     assert es(text, answer, prompt)
 
 
+PROMPTS = {
+    "más": "Complete: Ana es ___ alta que Luis.", "que": "Complete: El chico ___ vive aquí es mi primo.",
+    "es": "Complete: Mi profesor ___ muy simpático. (ser/estar)", "está": "Complete: Hoy la sopa ___ fría.",
+    "son": "Complete: Ellos ___ médicos.", "hay": "Complete: ___ dos sillas en la cocina.",
+    "cómo": "Complete: ¿___ te llamas?", "por": "Complete: Compré el libro ___ diez euros.",
+    "para": "Complete: Este regalo es ___ ti.", "la": "Write the definite article: ___ casa",
+    "a": "Complete: Nosotros vamos ___ bailar.", "le": "Complete: ___ doy un regalo a mi madre.",
+    "mis": "Complete: ___ hermanos viven en Lima."}
+
+
+@pytest.mark.parametrize("answer", PROMPTS)
+@pytest.mark.parametrize("hint", [
+    "La respuesta es {}.", "La palabra que falta es {}.", "Usa {} porque encaja.", "Usa {} para completar la frase.",
+    "Escribe {} en el hueco.", "Necesitas {} aquí.", "Aquí va {} porque encaja.", "La opción {} es la correcta."])
+def test_naming_any_function_word_without_quotes_is_a_leak(answer, hint) -> None:
+    assert reveals(hint.format(answer), [answer], language="es", prompts={answer: [PROMPTS[answer]]})
+
+
+@pytest.mark.parametrize("answer,text", [
+    ("más", "Para comparar usamos más."), ("más", "Se forma con más + adjetivo + que."),
+    ("más", "Falta el adverbio más delante del adjetivo."), ("más", "Se forma con más y que."),
+    ("que", "Usa el pronombre relativo que para unir las frases."), ("que", "Recuerda: que se usa para personas."),
+    ("es", "Usa es porque es una característica permanente."), ("es", "Confunde es con está."),
+    ("es", "La forma es va con él o ella."), ("es", "Él es simpático."),
+    ("está", "Aquí necesitas está y no es."), ("está", "La sopa hoy está muy fría."),
+    ("son", "La forma son corresponde a ellos."), ("hay", "Usa hay para expresar existencia."),
+    ("hay", "En la cocina hay sillas."), ("hay", "La palabra hay sirve para singular y plural."),
+    ("cómo", "Usa cómo para preguntar por la manera."), ("cómo", "Se pregunta con cómo cuando no lo sabes."),
+    ("por", "Por expresa precio."), ("por", "Por se usa con precios."), ("por", "Usa por si hablamos de un precio."),
+    ("por", "Lo compré por 10 euros."), ("para", "Para indica el destinatario."),
+    ("para", "Usa para cuando hay un destinatario."), ("para", "Usa para siempre que haya un destinatario."),
+    ("la", "La se usa con nombres femeninos."), ("la", "El artículo definido la se usa con femeninos."),
+    ("la", "El pronombre femenino la sustituye a María."), ("la", "La bonita casa."),
+    ("la", "Pon la junto al nombre."), ("a", "La estructura es ir a + infinitivo."),
+    ("le", "Le se usa para una persona."), ("mis", "Mis se usa con plurales.")])
+def test_words_said_about_or_used_like_the_answer_are_leaks(answer, text) -> None:
+    assert reveals(text, [answer], language="es", prompts={answer: [PROMPTS[answer]]})
+
+
+@pytest.mark.parametrize("answer,prompt,text", [
+    ("se", "Which pronoun replaces 'le' before 'lo': se or le?", "Se lo doy."),
+    ("la", "¿Qué artículo definido lleva «casa»?", "Piensa en la casa de tu abuela."),
+    ("por", "¿Qué preposición usamos con «gracias»?", "Gracias por tu ayuda."),
+    ("la", "___", "Piensa en la mesa."), ("la", "___ (casa)", "La casa es grande."),
+    ("la", "[ ] casa", "La casa es grande."), ("la", "_ _ _ casa", "La casa es grande."),
+    ("No", "¿Es 9 un número primo?", "El 9 no es un número primo."), ("no", "La ballena ___ es un pez.", "No es un pez."),
+    ("O", "El símbolo del oxígeno es ___ en la tabla.", "En H2O, la O representa el oxígeno."),
+    ("A", "La zanahoria tiene vitamina ___ en su raíz.", "La vitamina A ayuda a la vista."),
+    ("y", "El eje vertical es ___ en la gráfica.", "Mira el eje y con calma.")])
+def test_no_usable_blank_or_another_subject_is_strict(answer, prompt, text) -> None:
+    assert reveals(text, [answer], language="es", prompts={answer: [prompt]})
+
+
 def test_letters_inside_longer_words_were_never_a_match() -> None:
     for text in ("Escuela, sala, lado.", "Modelo papel del hotel.", "Donde, grande, dentro.", "Casa, agua."):
         for answer in ("la", "el", "de", "a"):

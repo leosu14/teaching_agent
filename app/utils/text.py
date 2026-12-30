@@ -28,8 +28,8 @@ def reveals(text: str, answers: Iterable[str], *, language: str | None = None,
     for answer in answers:
         key = normalize(answer)
         asked = (prompts or {}).get(answer)
-        if spanish and asked and key in FUNCTION_WORDS:
-            if gives_away(text, key, asked):
+        if spanish and asked and key in FUNCTION_WORDS and not (len(key) == 1 and answer.isupper()):
+            if gives_away(text, key, asked) is not False:  # None: it cannot tell
                 return True
         elif key and f" {key} " in haystack:
             return True

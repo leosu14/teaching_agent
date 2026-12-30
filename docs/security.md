@@ -400,12 +400,13 @@ Ownership is the lesson's (a teacher reads their learner's, like every GET). Res
 `reveals()` matches whole words, so a paraphrase or translation is not caught; a question opened after the learner
 loaded the reading does not change a page already shown (the app reloads the reading each time it is opened).
 
-**Short Spanish answers.** "la", "a" or "que" can be the answer to a blank and are also in most Spanish sentences.
-In Spanish text, where the question is known, such a function word (`app/utils/mentions.py`) counts as stated when it
-is quoted, marked, in capitals, named ("el artículo la"), left without what must follow it ("se usa la.", "usa la con
-..."), or used beside the same neighbour as in the question ("___ casa": "la casa"). Its ordinary use elsewhere does
-not count, so an example with another word ("la mesa") passes; before, hints in Spanish were refused and the
-session could stop. Every other answer, language and unknown question, and the images' check, count any whole word.
+**Short Spanish answers.** "la", "por" or "que" can be the answer to a blank and are also in most Spanish sentences.
+In Spanish text, for a question with a blank and a word beside it, such a function word (`app/utils/mentions.py`)
+counts as stated when it is quoted, marked, in capitals, named ("el artículo la", "usa por porque...", "la respuesta
+es la."), said something about ("por indica la causa"), or used beside the question's own words ("___ casa": "la
+casa"). Its ordinary use elsewhere does not count; before, hints in Spanish were refused and the session could stop.
+Every other answer (also "no", "y" and letters), language and question, and the images' check, count any whole word.
+Two limits: these are word patterns, not a grammar, and an example with other words ("la mesa", "voy a comer") passes.
 
 ## Artifact content
 
