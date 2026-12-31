@@ -420,6 +420,16 @@ Ownership is the lesson's (a teacher reads their learner's, like every GET). Res
 `reveals()` matches whole words, so a paraphrase or translation is not caught; a question opened after the learner
 loaded the reading does not change a page already shown (the app reloads the reading each time it is opened).
 
+**Short Spanish answers.** "la", "por" or "que" can be the answer to a blank and are also in most Spanish sentences.
+In Spanish text, for a question with a blank and a word beside it, the articles, possessives, "lo", "se", "es", "que"
+and the short prepositions (`FUNCTION_WORDS`, `app/utils/mentions.py`) count as stated when quoted, marked, in
+capitals, named ("el artículo la", "usa por porque...", "la respuesta es la."), said something about ("por indica la
+causa"), or used beside the question's own words ("___ casa": "la casa"). Their ordinary use elsewhere does not
+count; before, hints in Spanish were refused and the session could stop. For every other answer (also "más", "hay",
+"no" and letters), language and question, and the images' check, any whole word counts. Two limits: these are word
+patterns, not a grammar, so an unusual way of naming the word can pass, and so does an example with other words ("la
+mesa", "voy a comer").
+
 ## Artifact content
 
 `GET /artifacts/{artifact_id}/content` streams an artifact's stored bytes to the learner who owns it. Every artifact

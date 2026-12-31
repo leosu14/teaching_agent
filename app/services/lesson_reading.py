@@ -22,7 +22,6 @@ import re
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
-from app.agents.visual.briefing import answer_keys
 from app.artifacts.service import ArtifactService
 from app.schemas.artifact import ArtifactType
 from app.schemas.reading import LessonReading, ReadingImage, ReadingReference, ReadingSection
@@ -43,30 +42,48 @@ def sentences(text: str | None) -> list[str]:
     return [s.strip() for s in _SENTENCE.split(text or "") if s.strip()]
 
 
-def answer_strings(value) -> list[str]:
-    """Every string under an answer-key field, at any depth of a dumped record."""
-    out: list[str] = []
+Question = tuple[str, str | None]  # an answer and the prompt it answers (None: not known)
+
+
+def answer_questions(value) -> list[Question]:
+    """Every string under an answer-key field, at any depth of a dumped record, with its own record's `prompt`."""
+    out: list[Question] = []
     if isinstance(value, dict):
+        prompt = value["prompt"] if isinstance(value.get("prompt"), str) else None
         for k, v in value.items():
             if k in ANSWER_FIELDS:
-                out += [v] if isinstance(v, str) else [x for x in v or [] if isinstance(x, str)]
+                out += [(x, prompt) for x in ([v] if isinstance(v, str) else v or []) if isinstance(x, str)]
             else:
-                out += answer_strings(v)
+                out += answer_questions(v)
     elif isinstance(value, list):
         for v in value:
-            out += answer_strings(v)
+            out += answer_questions(v)
     return out
 
 
+def answer_strings(value) -> list[str]:
+    return [answer for answer, _ in answer_questions(value)]
+
+
 class _Filter:
-    def __init__(self, answers: Iterable[str]) -> None:
-        self.answers = sorted({a for a in answers if normalize(a)})
+    """`language` and the answers' prompts let `reveals` tell a Spanish function word that is given away from one that
+    is merely used. An answer that comes without its prompt, even once, counts wherever it appears."""
+
+    def __init__(self, answers: Iterable[str | Question], *, language: str | None = None) -> None:
+        questions = [(a, None) if isinstance(a, str) else a for a in answers]
+        self.answers = sorted({a for a, _ in questions if normalize(a)})
+        self.language = language
+        unknown = {a for a, prompt in questions if not prompt}
+        self.prompts: dict[str, set[str]] = {}
+        for a, prompt in questions:
+            if prompt and a not in unknown:
+                self.prompts.setdefault(a, set()).add(prompt)
         self.withheld = 0
 
     def text(self, value: str | None) -> str | None:
         if not value:
             return None
-        if reveals(value, self.answers):
+        if reveals(value, self.answers, language=self.language, prompts=self.prompts):
             self.withheld += 1
             return None
         return value
@@ -87,18 +104,18 @@ class LessonReadingService:
         self._assessment = assessment
         self._content = content
 
-    def open_answers(self, learner_id: str) -> list[str]:
-        """The answers of every question open for the learner now: pending teaching-session questions and the sheets
+    def open_questions(self, learner_id: str) -> list[Question]:
+        """The answers, with their prompts, of every question open for the learner now: pending teaching-session questions and the sheets
         of tasks waiting for the learner (their internal records hold the keys the waiting sheet is graded with)."""
-        answers: list[str] = []
+        questions: list[Question] = []
         for session in self._teaching.sessions(learner_id):
             q = session.state.pending_question
             if not session.terminal and q is not None:
-                answers += [q.expected_answer, *q.accepted_answers]
+                questions += [(a, q.prompt) for a in (q.expected_answer, *q.accepted_answers)]
         for task in self._tasks.list_for_learner(learner_id):
             if task.status == TaskStatus.WAITING:
-                answers += answer_strings(task.model_dump(mode="json", include={"workflow", "waiting"}))
-        return answers
+                questions += answer_questions(task.model_dump(mode="json", include={"workflow", "waiting"}))
+        return questions
 
     def reading(self, lesson_id: str, *, preview: bool = False) -> LessonReading:
         """The learner's reading; refused (LessonHeld, 409) while the lesson waits for its teacher's release.
@@ -107,11 +124,13 @@ class LessonReadingService:
         if not preview and self._tasks.releases is not None:
             self._tasks.releases.check(m.task.task_id)
         items = self._assessment.items_for_lesson(m.artifact.artifact_id, m.task.task_id)
-        always = [*answer_keys(m.lesson), *(a for i in items for a in [i.expected_answer, *i.acceptable_answers])]
-        open_now = [a for a in self.open_answers(m.task.learner_id) if normalize(a)]
-        reading = self._build(m, _Filter([*always, *open_now]))
+        always = [*((q.answer, q.prompt) for q in [*m.lesson.exercises, *m.lesson.check_questions]),
+                  *((a, i.prompt) for i in items for a in [i.expected_answer, *i.acceptable_answers])]
+        open_now = [q for q in self.open_questions(m.task.learner_id) if normalize(q[0])]
+        language = m.request.language_of_instruction
+        reading = self._build(m, _Filter([*always, *open_now], language=language))
         if open_now:  # did an open question hold anything back? Then the app offers the reading again afterwards
-            reading.question_open = reading.withheld > self._build(m, _Filter(always)).withheld
+            reading.question_open = reading.withheld > self._build(m, _Filter(always, language=language)).withheld
         return reading
 
     def _build(self, m: LessonMaterial, f: _Filter) -> LessonReading:

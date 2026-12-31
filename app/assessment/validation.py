@@ -145,7 +145,8 @@ def check_candidate(candidate: SemanticGradeCandidate, request: SemanticGradingR
         raise CandidateRejected("contradictory_outcome", f"outcome {candidate.outcome.value} contradicts the "
                                                          f"criterion scores ({aggregate:.2f})")
     keys = protected_answers(request)
-    leaking = [field for field, text in learner_visible_texts(candidate) if reveals(text, keys)]
+    leaking = [field for field, text in learner_visible_texts(candidate) if reveals(
+        text, keys, language=request.language, prompts={k: [request.item.prompt] for k in keys})]
     if leaking:  # names the fields only: the detail is sent back to the model and kept as the grade's internal reason
         raise CandidateRejected("answer_revealed", f"learner-visible text must not state the expected or an "
                                                    f"acceptable answer; rewrite {leaking}")
