@@ -30,12 +30,30 @@ image with managed PostgreSQL and a managed bucket.
 
 Release order: build the image, run `migrate`, run `check`, then replace `api`, `worker` and `gateway`.
 
-**Rolling back past the teaching language.** An assignment created with a `teaching_language` cannot be read by the
-versions before that field (they refuse unknown fields), so its class's and learners' assignments would fail to load.
-Replace every `api` and `worker` before teachers use the new form, and once such assignments exist, fix forward
-instead of rolling back. Assignments without one are stored as before and read by both. With narration on,
-`TTS_LANGUAGES` must cover both English and Spanish, and `TA_AUDIO_LANGUAGE` must stay unset, or every lesson is
-narrated in that one language.
+### Upgrading to assignment teaching languages (PR 111)
+
+**Never run versions from before and after this change at the same time once an assignment with a teaching language
+may exist.** The older version refuses the stored field: the class's assignment list, the learners' assignments,
+changes to the assigned goal and joining the class all answer 500. An older API or worker that makes or finishes a
+lesson for such an assignment teaches it in the learner's profile language, or in a mix, without any error. The usual
+release order above replaces the services one by one, so for this upgrade use this one instead:
+
+1. Back up the database and build the new image.
+2. Stop the old gateway, so nobody can create an assignment.
+3. Stop every old API instance.
+4. Stop every old worker.
+5. Run `migrate` and `check` as usual (this change adds no migration), then start the new API and worker.
+6. Verify before letting teachers in: the API is healthy, the worker is running, and an existing class and assignment
+   still load. Do not create an assignment yet: until one exists, going back to the old version is still safe.
+7. Start the new gateway.
+
+**Do not roll back after the first new assignment.** The form always sends a language, so an English assignment counts
+too. From then on, fix problems with a new release (a forward fix). An older version does not change or delete the
+stored assignments, so the fixed release reads them again; lessons the older version made meanwhile stay as written.
+Assignments without a teaching language are stored as before and both versions read them.
+
+With narration on, `TTS_LANGUAGES` must cover both English and Spanish, and `TA_AUDIO_LANGUAGE` must stay unset, or
+every lesson is narrated in that one language.
 
 ## The production profile
 
