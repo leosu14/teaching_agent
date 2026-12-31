@@ -1,4 +1,5 @@
-"""Schema migrations (Alembic) for deployed databases: `python -m app.storage.migrate upgrade | check | current`.
+"""Schema migrations (Alembic) for deployed databases:
+`python -m app.storage.migrate upgrade | check | current | step-back`.
 
 Two ways to get a schema exist, chosen by `TA_DATABASE_SCHEMA`:
 
@@ -13,6 +14,11 @@ Two ways to get a schema exist, chosen by `TA_DATABASE_SCHEMA`:
 adopts it: the tables and columns the baseline has and it lacks are added, the result is compared with the baseline,
 and only an exact match is stamped. A database that differs in any other way is refused, with the differences, and
 left as it was.
+
+`step-back --to REVISION` prepares a rollback of the application: a version refuses a database at a newer revision than
+its own, so the previous version starts only once the marker is back at its revision. It moves the marker and changes
+nothing else, and only past revisions that declare themselves `additive` (they added tables the version before does not
+know and does not miss). `upgrade` later finds those tables and keeps them with their rows.
 """
 
 from __future__ import annotations
@@ -46,6 +52,10 @@ class SchemaNotCurrent(ConfigError):
 
 class AdoptionRefused(ConfigError):
     """A database created without migrations differs from the baseline in a way adoption does not repair."""
+
+
+class StepBackRefused(ConfigError):
+    """The revision asked for cannot be stepped back to; nothing was changed."""
 
 
 @dataclass(frozen=True)
@@ -120,6 +130,41 @@ def upgrade(url: str) -> UpgradeReport:
         engine.dispose()
 
 
+def step_back(url: str, to: str, *, drop_empty_tables: bool = False) -> str:
+    """Mark the database as at the earlier revision `to`, keeping every table and row. `drop_empty_tables` also runs
+    the revisions' downgrades, which refuse to drop a table that holds anything. Returns the revision it was at."""
+    script = ScriptDirectory.from_config(alembic_config())
+    engine = _engine(url)
+    try:
+        with engine.begin() as conn:
+            if engine.dialect.name == "sqlite":  # its driver starts no transaction for DDL: one now, for all of it
+                conn.execute(text("BEGIN IMMEDIATE"))
+            current = current_revision(conn)
+            if current is None or current not in {r.revision for r in script.walk_revisions()}:
+                raise StepBackRefused(f"the database is at {current or 'no revision'}, which this version does not know")
+            undone = []
+            for rev in script.iterate_revisions(current, "base"):
+                if rev.revision == to:
+                    break
+                undone.append(rev)
+            else:
+                raise StepBackRefused(f"{to!r} is not a revision before {current}")
+            if not undone:
+                raise StepBackRefused(f"the database is already at {to}")
+            if fixed := [r.revision for r in undone if not getattr(r.module, "additive", False)]:
+                raise StepBackRefused(f"{', '.join(fixed)} changed what the version before relies on: restore a "
+                                      "backup or fix forward")
+            cfg = alembic_config(url)
+            cfg.attributes["connection"] = conn
+            try:
+                (command.downgrade if drop_empty_tables else command.stamp)(cfg, to)
+            except RuntimeError as exc:  # a downgrade that would lose data; the transaction rolls back
+                raise StepBackRefused(str(exc)) from exc
+            return current
+    finally:
+        engine.dispose()
+
+
 def _adopt(engine: Engine) -> None:
     """Bring a `create_all` database to the baseline (missing tables, the columns of ADDED_COLUMNS), compare, stamp."""
     from app.storage.db import ADDED_COLUMNS, add_missing_columns
@@ -190,10 +235,18 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process en
     from app.observability.logging import configure_logging
 
     parser = argparse.ArgumentParser(description="Manage the database schema (Alembic revisions).")
-    parser.add_argument("action", choices=["upgrade", "check", "current"],
+    parser.add_argument("action", choices=["upgrade", "check", "current", "step-back"],
                         help="upgrade: to the newest revision (adopting a create_all database); check: exit 1 unless "
-                             "the database is at the newest revision; current: print its revision")
+                             "the database is at the newest revision; current: print its revision; step-back: mark "
+                             "it as at an earlier revision (--to), so that the previous version starts")
+    parser.add_argument("--to", metavar="REVISION", help="step-back: the previous version's newest revision")
+    parser.add_argument("--drop-empty-tables", action="store_true",
+                        help="step-back: also drop the tables added since, refused if any holds a row")
     args = parser.parse_args(argv)
+    if (args.action == "step-back") != (args.to is not None):
+        parser.error("step-back needs --to REVISION, which no other action takes")
+    if args.drop_empty_tables and args.action != "step-back":
+        parser.error("--drop-empty-tables is for step-back only")
     load_secret_files()
     settings = Settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -201,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process en
     try:
         if args.action == "upgrade":
             print(f"schema: {upgrade(url).describe()}")
+            return 0
+        if args.action == "step-back":
+            before = step_back(url, args.to, drop_empty_tables=args.drop_empty_tables)
+            kept = "the empty tables added since were dropped" if args.drop_empty_tables else "no table or row changed"
+            print(f"schema: stepped back from {before} to {args.to} ({kept})")
             return 0
         engine = _engine(url)
         try:

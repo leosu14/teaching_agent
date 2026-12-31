@@ -1452,6 +1452,17 @@ both recording `object:<key>` URIs (`app/utils/object_uri.py`). The identity gat
 layer and process: it imports only the signing side of the API's identity contract (`app.api.auth.gateway_headers`)
 and may use httpx, which the architecture test otherwise keeps in the provider layer.
 
+## Accounts
+
+The foundation of the multi-user identity milestone, beside the learning tables (revision `0009_identity_foundation`):
+`users`; `user_identities` (many per user, unique by issuer and subject); `user_roles` (many per user);
+`teacher_profiles`, `student_profiles` and `user_preferences` (at most one each per user). All five reference `users`
+and nothing else; no learning table references them. `IdentityService` (`app/services/identity.py`) works through
+`SqlIdentityRepository` (`app/storage/identity.py`); the container builds it, and no route uses it yet
+([security](security.md#accounts-not-used-for-access-yet)). `app/services/identity_inventory.py` is the read-only report
+on the ids in existing data, with its queries in `app/storage/inventory.py`
+([deployment](deployment.md#identity-inventory)).
+
 ## Learner data deletion
 
 MVP item 9 ([privacy](privacy.md)). `LearnerDeletionService` (`app/services/learner_deletion.py`) deletes a

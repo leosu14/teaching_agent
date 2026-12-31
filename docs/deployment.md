@@ -85,7 +85,8 @@ item 9); `0003_teacher_review` adds `classes.lesson_approval` (off) and the `les
 tables of teacher review (Important item 2); `0004_class_assignments` adds the `class_assignments` and
 `assignment_learners` tables of class assignments (Important item 3; nothing to backfill: existing goals are not
 assigned); `0005_teaching_turn_lease` adds the two nullable teaching-turn lease columns to `teaching_sessions`
-(issue #66 PR 1; nothing to backfill: no session holds a lease). `python -m app.storage.migrate`:
+(issue #66 PR 1; nothing to backfill: no session holds a lease); `0009_identity_foundation` adds the six account
+tables, empty (no existing table is changed and nobody gets an account). `python -m app.storage.migrate`:
 
 - `upgrade`: an empty database gets the whole schema; a database at an older revision is upgraded; a database that
   an earlier version made with `create_all` (no `alembic_version` table) is adopted: the tables and the columns of
@@ -93,6 +94,7 @@ assigned); `0005_teaching_turn_lease` adds the two nullable teaching-turn lease 
   (any other difference is listed and nothing is stamped).
 - `check`: exit 1 unless the database is at the newest revision.
 - `current`: the database's revision and the newest one.
+- `step-back --to REVISION [--drop-empty-tables]`: before a rollback of the application (see below).
 
 In `migrations` mode the API and the worker never create or alter tables; on a database that is not at the newest
 revision they refuse to start. Development keeps `create` mode (tables made on startup). A schema change ships as a
@@ -100,6 +102,35 @@ new revision (`alembic revision --autogenerate` against a database at head, revi
 fail when the ORM and the migrated schema differ.
 
 Backups are the managed database's (point-in-time recovery); restore into a new database and run `check`.
+
+### Rolling back revision 0009
+
+A version starts only on a database at exactly its own newest revision, so the version before 0009 refuses to start
+once `migrate` has run, although the new tables do not matter to it. Between `migrate` and the replacement of `api` and
+`worker`, the old processes keep running but would not restart. To go back:
+
+1. Stop the new `api` and `worker`.
+2. With the **new** image (the old one does not know revision 0009), against the same database:
+   `python -m app.storage.migrate step-back --to 0008_spend_idempotency_index`. It moves the version marker in one
+   transaction and changes no table and no row.
+3. Start the previous version of `api` and `worker`; its `check` passes.
+
+Going forward again is the normal release: `upgrade` finds the account tables and keeps them with their rows.
+`--drop-empty-tables` also removes the six tables, and is refused, with nothing changed, while any of them holds a row;
+it is never needed for the rollback. `step-back` refuses to pass a revision that does not declare itself `additive`
+(all before 0009): those need a backup or a fix forward. It never touches a learning table.
+
+### Identity inventory
+
+`python -m app.services.identity_inventory [--json] [--show-ids]` reports who the existing data names: the user,
+teacher and learner ids per table, how learners relate to classes and tenants, and the ambiguous cases. Review it before
+any stored record is linked to an account; the command links and guesses nothing. It reads in a transaction the
+database itself keeps read-only (PostgreSQL: `READ ONLY`, one snapshot; SQLite: the file is opened read-only) and also
+runs on a database that is not at revision 0009 yet, so it can run before the release. On a large database, run it at a
+quiet time: it reads whole tables. Ids found only in the spend ledger, which is kept when a learner is deleted,
+are counted apart. It prints counts only; `--show-ids` adds the tenants and the ids of the ambiguous
+cases, which may be personal data (an id can be an email address), so do not share that output. Exit codes: 0 done,
+2 configuration or not this application's database, 3 the database could not be read.
 
 ## Object storage
 
@@ -490,3 +521,5 @@ shared-state rows ([Shared state](#shared-state)), and provider answers kept for
   (PR 2), and GET routes that write nothing with the required sweeper (PR 3).
 - No metrics or alerting yet; `/health` and `check` are the readiness signals.
 - The login proxy is the deployment's choice and is not part of the image.
+- **One school only.** Do not onboard a second real school: see the open cross-school gap in
+  [security](security.md#open-high-priority-learning-data-is-not-isolated-between-schools).

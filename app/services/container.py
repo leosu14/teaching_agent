@@ -110,6 +110,7 @@ from app.services.classes import ClassService
 from app.services.curriculum import CurriculumService
 from app.services.learners import LearnerService
 from app.services.artifact_content import ArtifactContentService
+from app.services.identity import IdentityService
 from app.services.learner_deletion import LearnerDeletionService
 from app.services.lesson_reading import LessonReadingService
 from app.services.releases import LessonReleaseService
@@ -125,6 +126,7 @@ from app.services.assessment import AssessmentService
 from app.services.learning_cycles import LearningCycleService
 from app.services.teaching import TeachingSessionService
 from app.storage.db import STORE_OUTAGES, create_db, dispose
+from app.storage.identity import SqlIdentityRepository
 from app.storage.object_store import FilesystemObjectStore
 from app.providers.storage.s3 import S3ObjectStore
 from app.storage.repositories import (
@@ -452,6 +454,7 @@ class Container:
     artifact_content: ArtifactContentService
     lesson_reading: LessonReadingService  # the learner-safe text of a lesson (the student app's lesson player)
     learner_deletion: LearnerDeletionService  # deletes everything stored about a learner (MVP item 9)
+    identity: IdentityService  # accounts (no route or access check uses them yet)
     courses: list[CourseSummary]  # the courses TA_COURSES loads (empty: the fixture knowledge base)
     catalog: CatalogService
     production: ProductionService
@@ -762,6 +765,7 @@ def build_container(
         lesson_reading=LessonReadingService(artifacts=artifacts, tasks=task_service, teaching=teaching_service,
                                             assessment=assessment_service, content=artifact_content),
         learner_deletion=learner_deletion,
+        identity=IdentityService(SqlIdentityRepository(sessions), clock),
         courses=courses,
         catalog=CatalogService(agents, registry, router, planner, frameworks, providers.registry, providers.selector),
         production=ProductionService(settings=settings, events=events, registry=providers.registry,

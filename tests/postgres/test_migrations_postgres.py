@@ -27,7 +27,7 @@ from app.storage.orm import Base
 from tests.conftest import LEARNER
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
-HEAD = "0008_spend_idempotency_index"  # the newest revision: finding a clip's earlier submissions (#96)
+HEAD = "0009_identity_foundation"  # the newest revision: the account tables
 pytestmark = pytest.mark.skipif(not URL, reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL migration tests")
 
 
