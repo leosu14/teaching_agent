@@ -151,6 +151,13 @@ jobs:
         run: |
           python deploy/live_smoke.py --mock --max-cost 2.00 --no-build --deadline-minutes 25
           python deploy/live_smoke.py verify-clean
+      # The Spanish assignment (docs/deployment.md, "The Spanish assignment run"), rehearsed the same way: the run
+      # fails unless every attempt in its ledger went to a mock provider. The paid one is never started from here.
+      - name: Spanish assignment rehearsal (mock providers, fake keys, 2.00 USD cap)
+        timeout-minutes: 30
+        run: |
+          python deploy/live_smoke.py --mock --assignment-language es --max-cost 2.00 --no-build --deadline-minutes 25
+          python deploy/live_smoke.py verify-clean
       # It fails after the teacher's approval (--fail-after review): the class, the held lesson and its sealed review
       # bundle exist by then, and the learner's data, the stack and the key files must still all go.
       - name: Live smoke rehearsal of a failed run (must fail, then leave nothing behind)
