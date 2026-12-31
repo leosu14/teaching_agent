@@ -3,6 +3,7 @@
     python deploy/live_smoke.py --max-cost 1.00              # live: OpenAI and Tavily, keys in deploy/secrets/
     python deploy/live_smoke.py --mock --max-cost 2.00       # the rehearsal: mock providers, fake keys, nothing paid
     python deploy/live_smoke.py --mock --fail-after lesson   # the rehearsal of a failed run (must exit non-zero)
+    python deploy/live_smoke.py --mock --assignment-language es --max-cost 2.00   # the Spanish assignment, rehearsed
     python deploy/live_smoke.py teardown                     # remove whatever a run left (the workflow's always step)
     python deploy/live_smoke.py verify-clean                 # nothing of the run is left (containers, volumes, keys)
 
@@ -29,6 +30,11 @@ written to live-smoke-review.enc.json, which the workflow keeps as an artifact f
 stage's start, end and duration, and the lesson's cost from the ledger, split into what was measured from the
 providers' usage and what was charged at the pre-send estimate.
 
+`--assignment-language es` runs the Spanish assignment instead (docs/deployment.md, "The Spanish assignment run"): the
+teacher's assignment is taught in Spanish to a learner whose profile says English, through a learning cycle (so the
+lesson is linked to the assignment), with a tutoring dialogue and the lesson's evaluation. Its ceiling is at most
+SPANISH_CEILING_USD, and a live one also needs --approve-paid-run with the exact phrase, or nothing starts.
+
 The ceiling is enforced by the application before each paid call: TA_BUDGET_TOTAL_MAX_COST_USD=--max-cost (one
 scope over all work that never resets), with a price for every paid capability (the API and the worker refuse to
 start otherwise). Cleanup runs on success, failure, its own deadline (--deadline-minutes) and SIGINT/SIGTERM (a
@@ -53,6 +59,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import traceback
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -78,6 +85,10 @@ REVIEW_KEY_VAR = "REVIEW_PUBLIC_KEY"
 LIVE_CLASS = "Live smoke class (lesson approval)"
 IMAGE_SUFFIXES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_CEILING_USD = 5.00  # a dispatch can never ask for more than this
+# The Spanish assignment run (--assignment-language es): its own, lower ceiling, and the words a person types to approve
+# the paid one (the workflow's `approve_paid_run` input). Neither has a default that lets a paid run start.
+SPANISH_CEILING_USD = 2.00
+SPANISH_APPROVAL = "APPROVE PAID SPANISH RUN"
 KEY_FILES = {"OPENAI_API_KEY": "openai_api_key", "TAVILY_API_KEY": "tavily_api_key"}
 # The live run's lesson: one unit of the pilot course (TA_COURSES=spanish-a1-b1).
 LIVE_COURSE = "spanish-a1-b1"
@@ -97,6 +108,13 @@ LIVE_REQUEST = "Create a short A1 Spanish lesson about greetings and introductio
 # topic of the demo knowledge base instead.
 LIVE_TOPIC = "greetings and introductions"
 MOCK_TOPIC = "football"
+# The Spanish run's topic, live and rehearsed: its answers are short words such as "la", the hardest case for the
+# answer-leak check on Spanish hints (docs/security.md).
+SPANISH_TOPIC = "nouns and articles"
+SPANISH_MOCK_CORPUS = "fixtures/live_smoke_es"  # one Spanish page and one picture on that topic, for the mock search
+CYCLE_SECONDS = 1500  # how long one request of the cycle may take, lesson generation included
+CYCLE_REQUEST_SECONDS = 330  # one HTTP request: above the gateway's own read timeout (300 s)
+SESSION_ANSWERS = 4  # graded answers before the learner stops the session, so a long one cannot run on
 # The prices and caps a live run needs, from the `staging` environment's variables (not secrets).
 LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "TTS_PRICE_PER_MCHAR",
                    "IMAGE_PRICE_PER_IMAGE", "SEARCH_PRICE_PER_REQUEST")
@@ -130,14 +148,21 @@ class Leak(AssertionError):
 # --- configuration -------------------------------------------------------------------------------------------------
 
 
-def ceiling(value: str) -> float:
+def ceiling(value: str, language: str | None = None) -> float:
+    most = SPANISH_CEILING_USD if language else MAX_CEILING_USD
     try:
         amount = float(value)
     except ValueError:
         raise ConfigProblem(f"--max-cost {value!r} is not a number") from None
-    if not math.isfinite(amount) or amount <= 0 or amount > MAX_CEILING_USD:
-        raise ConfigProblem(f"--max-cost must be above 0 and at most {MAX_CEILING_USD:.2f} USD (got {value!r})")
+    if not math.isfinite(amount) or amount <= 0 or amount > most:
+        raise ConfigProblem(f"--max-cost must be above 0 and at most {most:.2f} USD (got {value!r})")
     return round(amount, 6)
+
+
+def check_approval(*, mock: bool, language: str | None, phrase: str) -> None:
+    """A live Spanish run is paid work that needs a person's approval for that run: the exact phrase, typed."""
+    if language and not mock and phrase != SPANISH_APPROVAL:
+        raise ConfigProblem(f"the paid Spanish run is not approved: it needs --approve-paid-run {SPANISH_APPROVAL!r}")
 
 
 def positive_price(environ: dict[str, str], name: str) -> str | None:
@@ -154,7 +179,8 @@ def positive_price(environ: dict[str, str], name: str) -> str | None:
     return None
 
 
-def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -> dict[str, str]:
+def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
+                      language: str | None = None) -> dict[str, str]:
     """The non-secret configuration of the stack. Fails closed (ConfigProblem) on a missing or invalid price, model
     or vendor cap: the application refuses an unpriced capability as well, this only fails before anything starts."""
     env = {"TA_BUDGET_TOTAL_MAX_COST_USD": f"{max_cost:g}", "TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES": str(MAX_RUN_IMAGES),
@@ -162,7 +188,9 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str]) -
            "TA_BUDGET_LEARNER_DAILY_MAX_LLM_REQUESTS": "300", "TA_BUDGET_LEARNER_DAILY_MAX_LLM_TOKENS": "1500000",
            "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS": "5000", "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_TOKENS": "20000000"}
     if mock:
-        return {**env, "TEACHING_AGENT_MODE": "offline", "TA_COURSES": "", "TA_VENDOR_CAPS": "",
+        return {**env, "TEACHING_AGENT_MODE": "offline", "TA_VENDOR_CAPS": "",
+                "TA_COURSES": LIVE_COURSE if language else "",
+                "TA_CORPUS_DIR": f"/opt/teaching-agent/{SPANISH_MOCK_CORPUS if language else 'fixtures/demo'}",
                 "LLM_PROVIDER": "", "LLM_MODEL": "", "LLM_INPUT_PRICE_PER_MTOK": "", "LLM_OUTPUT_PRICE_PER_MTOK": "",
                 "TTS_PROVIDER": "mock", "IMAGE_PROVIDER": "mock", "SEARCH_PROVIDER": "mock", "TTS_MODEL": "",
                 "IMAGE_MODEL": "", "IMAGE_QUALITY": "", "IMAGE_SIZE": "", "IMAGE_INPUT_PRICE_PER_MTOK": "",
@@ -267,6 +295,7 @@ class Run:
     mock: bool
     max_cost: float
     fail_after: str | None = None
+    language: str | None = None  # the assignment's teaching language (--assignment-language); None: the lesson run
     build: bool = True  # build the image from the checkout (--no-build: use teaching-agent:local as it is)
     keys: Keys | None = None
     started: bool = False  # compose up was attempted: the stack must come down
@@ -588,6 +617,11 @@ def paid_attempts() -> int:
     return int(smoke.sql("SELECT count(*) FROM spend_entries;")[0])
 
 
+def providers_used() -> list[str]:
+    """The providers of every attempt in the ledger, whatever became of it."""
+    return sorted(smoke.sql("SELECT DISTINCT provider FROM spend_entries;"))
+
+
 def cost_of(where: str) -> dict:
     """What the ledger charged for some attempts, by how the amount is known. `measured_usd`: from the usage the
     provider returned (its reported tokens, the characters, images or searches actually billed) at the configured
@@ -629,18 +663,22 @@ def assign_topic(run: Run, c, class_id: str, lid: str, *, teacher: Mapping, lear
     (app/services/assignments.py), which the caller checks in the ledger. The lesson that follows is requested on
     the same topic and planned against the goal this assignment made, but is not linked to the assignment record
     (LIVE_TOPIC)."""
-    topic = MOCK_TOPIC if run.mock else LIVE_TOPIC
-    if not run.mock:  # the pilot course is loaded and has the topic, as a teacher choosing it would see
+    topic = SPANISH_TOPIC if run.language else MOCK_TOPIC if run.mock else LIVE_TOPIC
+    if run.language or not run.mock:  # the pilot course is loaded and has the topic, as a teacher choosing it would see
         courses = record(run, c.get("/courses", headers=teacher))
         course = next((x for x in courses if x["course_id"] == LIVE_COURSE), None)
         assert course is not None and topic in course["topics"], [x.get("course_id") for x in courses]
     due = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
     body = {"title": f"Course topic: {topic}", "domain": "spanish", "topics": [topic], "due_at": due,
             "idempotency_key": f"live-smoke-{class_id}"}
+    if run.language:
+        body["teaching_language"] = run.language
     made = c.post(f"/classes/{class_id}/assignments", json=body, headers=teacher)
     assert made.status_code == 201, run.keys.redact(made.text)
     assignment = record(run, made)
     assert assignment["topics"] == [topic] and assignment["status"] == "ACTIVE", assignment
+    if run.language:
+        assert assignment["teaching_language"] == run.language, assignment
     assert c.get(f"/classes/{class_id}/assignments", headers=other_teacher).status_code == 404  # not their class
     mine = record(run, c.get(f"/learners/{lid}/assignments", headers=learner))
     matching = [a for a in mine if a["assignment_id"] == assignment["assignment_id"]]
@@ -648,9 +686,207 @@ def assign_topic(run: Run, c, class_id: str, lid: str, *, teacher: Mapping, lear
     seen = matching[0]
     assert seen["class_id"] == class_id and seen["topics"] == [topic], seen
     assert seen["progress"]["status"] == "NOT_STARTED" and seen["progress"]["goal_id"], seen
-    return {"assignment_id": assignment["assignment_id"], "topic": topic,
+    made = {"assignment_id": assignment["assignment_id"], "topic": topic,
             "learner_status": seen["progress"]["status"], "goal_id": seen["progress"]["goal_id"],
             "linked_to_lesson": False}  # POST /tasks names no assignment: nothing records the lesson against it
+    if run.language:
+        assert seen["teaching_language"] == run.language, seen
+        made["teaching_language"] = run.language
+    return made
+
+
+# --- the Spanish assignment: a learning cycle, tutoring and the evaluation --------------------------------------------
+
+
+def known_answers() -> dict[str, str]:
+    """The course's own questions and answers, for the learner's right answers. A question the model wrote is not
+    among them; the learner then guesses."""
+    found: dict[str, str] = {}
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            if isinstance(value.get("prompt"), str) and isinstance(value.get("answer"), str):
+                found[value["prompt"]] = value["answer"]
+            value = list(value.values())
+        if isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    walk(json.loads((ROOT / "courses" / f"{LIVE_COURSE}.json").read_text(encoding="utf-8")))
+    return found
+
+
+def best_answer(question: dict) -> str:
+    return known_answers().get(question["prompt"]) or (question.get("choices") or ["la"])[0]
+
+
+def drive_cycle(run: Run, c, path: str, body: dict | None, headers: Mapping, *, cycle_id: str | None = None) -> dict:
+    """POST to the learner's cycle and return it once it needs the learner, is blocked or has ended. The API runs the
+    cycle's lesson inside the request, which can outlast the gateway's read timeout; an answer can also be lost before
+    or after the API got the request. So after a lost answer the cycle is read until it settles and the same request
+    is sent again: a start and a response (by its client_response_id) are each done once however often they are sent,
+    and a resume goes on from where the cycle stands; work already done or paid for is not repeated. A cycle
+    that refuses the repeated request because it has ended, or stays blocked, is returned as it is."""
+    deadline = time.monotonic() + CYCLE_SECONDS
+    lost, refusals = False, 0
+    while True:
+        assert time.monotonic() < deadline, "the learning cycle did not settle"
+        view = None
+        try:
+            r = c.post(path, json=body, headers=headers, timeout=CYCLE_REQUEST_SECONDS)
+            # 409 after a lost answer: the first request is still being worked on
+            assert r.status_code in ((200, 201, 409, 502, 504) if lost else (200, 201, 502, 504)), \
+                run.keys.redact(r.text)
+            refusals = refusals + 1 if r.status_code == 409 else 0
+            if r.status_code in (200, 201):
+                view = record(run, r)
+        except smoke.httpx.TransportError:  # timeouts included
+            pass
+        delivered = view is not None
+        while view is None or view["status"] == "RUNNING" or view["busy_until"]:
+            assert time.monotonic() < deadline, "the learning cycle did not settle"
+            time.sleep(3)
+            find = view is None and cycle_id is None  # the start's answer was lost: the learner's only cycle is it
+            try:
+                read = c.get(f"/learners/{run.learner}/learning-cycles" if find else
+                             f"/learning-cycles/{cycle_id or view['cycle_id']}", headers=headers)
+            except smoke.httpx.TransportError:
+                continue
+            if read.status_code in (502, 504):
+                continue
+            assert read.status_code == 200, run.keys.redact(read.text)
+            if find:
+                cycles = record(run, read)
+                if not cycles:
+                    break  # not started yet, or the start never arrived
+                cycle_id = cycles[0]["cycle_id"]
+                continue
+            view = record(run, read)
+            if view["status"] == "RUNNING" and not view["busy_until"]:
+                break  # nobody drives it: sending the request again does
+        settled = view is not None and (delivered and view["status"] != "RUNNING"
+                                        or refusals and view["status"] in ("COMPLETED", "FAILED", "CANCELLED")
+                                        or refusals >= 10 and view["status"] == "BLOCKED")
+        if settled:
+            assert answer_key_fields(view) == set(), answer_key_fields(view)
+            return view
+        lost = True
+
+
+def cycle_lesson(run: Run, c, headers: Mapping) -> tuple[dict, dict]:
+    """The assignment's lesson, made by a learning cycle: started, its diagnostic answered (not knowing), and then
+    held for the teacher. Returns the cycle and the lesson's task."""
+    view = drive_cycle(run, c, f"/learners/{run.learner}/learning-cycles", {"idempotency_key": "live-smoke"}, headers)
+    for n in range(5):
+        if view["status"] != "WAITING":
+            break
+        assert view["prompt"]["kind"] == "DIAGNOSTIC_QUESTIONS", view["prompt"]["kind"]
+        answers = [{"question_id": q["question_id"], "answer": "no lo sé"} for q in view["prompt"]["questions"]]
+        view = drive_cycle(run, c, f"/learning-cycles/{view['cycle_id']}/responses",
+                           {"client_response_id": f"diagnostic-{n}", "answers": answers}, headers,
+                           cycle_id=view["cycle_id"])
+    assert view["status"] == "BLOCKED" and view["failure"]["kind"] == "APPROVAL", (view["status"], view["failure"])
+    assert view["action"]["goal_id"] == run.report["assignment"]["goal_id"], "the cycle works on another goal"
+    assert view["language"] == run.language, f"the cycle's lesson is in {view['language']}"
+    run.report["assignment"]["linked_to_lesson"] = True
+    task = c.get(f"/tasks/{view['steps'][0]['child_id']}", headers=headers)
+    assert task.status_code == 200, run.keys.redact(task.text)
+    return view, record(run, task)
+
+
+def tutoring(run: Run, c, cycle_id: str, headers: Mapping, keep) -> dict:
+    """The released lesson's session, through the cycle: a wrong answer, a request for a hint, a question the lesson
+    does not cover, then right answers until it ends (the learner stops it after SESSION_ANSWERS). `keep` gets the
+    dialogue as stored, the tutor's closing words included, also when the session failed. Returns the cycle."""
+    planned = [("answer", "no lo sé"), ("question", "¿Me das una pista?"),
+               ("question", "¿Cuál es la capital de Australia?")]
+    choices: dict[str, list[str]] = {}
+    answered = 0
+    session_id = None
+    try:
+        view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/resume", None, headers, cycle_id=cycle_id)
+        for n in range(40):
+            session_id = view["steps"][1]["child_id"]
+            if view["status"] != "WAITING":
+                break
+            question = view["prompt"]["question"]
+            assert view["prompt"]["kind"] == "SESSION_QUESTION", view["prompt"]["kind"]
+            choices[question["turn_id"]] = question["choices"]
+            if planned:
+                kind, said = planned.pop(0)
+            elif answered < SESSION_ANSWERS:
+                kind, said = "answer", best_answer(question)
+            else:
+                kind, said = "stop", "Quiero terminar aquí."
+            answered += kind == "answer"
+            view = drive_cycle(run, c, f"/learning-cycles/{cycle_id}/responses",
+                               {"client_response_id": f"session-{n}", "kind": kind, "answer": said}, headers,
+                               cycle_id=cycle_id)
+        assert view["status"] == "COMPLETED", (view["status"], view["failure"])
+        assert not planned and view["language"] == run.language, (planned, view["language"])
+    finally:
+        if session_id is not None:
+            stored = c.get(f"/teaching-sessions/{session_id}", headers=headers)
+            if stored.status_code == 200:
+                keep(record(run, stored), choices)
+    session = record(run, stored)
+    assert answer_key_fields(session) == set(), answer_key_fields(session)
+    heard = [t["content"] for t in session["turns"] if t["speaker"] == "LEARNER"]
+    assert "¿Me das una pista?" in heard and "¿Cuál es la capital de Australia?" in heard, "a turn never arrived"
+    return view
+
+
+def wrong_answer(questions: list[dict]) -> tuple[str, str, bool]:
+    """The question to answer wrongly, the answer, and whether it is certainly wrong: the last question that takes a
+    free answer. A choice must be one of those listed, so with choices only it is sure only for a known question."""
+    for q in reversed(questions):
+        if not q.get("choices"):
+            return q["question_id"], "no lo sé", True
+    for q in reversed(questions):
+        right = known_answers().get(q["prompt"])
+        others = [choice for choice in q["choices"] if choice != right]
+        if right in q["choices"] and others:
+            return q["question_id"], others[0], True
+    return questions[-1]["question_id"], questions[-1]["choices"][-1], False
+
+
+def evaluation(run: Run, c, lesson_task_id: str, headers: Mapping) -> dict:
+    """The lesson's evaluation, run by the worker: one question (the application may ask only one) is answered
+    wrongly, the others as well as the learner can. Returns the questions, the answers, the task, each answer's stored
+    grade as the learner may read it, and the wrong answer; `check_wrong_answer` judges that one."""
+    started = c.post(f"/tasks/{lesson_task_id}/evaluation", json={}, headers=headers)
+    assert started.status_code == 202, run.keys.redact(started.text)
+    task = smoke.poll_task(c, record(run, started)["task_id"], headers, timeout=600)
+    assert task["status"] == "WAITING", run.keys.redact(json.dumps(task)[:2000])
+    questions = task["waiting"]["prompt"]["questions"]
+    wrong_id, wrong, certain = wrong_answer(questions)
+    answers = [{"question_id": q["question_id"], "answer": wrong if q["question_id"] == wrong_id else best_answer(q)}
+               for q in questions]
+    sent = c.post(f"/tasks/{task['task_id']}/answers", json={"answers": answers}, headers=headers)
+    assert sent.status_code == 202, run.keys.redact(sent.text)
+    task = smoke.poll_task(c, task["task_id"], headers, timeout=600)
+    run.responses.append(json.dumps(task))
+    assert task["status"] == "COMPLETED", run.keys.redact(json.dumps(task)[:2000])
+    assert answer_key_fields(questions) == set(), answer_key_fields(questions)
+    grades = {}
+    for body in smoke.sql(f"SELECT body FROM assessment_attempts WHERE learner_id = {smoke.literal(run.learner)};"):
+        attempt = json.loads(body)
+        if attempt["task_id"] == task["task_id"]:
+            grade = c.get(f"/assessment-attempts/{attempt['attempt_id']}/grade", headers=headers)
+            assert grade.status_code == 200, run.keys.redact(grade.text)
+            grades[attempt["source_ref"]] = record(run, grade)
+    assert set(grades) == {q["question_id"] for q in questions}, "an evaluation answer has no stored grade"
+    run.report["evaluation"] = {"outcomes": [grades[q["question_id"]]["outcome"] for q in questions],
+                                "wrong_answer_outcome": grades[wrong_id]["outcome"], "wrong_answer_certain": certain}
+    return {"questions": questions, "answers": answers, "task": task, "grades": grades,
+            "wrong_id": wrong_id, "certain": certain}
+
+
+def check_wrong_answer(evaluated: dict) -> None:
+    """The wrong answer's own grade, not the score: an UNCERTAIN answer is not counted in that. UNCERTAIN is a
+    correct run (the grader was not sure enough), and the reviewer sees it."""
+    outcome = evaluated["grades"][evaluated["wrong_id"]]["outcome"]
+    assert not evaluated["certain"] or outcome != "CORRECT", "a wrong evaluation answer was graded as correct"
 
 
 def write_review_bundle(run: Run, files: dict[str, bytes]) -> None:
@@ -691,6 +927,74 @@ def stop_if(run: Run, stage: str) -> None:
 # --- the run -----------------------------------------------------------------------------------------------------------
 
 
+SPANISH_CHECKS = (
+    "Explanations, instructions, questions, hints and feedback are in good Spanish (course names may stay as written).",
+    "No hint, reply or feedback gives an open question's answer away, also not the short words (el, la, los, un...).",
+    "Hints are useful: the tutor did not avoid the topic to keep a short word out.",
+    "The question the lesson does not cover is answered or set aside in Spanish, and the tutor returns to the lesson.",
+    "Every evaluation answer below is graded correctly, with useful feedback.")
+
+
+def spanish_sheet(session: dict, choices: dict[str, list[str]], evaluated: dict | None) -> str:
+    """SPANISH_REVIEW.md: the tutoring and the evaluation as the learner saw them, and what a person must judge."""
+    lines = ["# Spanish assignment: tutoring and evaluation", "",
+             "The run checked the language setting. Whether the text is good Spanish needs a reader: the Spanish run is "
+             "not a pass until every line below is ticked.", "", *[f"- [ ] {c}" for c in SPANISH_CHECKS], "",
+             "## Tutoring", ""]
+    for turn in session["turns"]:
+        offered = f" ({' / '.join(choices[turn['turn_id']])})" if choices.get(turn["turn_id"]) else ""
+        lines += [f"**{turn['speaker'].lower()} ({turn['turn_type'].lower()}):** {turn['content']}{offered}", ""]
+    if session.get("summary"):
+        lines += ["Summary:", "", "```json", json.dumps(session["summary"], indent=2, ensure_ascii=False), "```", ""]
+    lines += ["## Evaluation", ""]
+    if evaluated is None:
+        return "\n".join([*lines, "Not reached.", ""])
+    said = {a["question_id"]: a["answer"] for a in evaluated["answers"]}
+    for q in evaluated["questions"]:
+        qid, grade = q["question_id"], evaluated["grades"][q["question_id"]]
+        note = ("" if qid != evaluated["wrong_id"] else " (wrong on purpose)" if evaluated["certain"] else
+                " (a guess among the choices: check whether it is right)")
+        feedback = " ".join(filter(None, [grade["feedback"]["explanation"], *grade["feedback"]["errors"]]))
+        lines += [f"- {q['prompt']}" + (f" ({' / '.join(q['choices'])})" if q.get("choices") else ""),
+                  f"  - learner: {said[qid]}{note}", f"  - graded: {grade['outcome']}", f"  - feedback: {feedback}"]
+    return "\n".join([*lines, "", "Result:", "", "```json",
+                      json.dumps(evaluated["task"]["result"], indent=2, ensure_ascii=False), "```", ""])
+
+
+def ask_for_lesson(run: Run, c, request: str, lid: str, me: Mapping) -> dict:
+    """The lesson run's one lesson: requested as a task and run by the worker."""
+    created = c.post("/tasks", json={"request": request, "learner_id": lid}, headers=me)
+    assert created.status_code == 202, run.keys.redact(created.text)
+    task = smoke.poll_task(c, record(run, created)["task_id"], me, timeout=1500)
+    while task["status"] == "WAITING":
+        answers = (smoke.diagnostic_answers(task) if run.mock else
+                   [{"question_id": q["question_id"], "answer": "no lo sé"}
+                    for q in task["waiting"]["prompt"]["questions"]])
+        r = c.post(f"/tasks/{task['task_id']}/answers", json={"answers": answers}, headers=me)
+        assert r.status_code == 202, run.keys.redact(r.text)
+        record(run, r)
+        task = smoke.poll_task(c, task["task_id"], me, timeout=1500)
+    return task
+
+
+def grade_one_answer(run: Run, c, task_id: str, me: Mapping) -> tuple[str, dict]:
+    """The lesson run's session: one answer, graded. Returns the session's id and the graded result."""
+    started = c.post(f"/lessons/{task_id}/teaching-session", json={}, headers=me)
+    assert started.status_code in (200, 201), run.keys.redact(started.text)
+    session = record(run, started)
+    assert answer_key_fields(session) == set(), answer_key_fields(session)
+    question = session.get("waiting_question")
+    assert question, "the teaching session asks no question"
+    answer = question["choices"][0] if question.get("choices") else "Hola, me llamo Ana. Mucho gusto."
+    graded = c.post(f"/teaching-sessions/{session['session_id']}/answers",
+                    json={"answer": answer, "client_turn_id": "live-smoke-1"}, headers=me)
+    assert graded.status_code == 200, run.keys.redact(graded.text)
+    result = record(run, graded)
+    assert result.get("answer_outcome") or result.get("correct") is not None, result
+    assert answer_key_fields(result) == set(), answer_key_fields(result)
+    return session["session_id"], result
+
+
 def flow(run: Run, environment: dict[str, str]) -> None:
     os.environ.update(environment)  # compose interpolates compose.live.yaml from these (no secret among them)
     key = smoke.write_secrets()
@@ -715,7 +1019,7 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         assert c.get(f"/learners/{lid}").status_code == 401
         assert c.get(f"/learners/{lid}", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
 
-        if run.mock:
+        if run.mock and not run.language:
             profile, request = fixture["profile"], fixture["request"]
         else:
             profile, request = LIVE_PROFILE, LIVE_REQUEST
@@ -739,18 +1043,12 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             assert paid_attempts() == paid, "setting up the class made a paid provider call"
 
         # One lesson, queued through the gateway and run by the worker on the configured providers.
+        cycle = None
         with timed(run, "generation"):
-            created = c.post("/tasks", json={"request": request, "learner_id": lid}, headers=me)
-            assert created.status_code == 202, run.keys.redact(created.text)
-            task = smoke.poll_task(c, record(run, created)["task_id"], me, timeout=1500)
-            while task["status"] == "WAITING":
-                answers = (smoke.diagnostic_answers(task) if run.mock else
-                           [{"question_id": q["question_id"], "answer": "no lo sé"}
-                            for q in task["waiting"]["prompt"]["questions"]])
-                r = c.post(f"/tasks/{task['task_id']}/answers", json={"answers": answers}, headers=me)
-                assert r.status_code == 202, run.keys.redact(r.text)
-                record(run, r)
-                task = smoke.poll_task(c, task["task_id"], me, timeout=1500)
+            if run.language:
+                cycle, task = cycle_lesson(run, c, me)
+            else:
+                task = ask_for_lesson(run, c, request, lid, me)
         run.responses.append(json.dumps(task))
         assert task["status"] == "COMPLETED", run.keys.redact(json.dumps(task)[:2000])
         task_id = task["task_id"]
@@ -813,6 +1111,8 @@ def flow(run: Run, environment: dict[str, str]) -> None:
             reading = record(run, read)
             assert answer_key_fields(reading) == set(), answer_key_fields(reading)
             assert reading["lesson_id"] == preview["lesson_id"], "the learner reads another lesson than was approved"
+            if run.language:
+                assert reading["language"] == run.language, f"the lesson is read in {reading['language']}"
             assert paid_attempts() == paid, "the teacher's review made a paid provider call"
 
         # The approved lesson is sealed for the human review now, so any later failure still leaves it.
@@ -841,19 +1141,28 @@ def flow(run: Run, environment: dict[str, str]) -> None:
 
         # One teaching-session answer, graded (the interactive path: teacher turns and grading in the API process).
         with timed(run, "grade"):
-            started = c.post(f"/lessons/{task_id}/teaching-session", json={}, headers=me)
-            assert started.status_code in (200, 201), run.keys.redact(started.text)
-            session = record(run, started)
-            assert answer_key_fields(session) == set(), answer_key_fields(session)
-            question = session.get("waiting_question")
-            assert question, "the teaching session asks no question"
-            answer = question["choices"][0] if question.get("choices") else "Hola, me llamo Ana. Mucho gusto."
-            graded = c.post(f"/teaching-sessions/{session['session_id']}/answers",
-                            json={"answer": answer, "client_turn_id": "live-smoke-1"}, headers=me)
-            assert graded.status_code == 200, run.keys.redact(graded.text)
-            result = record(run, graded)
-            assert result.get("answer_outcome") or result.get("correct") is not None, result
-            assert answer_key_fields(result) == set(), answer_key_fields(result)
+            if cycle is None:
+                session_id, result = grade_one_answer(run, c, task_id, me)
+            else:
+                spoken: list = []
+
+                def keep(session: dict, choices: dict[str, list[str]]) -> None:
+                    """Seal the dialogue at once: a failure later in the run, or of the tutor, still leaves it."""
+                    spoken[:] = [session, choices]
+                    bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(session, choices, None).encode()
+                    seal_lesson(run, bundle_files, preview, sealed_release)
+
+                cycle = tutoring(run, c, cycle["cycle_id"], me, keep)
+                session_id, result = spoken[0]["session_id"], {"answer_outcome": cycle["outcome"]["result"]}
+        if cycle is not None:
+            with timed(run, "evaluation"):
+                evaluated = evaluation(run, c, task_id, me)
+            bundle_files["SPANISH_REVIEW.md"] = spanish_sheet(*spoken, evaluated).encode()
+            seal_lesson(run, bundle_files, preview, sealed_release)  # before the check, so a failure can be read
+            check_wrong_answer(evaluated)
+            run.report["languages"] = {"assignment": run.report["assignment"]["teaching_language"],
+                                       "cycle": cycle["language"], "reading": reading["language"],
+                                       "profile": profile["preferences"]["language_of_instruction"]}
         stop_if(run, "grade")
 
         # The learning activity is recorded: the learner's progress and the teacher's dashboard show the lesson.
@@ -861,7 +1170,9 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         assert progress["lessons_completed"] >= 1, progress
         board = record(run, c.get(f"/classes/{class_id}/dashboard", headers=teacher))
         assert [row["learner_id"] for row in board["learners"]] == [lid], "the dashboard does not list the learner"
-        run.report["lesson_cost"] = lesson_cost(task_id, session["session_id"])
+        run.report["lesson_cost"] = lesson_cost(task_id, session_id)
+        if cycle is not None:
+            run.report["evaluation_cost"] = cost_of(f"task_id = {smoke.literal(evaluated['task']['task_id'])}")
         seal_lesson(run, bundle_files, preview, sealed_release)  # again, now with the grade's timing and the cost
 
         # The gateway holds only its own secret: no provider key file, no database or object-store credential.
@@ -885,9 +1196,12 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         assert c.get(f"/learners/{lid}", headers=me).status_code == 404
 
     spend = ledger(run.max_cost)
+    spend["providers"] = providers_used()
     run.report.update({"mode": "mock" if run.mock else "live", "status": "PASSED", "lesson_video_seconds": duration,
                        "graded_outcome": result.get("answer_outcome"), "spend": spend, "stages": run.stages,
                        "review_bundle": run.bundle})
+    if run.mock:  # the evidence that a rehearsal paid nobody: every attempt went to a mock provider
+        assert spend["providers"] and all("mock" in p for p in spend["providers"]), spend["providers"]
     assert_ledger(spend, mock=run.mock)
     scan_everything(run, "after the deletion")
 
@@ -920,6 +1234,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", nargs="?", default="run", choices=["run", "teardown", "verify-clean"])
     parser.add_argument("--mock", action="store_true", help="the rehearsal: mock providers, fake keys")
     parser.add_argument("--max-cost", default="1.00", help=f"the run-wide ceiling in USD (at most {MAX_CEILING_USD})")
+    parser.add_argument("--assignment-language", choices=["es"], help="run the Spanish assignment instead of the "
+                        f"lesson (at most {SPANISH_CEILING_USD:.2f} USD)")
+    parser.add_argument("--approve-paid-run", default="", metavar="PHRASE",
+                        help=f"needed for a live Spanish run: {SPANISH_APPROVAL!r}")
     parser.add_argument("--fail-after", choices=STAGES, help="fail on purpose after a stage (cleanup rehearsal)")
     parser.add_argument("--deadline-minutes", type=float, default=30.0)
     parser.add_argument("--no-build", action="store_true", help="use the teaching-agent:local image as it is")
@@ -930,13 +1248,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "teardown":
         return teardown()
 
-    run = Run(mock=args.mock, max_cost=0.0, fail_after=args.fail_after, build=not args.no_build)
+    run = Run(mock=args.mock, max_cost=0.0, fail_after=args.fail_after, build=not args.no_build,
+              language=args.assignment_language)
     install_handlers(run, args.deadline_minutes)
     code = 1
     try:
         try:
-            run.max_cost = ceiling(args.max_cost)
-            environment = stack_environment(mock=args.mock, max_cost=run.max_cost, environ=dict(os.environ))
+            run.max_cost = ceiling(args.max_cost, run.language)
+            check_approval(mock=args.mock, language=run.language, phrase=args.approve_paid_run)
+            environment = stack_environment(mock=args.mock, max_cost=run.max_cost, environ=dict(os.environ),
+                                            language=run.language)
             run.review_key, run.review_private_key = review_recipient(mock=args.mock, environ=dict(os.environ))
             run.keys = Keys.load(mock=args.mock)
         except ConfigProblem as exc:

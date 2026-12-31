@@ -1,0 +1,12 @@
+[
+  {
+    "url": "https://grammar-reference.example.org/es/articulos",
+    "title": "El género de los sustantivos y los artículos",
+    "snippet": "Los artículos definidos el, la, los y las concuerdan con el sustantivo en género y número.",
+    "publisher": "Open Grammar Reference",
+    "source_type": "reference",
+    "language": "es",
+    "published_at": "2024-02-10",
+    "content": "Los sustantivos terminados en -o suelen ser masculinos y los terminados en -a suelen ser femeninos. El artículo definido concuerda con el sustantivo: el libro, la mesa, los libros, las mesas."
+  }
+]

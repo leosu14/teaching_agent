@@ -27,11 +27,11 @@ LIMITS = ProductionSettings(max_llm_requests=40, max_llm_tokens=300_000, max_sea
 PRICES = {"tts_price_per_mchar": 15.0, "image_price_per_image": 0.04, "search_price_per_request": 0.008}
 
 
-def capped(tmp_path, mock_llm, cap: float):
+def capped(tmp_path, mock_llm, cap: float, **settings_kw):
     settings = Settings(data_dir=tmp_path / "data", log_json=False, production=LIMITS,
                         providers=ProviderSettings(**PRICES), budget_total_max_cost_usd=cap,
                         budget_session_max_cost_usd=cap, budget_attempt_max_cost_usd=cap,
-                        generated_video_enabled=False)
+                        generated_video_enabled=False, **settings_kw)
     return build_container(settings, llm_providers={"mock": mock_llm})
 
 

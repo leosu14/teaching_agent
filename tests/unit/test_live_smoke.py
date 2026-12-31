@@ -725,7 +725,7 @@ def test_the_reviewer_opens_the_bundle_into_an_empty_folder(tmp_path, capsys) ->
     key_file.write_bytes(reviewer().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                   serialization.NoEncryption()))
     sealed = tmp_path / "live-smoke-review.enc.json"
-    sealed.write_text(json.dumps(bundle.seal({"REVIEW.md": b"# Hola", "images/a.png": b"png"},
+    sealed.write_text(json.dumps(bundle.seal({"REVIEW.md": "# Hola".encode(), "images/a.png": b"png"},
                                              reviewer().public_key())))
     out = tmp_path / "review"
     assert bundle.main(["open", str(sealed), "--private-key", str(key_file), "--out", str(out)]) == 0
@@ -887,3 +887,137 @@ def test_a_missing_course_topic_or_an_unseen_assignment_fails_the_class_setup(to
     client, _calls = assignment_gateway(topics=topics, seen=seen)
     with pytest.raises(AssertionError):
         assign(client, mock=False)
+
+
+# --- the Spanish assignment run (--assignment-language es) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["2.01", "5.00", "0", "nan", "x"])
+def test_the_spanish_run_never_starts_above_its_two_dollar_ceiling(isolated, capsys, value) -> None:
+    isolated.use(lambda *_a: pytest.fail("the run started"))
+    argv = ["--assignment-language", "es", "--max-cost", value]
+    assert live.main([*argv, "--approve-paid-run", live.SPANISH_APPROVAL]) == 2
+    assert live.main(["--mock", *argv]) == 2
+    assert isolated.calls == [] and "--max-cost" in capsys.readouterr().err
+    assert live.SPANISH_CEILING_USD == 2.00 and live.ceiling("2.00", "es") == 2.0 and live.ceiling("5.00") == 5.0
+
+
+@pytest.mark.parametrize("phrase", ["", "yes", "approve paid spanish run", "APPROVE PAID SPANISH RUN "])
+def test_a_live_spanish_run_needs_the_exact_approval_before_anything_starts(isolated, capsys, phrase) -> None:
+    isolated.use(lambda *_a: pytest.fail("the run started"))
+    assert live.main(["--assignment-language", "es", "--max-cost", "2.00", "--approve-paid-run", phrase]) == 2
+    assert "not approved" in capsys.readouterr().err
+    assert isolated.calls == [] and isolated.docker == [] and not isolated.secrets.exists()
+    live.check_approval(mock=False, language="es", phrase=live.SPANISH_APPROVAL)
+    live.check_approval(mock=True, language="es", phrase="")  # the rehearsal pays nobody
+    live.check_approval(mock=False, language=None, phrase="")  # the lesson run is as before
+
+
+def test_the_spanish_cap_reaches_the_application_as_its_run_wide_budget() -> None:
+    env = live.stack_environment(mock=True, max_cost=live.ceiling("2.00", "es"), environ={}, language="es")
+    assert env["TA_BUDGET_TOTAL_MAX_COST_USD"] == "2" and env["TA_COURSES"] == live.LIVE_COURSE
+    assert env["TEACHING_AGENT_MODE"] == "offline"
+    assert {env[p] for p in ("TTS_PROVIDER", "IMAGE_PROVIDER", "SEARCH_PROVIDER")} == {"mock"}
+    compose = (REPO_ROOT / "deploy" / "compose.live.yaml").read_text(encoding="utf-8")
+    assert "TA_BUDGET_TOTAL_MAX_COST_USD: ${TA_BUDGET_TOTAL_MAX_COST_USD:?" in compose  # no default: unset refuses
+    assert (REPO_ROOT / live.SPANISH_MOCK_CORPUS / "image_catalog.json").is_file()
+
+
+def test_the_workflow_gates_the_spanish_run_before_the_keys_are_written_and_ci_only_rehearses_it() -> None:
+    text = workflow("live-smoke.yml")
+    gate = text.index("the paid Spanish run is not approved")
+    assert gate < text.index("secrets.OPENAI_API_KEY }}") and "most = 2.0 if spanish else 5.0" in text
+    assert f'!= "{live.SPANISH_APPROVAL}"' in text and "default: lesson" in text
+    assert '--assignment-language es --approve-paid-run "$APPROVE_PAID_RUN"' in text
+    assert text.index('os.environ["GITHUB_RUN_ATTEMPT"] != "1"') < text.index("secrets.OPENAI_API_KEY }}")
+    ci = workflow("ci.yml")
+    assert "--mock --assignment-language es --max-cost 2.00" in ci and "--approve-paid-run" not in ci
+    assert all("--mock" in line for line in ci.splitlines() if "live_smoke.py" in line and "--max-cost" in line)
+
+
+class CycleGateway:
+    """The cycle routes only: answers from a script, one per request."""
+
+    def __init__(self, *steps) -> None:
+        self.steps, self.calls = list(steps), []
+
+    def _next(self, method, path):
+        self.calls.append(f"{method} {path}")
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        status, body = step
+        return type("R", (), {"status_code": status, "text": json.dumps(body), "json": lambda self: body})()
+
+    def post(self, path, **_kw):
+        return self._next("POST", path)
+
+    def get(self, path, **_kw):
+        return self._next("GET", path)
+
+
+def cycle_view(status, busy=None):
+    return {"cycle_id": "c1", "status": status, "busy_until": busy}
+
+
+def drive(gateway, path="/learning-cycles/c1/responses", cycle_id="c1", monkeypatch=None):
+    monkeypatch.setattr(live.time, "sleep", lambda _s: None)
+    run = live.Run(mock=True, max_cost=2.0, keys=live.Keys({}), language="es", learner="l1")
+    return live.drive_cycle(run, gateway, path, {"client_response_id": "r1"}, {}, cycle_id=cycle_id)
+
+
+def test_a_cycle_request_cut_off_by_the_gateway_is_read_until_it_settles_then_replayed(monkeypatch) -> None:
+    cut = CycleGateway((504, {}), (200, cycle_view("RUNNING", "later")), (200, cycle_view("WAITING")),
+                       (200, cycle_view("WAITING")))
+    assert drive(cut, monkeypatch=monkeypatch)["status"] == "WAITING"
+    assert cut.calls == ["POST /learning-cycles/c1/responses", "GET /learning-cycles/c1", "GET /learning-cycles/c1",
+                         "POST /learning-cycles/c1/responses"]
+
+
+def test_a_response_that_never_reached_the_application_is_not_taken_for_progress(monkeypatch) -> None:
+    dropped = CycleGateway((502, {}), (200, cycle_view("WAITING")), (200, cycle_view("COMPLETED")))
+    assert drive(dropped, monkeypatch=monkeypatch)["status"] == "COMPLETED"
+    refused = CycleGateway((409, {"detail": "another"}))  # a conflict nobody expected is a failure, not a retry
+    with pytest.raises(AssertionError):
+        drive(refused, monkeypatch=monkeypatch)
+
+
+def test_a_lost_start_finds_its_cycle_and_sends_the_same_start_again(monkeypatch) -> None:
+    lost = CycleGateway(live.smoke.httpx.ReadTimeout("slow"), (200, []), (409, {}), (200, [{"cycle_id": "c1"}]),
+                        (200, cycle_view("BLOCKED")), (200, cycle_view("BLOCKED")))
+    assert drive(lost, "/learners/l1/learning-cycles", None, monkeypatch)["status"] == "BLOCKED"
+    assert [c for c in lost.calls if c.startswith("POST")] == ["POST /learners/l1/learning-cycles"] * 3
+
+
+def test_an_ended_cycle_that_refuses_the_repeated_request_is_returned_at_once(monkeypatch) -> None:
+    ended = CycleGateway((504, {}), (200, cycle_view("FAILED")), (409, {}), (200, cycle_view("FAILED")))
+    assert drive(ended, monkeypatch=monkeypatch)["status"] == "FAILED" and ended.steps == []
+    # a cycle that still waits did not get the response: it is sent until it is taken
+    waits = CycleGateway((504, {}), (200, cycle_view("WAITING")), (409, {}), (200, cycle_view("WAITING")),
+                         (200, cycle_view("COMPLETED")))
+    assert drive(waits, monkeypatch=monkeypatch)["status"] == "COMPLETED"
+
+
+def test_a_lost_read_of_the_cycle_is_read_again(monkeypatch) -> None:
+    flaky = CycleGateway((504, {}), live.smoke.httpx.ReadTimeout("slow"), (502, {}), (200, cycle_view("WAITING")),
+                         (200, cycle_view("WAITING")))
+    assert drive(flaky, monkeypatch=monkeypatch)["status"] == "WAITING" and flaky.steps == []
+
+
+def test_the_wrong_evaluation_answer_is_one_the_application_accepts(monkeypatch) -> None:
+    monkeypatch.setattr(live, "known_answers", lambda: {"known": "la"})
+    free, known, unknown = ({"question_id": "f", "prompt": "p", "choices": []},
+                            {"question_id": "k", "prompt": "known", "choices": ["la", "el"]},
+                            {"question_id": "u", "prompt": "new", "choices": ["un", "una"]})
+    assert live.wrong_answer([free, known, unknown]) == ("f", "no lo sé", True)
+    assert live.wrong_answer([known, unknown]) == ("k", "el", True)
+    assert live.wrong_answer([unknown]) == ("u", "una", False)
+
+
+def test_only_a_certainly_wrong_answer_graded_correct_fails_the_run() -> None:
+    def check(outcome, certain=True):
+        live.check_wrong_answer({"grades": {"q": {"outcome": outcome}}, "wrong_id": "q", "certain": certain})
+
+    check("INCORRECT"), check("UNCERTAIN"), check("CORRECT", certain=False)
+    with pytest.raises(AssertionError):
+        check("CORRECT")
