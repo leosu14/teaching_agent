@@ -7,6 +7,7 @@ only call the same `PlanService.set_plan`."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
@@ -142,6 +143,8 @@ def period_of(now: datetime) -> str:
 
 
 def period_start(period: str) -> datetime:
+    if re.fullmatch(r"\d{4}-\d{2}", period) is None:
+        raise ValueError(f"not a month (YYYY-MM): {period!r}")
     return datetime(int(period[:4]), int(period[5:7]), 1, tzinfo=timezone.utc)
 
 
@@ -231,7 +234,8 @@ class PlanNotAssignable(Exception):
 
 
 class AccountDisabled(Exception):
-    """403: the caller's account is disabled."""
+    """403: the account that would pay is disabled. `payer`: its signed-in person, who may not be the caller."""
 
-    def __init__(self) -> None:
-        super().__init__("this account is disabled")
+    def __init__(self, *, payer: str) -> None:
+        super().__init__("the account this work counts against is disabled")
+        self.payer = payer

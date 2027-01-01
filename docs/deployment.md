@@ -119,7 +119,8 @@ once `migrate` has run, although the new tables do not matter to it. Between `mi
 Going forward again is the normal release: `upgrade` finds the account tables and keeps them with their rows.
 `--drop-empty-tables` also removes the six tables, and is refused, with nothing changed, while any of them holds a row;
 it is never needed for the rollback. Revision 0011 (plans) goes back the same way, `--to 0009_identity_foundation`, and
-keeps every subscription and usage event. `step-back` refuses to pass a revision that does not declare itself `additive`
+keeps every subscription and usage event. To drop the tables of both, step back from 0011 with `--drop-empty-tables`
+first: the plan tables refer to `users`. `step-back` refuses to pass a revision that does not declare itself `additive`
 (all before 0009): those need a backup or a fix forward. It never touches a learning table.
 
 ### Identity inventory

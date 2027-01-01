@@ -20,6 +20,7 @@ The plan is always the stored one. Nothing here is read from a request."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -95,7 +96,7 @@ class PlanService:
         if user is None:
             user, _ = self._identity.create_user(NewUser(issuer=self._issuer, subject=_subject(user_id)))
         if user.status != UserStatus.ACTIVE:
-            raise AccountDisabled()
+            raise AccountDisabled(payer=user_id)
         found = self._repo.subscription(user.user_id)
         if found is None:
             self._repo.add_subscription(user.user_id, self.catalog.default_plan, "default")
@@ -107,8 +108,11 @@ class PlanService:
         """`account` for a read: None when the person has no account or plan yet (they are on the default plan)."""
         user = self._identity.find(self._issuer, _subject(user_id))
         if user is not None and user.status != UserStatus.ACTIVE:
-            raise AccountDisabled()
+            raise AccountDisabled(payer=user_id)
         return self._repo.subscription(user.user_id) if user is not None else None
+
+    def known(self, user_id: str) -> bool:
+        return self._identity.find(self._issuer, _subject(user_id)) is not None
 
     def set_plan(self, user_id: str, plan: str, *, source: str) -> bool:
         """Give a signed-in person's account a plan; whether it changed. The only way to change one: the operator's
@@ -153,13 +157,24 @@ class PlanService:
 
     # --- counting ---------------------------------------------------------------------------------------------------
 
-    def hold(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None) -> tuple[str, bool]:
+    def hold(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None,
+             gone: Callable[[], bool] = lambda: False) -> tuple[str, bool]:
         """Take a place in the allowance for one piece of work, named by `ref`. Returns the event's id, and whether
-        this call took the place (False: it was counted before). PlanAllowanceExhausted when there is none."""
+        this call took the place (False: it was counted before). PlanAllowanceExhausted when there is none. `gone`:
+        whether the work that an event already counted no longer exists (deleted with its learner's data): then doing
+        it again is new work, and is counted again."""
         account = self.account(user_id)
         event_id = stable_id("uevt", account.user_id, kind.value, ref)
-        if kind == UsageKind.LESSON:
-            self._require_room(account, Allowance.SEARCHES)  # a lesson needs its research; find out before paying
+        state, n = self._repo.state(event_id), 1
+        while state == UsageState.USED and gone():
+            n += 1
+            event_id = stable_id("uevt", account.user_id, kind.value, ref, str(n))
+            state = self._repo.state(event_id)
+        if state in (UsageState.HELD, UsageState.USED):
+            return event_id, False
+        if kind == UsageKind.LESSON and state is None:
+            # A new lesson needs its research: find out before paying. A resumed one may have done it already.
+            self._require_room(account, Allowance.SEARCHES, user_id)
         allowance = ALLOWANCE_OF[kind]
         limit = self.catalog.plans[account.plan].limits.of(allowance)
         for last_try in (False, True):
@@ -168,54 +183,64 @@ class PlanService:
                                                  plan=account.plan, limit=limit, task_id=task_id)
             except AllowanceFull:
                 if last_try or not self.reconcile(account.user_id):
-                    raise self._exhausted(account, allowance) from None
+                    raise self._exhausted(account, allowance, user_id) from None
         raise AssertionError("unreachable")
 
     @contextmanager
-    def counted(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None,
-                settle: bool = True) -> Iterator[None]:
-        """Count the work done in the block: used when it succeeds, given back when it raises. With `settle` False the
-        place stays held, for the outcome of the task `task_id` to settle (`task_ended`)."""
-        event_id, taken = self.hold(user_id, kind, ref, task_id=task_id)
+    def counted(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None, settle: bool = True,
+                gone: Callable[[], bool] = lambda: False,
+                stored: Callable[[], bool] = lambda: False) -> Iterator[None]:
+        """Count the work done in the block: used when it succeeds, given back when it raises, unless its result was
+        `stored` all the same. With `settle` False the place stays held, for the outcome of the task `task_id` to
+        settle (`task_ended`). `gone`: see `hold`."""
+        event_id, taken = self.hold(user_id, kind, ref, task_id=task_id, gone=gone)
         try:
             yield
         except BaseException:
             if taken:  # else a concurrent or earlier request holds it
-                self._repo.finish(UsageState.RELEASED, event_id=event_id)
+                self._settle(event_id, lambda: UsageState.USED if stored() else UsageState.RELEASED)
             raise
         if settle:
-            self._repo.finish(UsageState.USED, event_id=event_id)
+            self._settle(event_id, lambda: UsageState.USED)
+
+    def _settle(self, event_id: str, state: Callable[[], UsageState]) -> None:
+        """The work is done or has failed already, so an error here is only logged: `reconcile` settles it later."""
+        try:
+            self._repo.finish(state(), event_id)
+        except Exception as exc:  # noqa: BLE001 - see above
+            logger.warning("usage event %s could not be settled: %s", event_id, type(exc).__name__)
 
     def require_lesson_room(self, user_id: str) -> None:
         """Before work that will create a lesson: PlanAllowanceExhausted when the month has no place for one."""
         account = self.account(user_id)
-        self._require_room(account, Allowance.SEARCHES)
+        self._require_room(account, Allowance.SEARCHES, user_id)
         try:
-            self._require_room(account, Allowance.LESSONS)
+            self._require_room(account, Allowance.LESSONS, user_id)
         except PlanAllowanceExhausted:
             if not self.reconcile(account.user_id):
                 raise
-            self._require_room(account, Allowance.LESSONS)
+            self._require_room(account, Allowance.LESSONS, user_id)
 
-    def _require_room(self, account: Subscription, allowance: Allowance) -> None:
+    def _require_room(self, account: Subscription, allowance: Allowance, user_id: str) -> None:
         limit = self.catalog.plans[account.plan].limits.of(allowance)
         used, reserved = self._usage(account.user_id, period_of(self._repo.now()))[allowance]
         if limit is not None and used + reserved >= limit:
-            raise self._exhausted(account, allowance)
+            raise self._exhausted(account, allowance, user_id)
 
-    def _exhausted(self, account: Subscription, allowance: Allowance) -> PlanAllowanceExhausted:
+    def _exhausted(self, account: Subscription, allowance: Allowance, user_id: str) -> PlanAllowanceExhausted:
         limit = self.catalog.plans[account.plan].limits.of(allowance)
         assert limit is not None
         more = [self.catalog.plans[p].limits.of(allowance) for p in self.catalog.available()]
         return PlanAllowanceExhausted(allowance, account.plan, limit, Period.of(period_of(self._repo.now())).end,
-                                      upgrade_available=any(m is None or m > limit for m in more))
+                                      upgrade_available=any(m is None or m > limit for m in more), payer=user_id)
 
     def task_ended(self, task: Task) -> None:
         """Settle the lesson or evaluation a task was counted as, once it stopped. Nothing for a task that goes on, or
         was never counted."""
         state = self._outcome(task)
-        if state is not None:
-            self._repo.finish(state, task_id=task.task_id)
+        event_id = self._repo.event_of(task.task_id) if state is not None else None
+        if state is not None and event_id is not None:  # only a finished one counts after its place was given back
+            self._repo.finish(state, event_id, delivered=task.status == TaskStatus.COMPLETED)
 
     def _outcome(self, task: Task) -> UsageState | None:
         if task.status == TaskStatus.COMPLETED:
@@ -242,7 +267,7 @@ class PlanService:
             for event in batch:
                 try:
                     state = self._abandoned(event)
-                    if state is not None and self._repo.finish(state, event_id=event.event_id):
+                    if state is not None and self._repo.finish(state, event.event_id, delivered=False):
                         settled += 1
                 except Exception as exc:  # noqa: BLE001 - one event must not stop the others: the next sweep retries
                     logger.warning("usage event %s could not be settled: %s", event.event_id, type(exc).__name__)
@@ -258,10 +283,12 @@ class PlanService:
             task = self._tasks.get(event.task_id)
         except NotFound:  # never created, or deleted with its learner's data
             return self._paid(event.task_id)
-        if task.status == TaskStatus.FAILED:
+        if task.status in (TaskStatus.FAILED, TaskStatus.CREATED):
             job = self._jobs.latest_for_task(task.task_id)
-            if job is not None and job.active:  # being resumed
+            if job is not None and job.active:  # queued, or being resumed
                 return None
+            if task.status == TaskStatus.CREATED:  # never queued: running it after all takes a place again
+                return UsageState.RELEASED
         return self._outcome(task)
 
     # --- reads (they write nothing) ---------------------------------------------------------------------------------
@@ -346,16 +373,16 @@ class PlanService:
 
 def _subject(user_id: str) -> str:
     """A principal's user id as an account subject (printable ASCII, no spaces): the id itself for every id the gateway
-    sends, percent-encoded where a development token's id has anything else."""
-    return quote(user_id, safe=_PRINTABLE)
+    sends, percent-encoded where a development token's id has anything else, and hashed when that is too long."""
+    subject = quote(user_id, safe=_PRINTABLE)
+    return subject if len(subject) <= 255 else "%sha256:" + hashlib.sha256(user_id.encode()).hexdigest()
 
 
 @contextmanager
-def counted(plans: PlanService | None, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None,
-            settle: bool = True) -> Iterator[None]:
+def counted(plans: PlanService | None, user_id: str, kind: UsageKind, ref: str, **how) -> Iterator[None]:
     """`PlanService.counted`, or nothing at all while plans are off."""
     if plans is None:
         yield
         return
-    with plans.counted(user_id, kind, ref, task_id=task_id, settle=settle):
+    with plans.counted(user_id, kind, ref, **how):
         yield

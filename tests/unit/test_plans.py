@@ -153,6 +153,11 @@ def test_a_disabled_account_can_do_and_read_nothing(plans) -> None:
             call()
 
 
+def test_an_id_too_long_for_an_account_still_has_one(plans) -> None:
+    long = "é" * 100
+    assert plans.account(long).user_id == plans.account(long).user_id != plans.account("é" * 101).user_id
+
+
 # --- counting --------------------------------------------------------------------------------------------------------
 
 
@@ -205,7 +210,7 @@ def test_allowances_reset_with_the_calendar_month(plans, clock) -> None:
     clock.forward(minutes=1)
     assert plans.my_plan("ana").period.start == clock.at and left(plans, "ana")["lessons"] == 2
     use(plans, "ana", LESSON, "t3")
-    plans._repo.finish(UsageState.USED, event_id=event)  # finished in December, counted in November
+    plans._repo.finish(UsageState.USED, event)  # finished in December, counted in November
     assert left(plans, "ana") == {"lessons": 1, "tutoring_actions": 3, "speech_characters": 100000, "searches": 1000}
     december, november = plans.history("ana", 6)  # from the account's first month on, newest first
     assert (november.usage.lessons, november.usage.tutoring, december.usage.lessons) == (2, 1, 1)
@@ -213,7 +218,7 @@ def test_allowances_reset_with_the_calendar_month(plans, clock) -> None:
 
 def test_work_released_in_one_month_and_resumed_in_the_next_counts_in_the_next(plans, clock) -> None:
     event, _ = plans.hold("ana", LESSON, "t1")
-    plans._repo.finish(UsageState.RELEASED, event_id=event)
+    plans._repo.finish(UsageState.RELEASED, event)
     clock.forward(days=20)
     use(plans, "ana", LESSON, "t1")
     december, november = plans.history("ana", 2)
@@ -289,6 +294,31 @@ def test_a_lesson_needs_a_search_left(tmp_path, sessions, clock) -> None:
     assert plans.hold("ana", TUTORING, "t")[1]
 
 
+def test_a_search_allowance_used_up_since_does_not_refuse_counted_or_resumed_work(tmp_path, sessions, clock) -> None:
+    plans = plan_service(sessions, tmp_path, clock, free={"searches": 0, "lessons": 5})
+    plans._repo.hold(event_id="x", user_id=plans.account("ana").user_id, kind=LESSON, plan=PlanId.FREE, limit=5,
+                     task_id=None)
+    plans.catalog.plans[PlanId.FREE].limits.searches = 1
+    event, _ = plans.hold("ana", LESSON, "t")
+    plans.catalog.plans[PlanId.FREE].limits.searches = 0
+    assert plans.hold("ana", LESSON, "t") == (event, False)  # a repeated request
+    plans._repo.finish(UsageState.RELEASED, event)
+    assert plans.hold("ana", LESSON, "t") == (event, True)  # a failed lesson, resumed
+
+
+def test_an_error_while_settling_never_fails_the_work(plans, clock, monkeypatch) -> None:
+    def down(*args, **kw):
+        raise OSError("the database is down")
+
+    with monkeypatch.context() as m:
+        m.setattr(plans._repo, "finish", down)
+        use(plans, "ana", TUTORING, "x")
+        with pytest.raises(RuntimeError, match="the real error"), plans.counted("ana", TUTORING, "y"):
+            raise RuntimeError("the real error")
+    clock.forward(hours=2)
+    assert plans.reconcile() == 2
+
+
 # --- recovery --------------------------------------------------------------------------------------------------------
 
 
@@ -314,7 +344,9 @@ def test_a_lesson_that_was_never_created_gives_its_place_back_when_it_is_needed(
 
 
 def test_the_operators_command(plans, capsys) -> None:
-    assert run(plans, ["assign", "ana", "pro"]) == 0 and capsys.readouterr().out == "assigned\n"
+    assert run(plans, ["assign", "ana", "pro"]) == 1 and "no such account" in capsys.readouterr().out
+    assert not plans.known("ana")
+    assert run(plans, ["assign", "ana", "pro", "--new"]) == 0 and capsys.readouterr().out == "assigned\n"
     assert run(plans, ["assign", "ana", "pro"]) == 0 and "already" in capsys.readouterr().out
     assert run(plans, ["assign", "ana", "school"]) == 1 and "not available" in capsys.readouterr().out
     assert run(plans, ["show", "ana"]) == 0 and '"plan": "pro"' in capsys.readouterr().out
@@ -322,4 +354,5 @@ def test_the_operators_command(plans, capsys) -> None:
     assert run(plans, ["report", "2026-11"]) == 0
     out = capsys.readouterr().out
     assert '"active_accounts": 1' in out and "ana" not in out and "usr_" not in out
-    assert run(plans, ["report", "november"]) == 1
+    for month in ("november", "2026-1", "2026-13"):
+        assert run(plans, ["report", month]) == 1

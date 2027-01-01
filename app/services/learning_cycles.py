@@ -688,6 +688,8 @@ class LearningCycleService:
                               else self._tasks.resume(task.task_id))
             except (TaskBusy, LeaseLost):  # another worker runs the child (its lease): observe, never run it twice
                 task = self._tasks.get(task.task_id)
+            except PlanAllowanceExhausted as exc:  # its place was given back before it ran, and the month is full
+                return self._budget_failed(exc, step)
         return self._task_observation(task, step)
 
     def _task_observation(self, task: Task, step: CycleStep) -> Observation:

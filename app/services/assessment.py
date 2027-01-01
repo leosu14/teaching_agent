@@ -274,7 +274,10 @@ class AssessmentService:
             # One evaluation of the account that asked for the lesson; a repeated attempt is answered from its grade.
             new = self._repo.attempt(attempt_id) is None
             try:
-                with counted(self._plans if new else None, m.task.user_id, UsageKind.EVALUATION, attempt_id):
+                with counted(self._plans if new else None, m.task.user_id, UsageKind.EVALUATION,
+                             f"attempt:{attempt_id}",  # the client's own id: never the name of an evaluation task
+                             gone=lambda: self._repo.attempt(attempt_id) is None,
+                             stored=lambda: self._repo.attempt(attempt_id) is not None):
                     result = await self.assess(AssessRequest(
                         item=item, learner_id=data.learner_id, answer=data.answer, attempt_id=attempt_id,
                         task_id=m.task.task_id, source="api"))

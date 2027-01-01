@@ -211,7 +211,8 @@ How it counts:
 - **AI images and generated video** are off in every plan.
 - **A change of plan** applies to the next request. This month's usage stays; no lesson is deleted.
 
-The operator gives an account a plan with `python -m app.services.plan_admin assign USER_ID free|pro` (`show USER_ID`
+The operator gives an account a plan with `python -m app.services.plan_admin assign USER_ID free|pro`, with
+`--new` for a person who has not used the application yet (`show USER_ID`
 and `report [YYYY-MM]` read). No API route changes a plan, and no payment is involved.
 
 ## Budgets

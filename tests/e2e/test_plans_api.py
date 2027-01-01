@@ -99,6 +99,16 @@ async def test_each_person_sees_only_their_own_usage_whoever_teaches_them(make) 
         assert mine.get("/me/plan").json()["allowances"][1]["reserved"] == 0
 
 
+async def test_someone_elses_plan_is_not_shown_in_a_refusal(make) -> None:
+    c = make(limits={"free": {"tutoring_actions": 0}})
+    lesson = await run_lesson(c)  # asked for by u1, who pays for the tutoring on it
+    with client_for(c, LID, user_id="u2") as other:
+        r = other.post(f"/lessons/{lesson.task_id}/teaching-session", json={"idempotency_key": "s"})
+        assert r.status_code == 429 and r.json()["allowance"] == "tutoring_actions"
+        assert (r.json()["plan"], r.json()["limit"], r.json()["upgrade_available"]) == (None, None, False)
+        assert "Free" not in r.text
+
+
 def test_a_downgrade_keeps_every_lesson_readable(make) -> None:
     c = make()
     c.plans.set_plan("u1", "pro", source="admin")

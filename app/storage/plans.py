@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
@@ -142,15 +142,26 @@ class SqlPlanRepository:
 
         return self._write(work)
 
-    def finish(self, state: UsageState, *, event_id: str | None = None, task_id: str | None = None) -> bool:
-        """Settle an event (named by its id or its task) as USED or RELEASED, in the month it was held in. Work that
-        was released but did finish after all is counted as used, without asking for room: it was delivered. Repeating
-        it changes nothing."""
-        named = UsageEventRow.event_id == event_id if event_id is not None else UsageEventRow.task_id == task_id
+    def state(self, event_id: str) -> UsageState | None:
+        with self._sessions() as s:
+            found = s.scalar(select(UsageEventRow.state).where(UsageEventRow.event_id == event_id))
+            return UsageState(found) if found is not None else None
+
+    def event_of(self, task_id: str) -> str | None:
+        """The event a task's outcome settles: the one it holds, else its latest."""
+        with self._sessions() as s:
+            return s.scalar(select(UsageEventRow.event_id).where(UsageEventRow.task_id == task_id).order_by(
+                case((UsageEventRow.state == UsageState.HELD.value, 0), else_=1), UsageEventRow.created_at.desc(),
+                UsageEventRow.event_id).limit(1))
+
+    def finish(self, state: UsageState, event_id: str, *, delivered: bool = True) -> bool:
+        """Settle an event as USED or RELEASED, in the month it was held in. Work that was released but delivered after
+        all is counted as used, without asking for room. Repeating it changes nothing."""
+        named = UsageEventRow.event_id == event_id
 
         def work(s: Session) -> bool:
             now = self._time.now(s)
-            sources = [UsageState.HELD] + ([UsageState.RELEASED] if state == UsageState.USED else [])
+            sources = [UsageState.HELD] + ([UsageState.RELEASED] if state == UsageState.USED and delivered else [])
             for source in sources:
                 done = s.execute(update(UsageEventRow).where(named, UsageEventRow.state == source.value)
                                  .values(state=state.value, updated_at=now))
