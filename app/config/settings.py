@@ -12,6 +12,7 @@ from app.config.production import ProductionSettings
 from app.config.providers import ProviderSettings
 from app.config.routing import ConfigError
 from app.config.storage import S3Settings
+from app.schemas.audio import language_matches
 from app.schemas.curriculum import CurriculumConfig, FeasibilityConfig
 from app.schemas.generative_video import GeneratedVideoConfig
 from app.schemas.pedagogy import (
@@ -207,6 +208,9 @@ class Settings(BaseSettings):
     # The run-wide count of image-generation attempts (every attempt sent, failed ones included), reserved before each
     # like the USD cap. Unset: no run-wide count (each task keeps MAX_GENERATED_IMAGES).
     budget_total_max_generated_images: int | None = Field(default=None, ge=0)
+    # The run-wide count of characters sent to speech providers, reserved before each request like the USD cap. Unset: no
+    # run-wide count (each task keeps MAX_TTS_CHARACTERS).
+    budget_total_max_tts_characters: int | None = Field(default=None, ge=0)
     # A reservation nobody settled this long after its attempt's timeout is presumed abandoned (crashed process): it
     # is then recorded as `unknown` and its estimate charged.
     spend_reservation_grace_seconds: float = Field(default=60.0, ge=0, le=3600)
@@ -277,13 +281,19 @@ class Settings(BaseSettings):
         # production runs only because no real image search adapter exists yet, it is not a spending limit (searched
         # images are charged by cost, there is no counter for them), and off-production the mock search works.
         task = self.production.budget().model_copy(update={"max_searched_images": None})
+        total = TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
+                           max_generated_images=self.budget_total_max_generated_images,
+                           max_tts_characters=self.budget_total_max_tts_characters)
+        from app.schemas.providers import Capability
+
+        monthly = {}
+        if "google" in self.providers.chain(Capability.TTS):
+            monthly[f"{Capability.TTS.value}:google"] = TaskBudget(
+                max_tts_characters=self.providers.google_tts_max_characters_per_month)
         return BudgetDefaults(task=task, session=budget("session") or TaskBudget(),
                               attempt=budget("attempt") or TaskBudget(), learner_daily=budget("learner_daily"),
                               global_daily=budget("global_daily"),
-                              total=(TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
-                                                max_generated_images=self.budget_total_max_generated_images)
-                                     if self.budget_total_max_cost_usd is not None
-                                     or self.budget_total_max_generated_images is not None else None),
+                              total=total if total != TaskBudget() else None, provider_monthly=monthly,
                               reservation_grace_seconds=self.spend_reservation_grace_seconds)
 
     @property
@@ -343,7 +353,7 @@ class Settings(BaseSettings):
 
         p = self.providers
         gaps = []
-        prices = ((Capability.TTS, "TTS_PRICE_PER_MCHAR", p.tts_price_per_mchar),
+        prices = ((Capability.TTS, *p.tts_price(p.tts_provider)),
                   (Capability.IMAGE, "IMAGE_PRICE_PER_IMAGE", p.image_price_per_image),
                   (Capability.SEARCH, "SEARCH_PRICE_PER_REQUEST", p.search_price_per_request),
                   (Capability.VIDEO_GENERATION, "VIDEO_GENERATION_PRICE_PER_SECOND",
@@ -465,7 +475,24 @@ class Settings(BaseSettings):
         if missing:
             problems.append("TA_VENDOR_CAPS must declare the hard spending cap set in the console of "
                             f"{', '.join(missing)} (vendor=USD per month)")
+        problems += self.narration_problems()
         return problems
+
+    def narration_problems(self) -> list[str]:
+        """The teaching languages Google's configured voices cannot narrate. The voice is chosen only after a lesson's
+        text was written and paid for, so a gap is found at startup instead."""
+        from app.config.google import voice_language
+
+        if self.providers.tts_provider != "google":
+            return []
+        spoken = [x for x in map(voice_language, self.providers.google_voices()) if x]
+        needed = [self.audio_language] if self.audio_language else ["en", "es"]  # the teaching languages
+        silent = [n for n in needed if not any(language_matches(n, s) for s in spoken)]
+        if not silent:
+            return []
+        return [f"GOOGLE_TTS_VOICES has no voice for lessons taught in {', '.join(silent)}: add a Standard voice of "
+                "that language (en-US-Standard-C, for example), or set TA_AUDIO_LANGUAGE to narrate every lesson in "
+                "one language"]
 
     @property
     def resolved_database_url(self) -> str:

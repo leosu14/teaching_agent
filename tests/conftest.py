@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = REPO_ROOT / "fixtures" / "demo"
 LEARNER = json.loads((FIXTURES / "learner.json").read_text(encoding="utf-8"))
 ANSWERS = json.loads((FIXTURES / "answers.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def before_the_openai_speech_shutdown(monkeypatch) -> None:
+    """Many tests use the OpenAI speech adapter on a fake vendor. They must not start failing on the day OpenAI ends
+    its speech models; tests/unit/test_google_tts.py tests that day."""
+    monkeypatch.setattr("app.config.billing.utc_today", lambda: date(2026, 9, 1))
 
 
 @pytest.fixture

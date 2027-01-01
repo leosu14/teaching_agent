@@ -52,6 +52,8 @@ class BudgetDefaults(Schema):
     # The run-wide cap (TA_BUDGET_TOTAL_MAX_COST_USD): one scope that every paid attempt of every kind of work is
     # reserved against, which never resets (unlike the daily caps). None: off.
     total: TaskBudget | None = None
+    # Each vendor's own monthly ledger, by "<capability>:<provider>" (Google speech). A budget without limits only counts.
+    provider_monthly: dict[str, TaskBudget] = Field(default_factory=dict)
     reservation_grace_seconds: float = Field(default=60.0, ge=0)
 
     def for_task(self, metadata: dict) -> TaskBudget:

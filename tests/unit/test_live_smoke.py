@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -46,6 +47,11 @@ def reviewer():
 
 _REVIEWER = None
 REAL_CLIENT = smoke.httpx.Client  # before any fixture replaces it
+
+
+@pytest.fixture(autouse=True)
+def before_the_openai_speech_shutdown_here(monkeypatch) -> None:
+    monkeypatch.setattr(live, "utc_today", lambda: date(2026, 9, 1))
 
 
 @pytest.fixture
@@ -169,6 +175,63 @@ def test_a_missing_or_invalid_price_model_or_vendor_cap_fails_closed(change: dic
         live.stack_environment(mock=False, max_cost=1.0, environ={**LIVE_ENV, **change})
 
 
+GOOGLE_ENV = {**{k: v for k, v in LIVE_ENV.items() if not k.startswith("TTS_")}, "TTS_PROVIDER": "google",
+              "GOOGLE_TTS_VOICES": "es-ES-Standard-E,en-US-Standard-C", "GOOGLE_TTS_PRICE_PER_MCHAR": "4",
+              "TA_VENDOR_CAPS": "openai=50,tavily=10,google=5"}
+
+
+def test_google_speech_replaces_every_openai_speech_setting() -> None:
+    env = live.stack_environment(mock=False, max_cost=1.0, environ={**GOOGLE_ENV, "TTS_MODEL": "tts-1",
+                                                                    "TTS_PRICE_PER_MCHAR": "15"})
+    assert (env["TTS_PROVIDER"], env["LLM_PROVIDER"], env["IMAGE_PROVIDER"]) == ("google", "openai", "openai")
+    assert env["GOOGLE_TTS_PRICE_PER_MCHAR"] == "4" and env["TTS_MODEL"] == env["TTS_PRICE_PER_MCHAR"] == ""
+    assert env["GOOGLE_TTS_CREDENTIALS_FILE"] == "/run/secrets/google_tts_credentials"
+    assert env["TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS"] == "8000"
+    openai = live.stack_environment(mock=False, max_cost=1.0, environ=LIVE_ENV)
+    assert openai["GOOGLE_TTS_CREDENTIALS_FILE"] == openai["GOOGLE_TTS_VOICES"] == ""
+    compose = (REPO_ROOT / "deploy" / "compose.live.yaml").read_text(encoding="utf-8")
+    assert all(f"  {name}: ${{{name}:" in compose for name in env if "TTS" in name)  # each one reaches the containers
+
+
+@pytest.mark.parametrize(("change", "problem"), [
+    ({"GOOGLE_TTS_PRICE_PER_MCHAR": ""}, "GOOGLE_TTS_PRICE_PER_MCHAR is not set"),
+    ({"GOOGLE_TTS_VOICES": ""}, "GOOGLE_TTS_VOICES is not set"),
+    ({"TA_VENDOR_CAPS": "openai=50,tavily=10"}, "google console"),
+    ({"TTS_PROVIDER": "acme"}, "not a speech provider of this run"),
+])
+def test_an_incomplete_google_speech_configuration_fails_closed(change: dict, problem: str) -> None:
+    with pytest.raises(live.ConfigProblem, match=problem):
+        live.stack_environment(mock=False, max_cost=1.0, environ={**GOOGLE_ENV, **change})
+
+
+def test_from_the_shutdown_day_a_live_run_refuses_openai_speech(monkeypatch) -> None:
+    monkeypatch.setattr(live, "utc_today", lambda: date(2027, 1, 5))
+    live.stack_environment(mock=False, max_cost=1.0, environ=LIVE_ENV)
+    monkeypatch.setattr(live, "utc_today", lambda: date(2027, 1, 6))
+    with pytest.raises(live.ConfigProblem, match="set TTS_PROVIDER to google"):
+        live.stack_environment(mock=False, max_cost=1.0, environ=LIVE_ENV)
+    live.stack_environment(mock=False, max_cost=1.0, environ=GOOGLE_ENV)
+
+
+def test_the_google_key_is_needed_only_for_google_speech_and_found_by_any_part_of_it(isolated) -> None:
+    isolated.secrets.mkdir()
+    for name in live.KEY_FILES.values():
+        (isolated.secrets / name).write_text("a-long-enough-key")
+    assert "GOOGLE_TTS_CREDENTIALS" not in live.Keys.load(mock=False).values
+    path = isolated.secrets / "google_tts_credentials"
+    assert path.read_text() == ""  # compose mounts it in every run
+    with pytest.raises(live.ConfigProblem, match="google_tts_credentials is missing"):
+        live.Keys.load(mock=False, google=True)
+    path.write_text('{"private_key": "not a key"}')
+    with pytest.raises(live.ConfigProblem, match="not a service account's JSON key"):
+        live.Keys.load(mock=False, google=True)
+    body = [c * 64 for c in "abcde"]
+    path.write_text(json.dumps({"private_key": "\n".join(["-----BEGIN PRIVATE KEY-----", *body, "-----END"])}))
+    keys = live.Keys.load(mock=False, google=True)
+    assert keys.scan("log: " + "\\n".join(body)) == ["GOOGLE_TTS_PRIVATE_KEY"]
+    assert not any(line in keys.redact("log: " + "\\n".join(body)) for line in body)
+
+
 def test_the_rehearsal_is_offline_and_prices_every_paid_capability() -> None:
     env = live.stack_environment(mock=True, max_cost=2.0, environ={})
     assert env["TEACHING_AGENT_MODE"] == "offline"
@@ -187,7 +250,7 @@ def test_live_keys_must_be_present_and_the_rehearsal_writes_fake_ones(isolated) 
     with pytest.raises(live.ConfigProblem, match="openai_api_key is missing"):
         live.Keys.load(mock=False)
     keys = live.Keys.load(mock=True)
-    assert set(keys.values) == {"OPENAI_API_KEY", "TAVILY_API_KEY"}
+    assert set(keys.values) == {"OPENAI_API_KEY", "TAVILY_API_KEY", "GOOGLE_TTS_CREDENTIALS"}
     assert all(v.startswith("fake-") for v in keys.values.values())
     assert (isolated.secrets / "openai_api_key").read_text() == keys.values["OPENAI_API_KEY"]
 
@@ -354,6 +417,7 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
     good = {"entries_still_reserved": 0, "attempts_outside_the_cap": 0, "unpriced_attempts": 0, "total_usd": 0.4,
             "ceiling_usd": 1.0, "by_capability": {c: {"cost_usd": 0.1, "sources": {"priced": 3}}
                                                   for c in ("llm", "tts", "image", "search")},
+            "speech": {"characters": 700, "run_cap": 8000},
             "images": {"attempts": 2, "run_cap": 6, "settled": [], "unknown": 0, "with_output_tokens": 1,
                        "overruns": 0, "usage_missing": 0}}
     live.assert_ledger(good, mock=True)
@@ -367,7 +431,7 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
                    {"unpriced_attempts": 1}, {"total_usd": 0.0}, {"by_capability": {"llm": {"cost_usd": 1}}},
                    {"by_capability": unreconciled}, {"images": {**images, "overruns": 1}},
                    {"images": {**images, "usage_missing": 1}}, {"images": {**images, "attempts": 7}},
-                   {"images": {**images, "unknown": 1}}):
+                   {"images": {**images, "unknown": 1}}, {"speech": {"characters": 8001, "run_cap": 8000}}):
         with pytest.raises(AssertionError):
             live.assert_ledger({**good, **change}, mock=True)
 

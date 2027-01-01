@@ -54,8 +54,10 @@ TAVILY_API_KEY=<your-tavily-key>   # or SEARCH_API_KEY
 IMAGE_PROVIDER=openai              # IMAGE_API_KEY, or OPENAI_API_KEY
 
 # Text to speech (narration)
-TTS_PROVIDER=openai                # TTS_API_KEY, or OPENAI_API_KEY
-TTS_LANGUAGES=es-ES,en-US          # languages the voices are offered in; the lesson language must be one of them
+TTS_PROVIDER=google
+GOOGLE_TTS_CREDENTIALS_FILE=<path> # the service account's JSON key
+GOOGLE_TTS_VOICES=es-ES-Standard-E,es-ES-Standard-F,es-ES-Standard-G,es-ES-Standard-H,en-US-Standard-C
+GOOGLE_TTS_PRICE_PER_MCHAR=<usd>   # https://cloud.google.com/text-to-speech/pricing, Standard voices
 
 # Video: local FFmpeg (TA_VIDEO_COMPOSER=ffmpeg is the default)
 
@@ -77,7 +79,7 @@ Startup validation names each missing piece by variable, for example:
 PROBLEM: production mode is not configured: set TEACHING_AGENT_MODE=production (the mode is 'offline', ...)
 PROBLEM: the workflow needs a provider for search: set SEARCH_PROVIDER (one of ['tavily'])
 PROBLEM: SEARCH_PROVIDER='tavily' needs a credential: set SEARCH_API_KEY or TAVILY_API_KEY
-PROBLEM: TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['openai'])
+PROBLEM: TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['google', 'openai'])
 ```
 
 Credentials are only ever reported as set or missing.
@@ -141,6 +143,40 @@ nothing is sent to the provider, the learner's answer stays stored where it alre
 teacher or a provider is unavailable. Daily caps per learner and across all work are off by default; when set, each
 attempt counts against the UTC day it was reserved on, even when it is settled after midnight.
 
+### Speech
+
+**Why Google.** OpenAI ends `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06 ([deprecations](https://developers.openai.com/api/docs/deprecations)). From that day a
+production run on them is refused before any text is paid for; before it, the dry run, the deployment check and each
+start warn. OpenAI's named replacement uses another API and may not speak the text word for word.
+
+**Characters.** Each speech request reserves its exact characters before it is sent, and so does each retry. A try that
+may have been billed (a timeout, a 500, unusable audio) keeps its characters; one that Google refused (429, 503) gives
+them back. They are counted against up to three limits, each shared by every process:
+
+| Limit | Covers |
+|---|---|
+| `MAX_TTS_CHARACTERS` | one lesson |
+| `TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS` | everything the deployment ever sends, with any provider; never resets (for a temporary stack) |
+| `GOOGLE_TTS_MAX_CHARACTERS_PER_MONTH` | everything sent to Google in a UTC month |
+
+**Google's own ledger.** The ledger scope `provider:tts:google:YYYY-MM` holds the month's characters, audio and cost,
+with or without a limit:
+
+```sql
+SELECT metric, settled, reserved FROM spend_counters WHERE scope_key = 'provider:tts:google:2027-01';
+```
+
+Costs there are at the full price. Google's invoice is lower while the billing account has free characters left, and
+Google may start its month in another time zone.
+
+**The service account.** In a Google Cloud project with billing and the Text-to-Speech API on, create a service account
+used for nothing else, without roles in other projects, and give the application its JSON key as a secret file. Set a
+budget alert and lower the API's quota in the Google console: an alert alone stops nothing. The key never leaves the
+application: it signs a one-hour token for this API only.
+
+**Text.** What is spoken is the planned text, unchanged, and the subtitles are the same text timed to the measured
+audio. A segment over Google's 5,000-byte limit is refused, never shortened.
+
 ### The run-wide cap
 
 `TA_BUDGET_TOTAL_MAX_COST_USD` is one USD limit for everything a deployment pays for together: every lesson task,
@@ -154,8 +190,8 @@ stack's database is fresh, so the scope covers exactly that run.
   event `budget.exhausted`). Each retry attempt is reserved on its own, so retries cannot pass the cap either, and
   concurrent reservations (the API and the worker) are serialized by the counter's conditional update.
 - **Every paid capability is priced in its own billing units** (`app/config/billing.py`). TTS is priced per
-  character (`TTS_PRICE_PER_MCHAR`), so only a model billed per character is accepted under the cap (OpenAI `tts-1`,
-  `tts-1-hd`); a `gpt-4o*-tts` model, billed by audio output tokens whose number depends on the voice and speed, is
+  character (`GOOGLE_TTS_PRICE_PER_MCHAR`, or `TTS_PRICE_PER_MCHAR` for OpenAI), so only a model billed per character
+  is accepted under the cap (Google's Standard voices, OpenAI `tts-1`, `tts-1-hd`); a `gpt-4o*-tts` model, billed by audio output tokens whose number depends on the voice and speed, is
   refused at startup. An image is generated at a pinned `IMAGE_QUALITY` and `IMAGE_SIZE` (both required under the
   cap; never the vendor's `auto`) and reserved at `IMAGE_PRICE_PER_IMAGE`, the price of one image at that quality and
   size, plus, for GPT image models, the prompt's text input tokens at `IMAGE_INPUT_PRICE_PER_MTOK` (reserved at its
@@ -389,7 +425,7 @@ Without `RUN_LIVE_E2E=true`, or in offline mode, it is skipped.
 | `the knowledge base (...) has no concepts ...` | Add concept documents for the subject and topic to the knowledge base, or pass `--subject` |
 | `UNHEALTHY: ...` (exit 3) | The provider's key, endpoint or network; nothing was generated |
 | `budget exceeded: ...` | Raise the named limit and run the same command again (it resumes) |
-| `voice ... does not speak ...` | Add the lesson language to `TTS_LANGUAGES`, or set `TA_AUDIO_VOICE` |
+| `voice ... does not speak ...` | Add a voice of the lesson language to `GOOGLE_TTS_VOICES` (OpenAI: the language to `TTS_LANGUAGES`), or set `TA_AUDIO_VOICE` |
 | FFmpeg errors | Install `ffmpeg`; the failed job's work directory is kept under `TA_DATA_DIR/work/failed/` |
 
 ## Security

@@ -10,6 +10,9 @@ generation"; the rates themselves are configured by the operator, never written 
   do not change that bill. The `gpt-4o*-tts` models are billed by text input tokens, their `instructions` text, and
   audio output tokens; the audio length depends on the voice and `speed` (down to 0.25x), so no price per character
   bounds it: refused under the cap.
+- Google speech (https://cloud.google.com/text-to-speech/pricing). Standard voices are billed per character of the
+  text, spaces included: GOOGLE_TTS_PRICE_PER_MCHAR. Only Standard voices are accepted (app/config/google.py), so the
+  reservation is exact.
 - Images. One image per request (`n=1`) at a quality and size pinned by IMAGE_QUALITY and IMAGE_SIZE (never the
   vendor's `auto` default). `dall-e-3` and `dall-e-2` are billed per image by quality and size:
   IMAGE_PRICE_PER_IMAGE is that per-image price. GPT image models (`gpt-image-*`) are billed by tokens: image output
@@ -25,11 +28,20 @@ Mock providers are free, and billed per character and per image in the rehearsal
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
+
 MOCK = "mock"
 
 # OpenAI speech models billed per input character (dated snapshots of them included).
 OPENAI_TTS_PER_CHARACTER = ("tts-1", "tts-1-hd", "tts-1-1106", "tts-1-hd-1106")
 OPENAI_TTS_DEFAULT = "gpt-4o-mini-tts"  # app/providers/tts/openai.py, DEFAULT_MODEL
+# OpenAI's announced end of these speech models and their snapshots, read 2027-01-01, announced 2026-10-01
+# (https://developers.openai.com/api/docs/deprecations). Its named replacement runs on another API and may not speak the
+# text word for word.
+OPENAI_TTS_ANNOUNCED = date(2026, 10, 1)
+OPENAI_TTS_SHUTDOWN = date(2027, 1, 6)
+OPENAI_TTS_RETIRED = ("tts-1", "gpt-4o-mini-tts")
 
 OPENAI_IMAGE_DEFAULT = "gpt-image-1"  # app/providers/image/openai.py, DEFAULT_MODEL
 # Model family -> (qualities it accepts that fix the bill, sizes it generates).
@@ -38,6 +50,24 @@ OPENAI_IMAGE_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "dall-e-3": (("standard", "hd"), ("1024x1024", "1792x1024", "1024x1792")),
     "dall-e-2": (("standard",), ("256x256", "512x512", "1024x1024")),
 }
+
+
+def utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def tts_shutdown(model: str | None, base_url: str) -> tuple[str, bool] | None:
+    """(message, whether the date has come) when OpenAI ends the configured speech model; None for another model or
+    another server that speaks OpenAI's API."""
+    name = model or OPENAI_TTS_DEFAULT
+    if urlsplit(base_url).hostname != "api.openai.com" or not name.startswith(OPENAI_TTS_RETIRED):
+        return None
+    today = utc_today()
+    if today < OPENAI_TTS_ANNOUNCED:
+        return None
+    over = today >= OPENAI_TTS_SHUTDOWN
+    return (f"OpenAI {'shut down' if over else 'shuts down'} the speech model '{name}' on "
+            f"{OPENAI_TTS_SHUTDOWN.isoformat()}: set TTS_PROVIDER=google"), over
 
 
 def image_family(model: str) -> str | None:
@@ -75,7 +105,7 @@ def billing_problems(*, tts_chain: list[str], tts_model: str | None, image_chain
     bounded before it is sent."""
     problems = []
     for provider in tts_chain:
-        if provider == MOCK:
+        if provider in (MOCK, "google"):  # Google: only Standard voices, priced per character
             continue
         if provider != "openai":
             problems.append(f"TTS provider '{provider}': its billing is not known here, so no price can bound it")

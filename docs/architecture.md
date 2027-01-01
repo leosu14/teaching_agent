@@ -663,6 +663,7 @@ Agents ──► Tools / ModelRouter ──► provider interfaces (*.base) ─�
 - **Adapters** (plain HTTPS through `app/providers/core/http.py`, `httpx` as the optional `providers` extra, no
   SDKs): `llm/openai_compatible.py` (Chat Completions; any compatible server via `OPENAI_BASE_URL`),
   `llm/anthropic.py` (Messages API), `tts/openai.py` (`/audio/speech`, PCM wrapped as WAV so duration is measured),
+  `tts/google.py` (Google Cloud `text:synthesize`, LINEAR16; signs its own service-account token),
   `image/openai.py` (`/images/generations`; the nearest supported size, centre-cropped to the exact request),
   `search/tavily.py` (`/search` with domain filters and page text). Image search stays on the mock catalogue.
 - **Registry and selector.** `ProviderRegistry` holds every provider by capability, the default per capability

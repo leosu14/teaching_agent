@@ -27,6 +27,8 @@ from app.agents.teacher.agent import TeacherAgent
 from app.agents.video.agent import VideoAgent
 from app.agents.visual.agent import VisualAgent
 from app.artifacts.service import ArtifactService
+from app.config.billing import tts_shutdown
+from app.config.google import parse_service_account
 from app.config.providers import ProviderSettings, apply_llm_overrides
 from app.config.routing import ConfigError, RoutingConfig, load_routing
 from app.config.settings import Settings
@@ -77,6 +79,8 @@ from app.providers.search.base import SearchProvider
 from app.providers.search.mock import MockSearchProvider
 from app.providers.search.tavily import TavilySearchProvider
 from app.providers.tts.base import TTSProvider
+from app.providers.tts.google import BASE_URL as GOOGLE_TTS_BASE_URL
+from app.providers.tts.google import GoogleTTSProvider, ServiceAccountTokens
 from app.providers.tts.mock import MockTTSProvider
 from app.providers.tts.openai import OpenAITTSProvider
 from app.providers.video.base import VideoComposer, VideoNormalizer, VideoProber
@@ -270,6 +274,13 @@ def _openai_tts(settings: Settings) -> TTSProvider:
     return OpenAITTSProvider(http, model=p.tts_model, languages=p.languages())
 
 
+def _google_tts(settings: Settings) -> TTSProvider:
+    p, key = settings.providers, _credential(settings, Capability.TTS, "google")
+    tokens = ServiceAccountTokens(parse_service_account(key))
+    http = _http(settings, Capability.TTS, "google", GOOGLE_TTS_BASE_URL, {}, key, request_id_header="")
+    return GoogleTTSProvider(http, tokens, voices=p.google_voices())
+
+
 def _openai_image(settings: Settings) -> ImageGenerationProvider:
     p, key = settings.providers, _credential(settings, Capability.IMAGE, "openai")
     http = _http(settings, Capability.IMAGE, "openai", p.image_base_url or p.openai_base_url,
@@ -305,7 +316,7 @@ LLM_PROVIDER_FACTORIES = {
     "anthropic": _anthropic_llm,
 }
 PROVIDER_FACTORIES = {
-    Capability.TTS: {"mock": lambda settings: MockTTSProvider(), "openai": _openai_tts},
+    Capability.TTS: {"mock": lambda settings: MockTTSProvider(), "openai": _openai_tts, "google": _google_tts},
     Capability.IMAGE: {"mock": lambda settings: MockImageGenerationProvider(), "openai": _openai_image},
     Capability.IMAGE_SEARCH: {
         "mock": lambda settings: MockImageSearchProvider(settings.corpus_dir / "image_catalog.json")},
@@ -379,6 +390,10 @@ def build_providers(settings: Settings, events: EventBus, *, llm_providers: dict
 
     chains: dict[Capability, list[str]] = {}
     injected = injected or {}
+    if Capability.TTS not in injected and "openai" in p.chain(Capability.TTS):
+        ending = tts_shutdown(p.tts_model, p.tts_base_url or p.openai_base_url)
+        if ending:  # said at every start; the other work of a running deployment must go on
+            logging.getLogger(__name__).warning("%s", ending[0])
     for capability, factories in PROVIDER_FACTORIES.items():
         given = injected.get(capability)
         if given is not None:
@@ -397,7 +412,7 @@ def build_providers(settings: Settings, events: EventBus, *, llm_providers: dict
                                 models={cap: p.model(cap) for cap in Capability})
     return ProviderStack(
         registry=registry, selector=selector, invoker=invoker, routing=routing, llm=llm,
-        tts=ManagedTTSProvider(selector.chain(Capability.TTS), invoker, price_per_mchar=p.tts_price_per_mchar),
+        tts=ManagedTTSProvider(selector.chain(Capability.TTS), invoker, price_per_mchar=p.tts_price(p.tts_provider)[1]),
         image_generation=ManagedImageGenerationProvider(selector.chain(Capability.IMAGE), invoker,
                                                         price_per_image=p.image_price_per_image,
                                                         input_price_per_mtok=p.image_input_price_per_mtok,

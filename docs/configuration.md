@@ -131,10 +131,14 @@ are no longer read (they only ever accepted the mocks).
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_ORGANIZATION` | — / `https://api.openai.com/v1` / — | OpenAI or a compatible server (https required except on localhost) |
 | `OPENAI_MAX_TOKENS_PARAM` | `max_completion_tokens` | `max_tokens` for older OpenAI-compatible servers |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` | — / `https://api.anthropic.com` | Anthropic Messages API |
-| `TTS_PROVIDER` / `TTS_FALLBACK_PROVIDER` | `mock` / none | `mock` or `openai` (`/audio/speech`, returned as WAV) |
-| `TTS_API_KEY` / `TTS_MODEL` / `TTS_BASE_URL` | `OPENAI_API_KEY` / `gpt-4o-mini-tts` / OpenAI | Speech credentials, model and endpoint |
-| `TTS_LANGUAGES` | `en-US,en-GB,es-ES,es-MX,fr-FR,de-DE,zh-CN` | Languages the real TTS voices are offered in |
-| `TTS_PRICE_PER_MCHAR` | none | USD per million characters synthesized (any provider of the chain); reserved before each request from its characters. Under the run-wide cap only a model billed per character is accepted (OpenAI `tts-1`, `tts-1-hd`). Without it the cost is unknown |
+| `TTS_PROVIDER` / `TTS_FALLBACK_PROVIDER` | `mock` / none | `mock`, `google` (Google Cloud Text-to-Speech, below) or `openai` (`/audio/speech`, returned as WAV; OpenAI ends `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06). `google` cannot be combined with a fallback: neither provider speaks with the other's voices |
+| `TTS_API_KEY` / `TTS_MODEL` / `TTS_BASE_URL` | `OPENAI_API_KEY` / `gpt-4o-mini-tts` / OpenAI | OpenAI speech only: credentials, model and endpoint |
+| `TTS_LANGUAGES` | `en-US,en-GB,es-ES,es-MX,fr-FR,de-DE,zh-CN` | Languages the OpenAI voices are offered in (a Google voice speaks the one in its name) |
+| `GOOGLE_TTS_CREDENTIALS` | none | `TTS_PROVIDER=google`: the JSON key of a service account. In a deployment set `GOOGLE_TTS_CREDENTIALS_FILE` to the mounted secret file instead |
+| `GOOGLE_TTS_VOICES` | `es-ES-Standard-E,…-F,…-G,…-H` | The Standard voices offered, the default voice first (`TA_AUDIO_VOICE` picks another). Other voice types have other prices and are refused. Add one of each language lessons are taught in: a production deployment does not start without an English and a Spanish voice, unless `TA_AUDIO_LANGUAGE` is set |
+| `GOOGLE_TTS_PRICE_PER_MCHAR` | none | USD per million characters of a Standard voice; reserved before each request from its exact characters (spaces included). Google's free monthly characters are not deducted: they belong to the whole Google billing account. Required under the run-wide cap |
+| `GOOGLE_TTS_MAX_CHARACTERS_PER_MONTH` | none | Most characters sent to Google in one UTC month, over all work. Unset: counted, not limited ([production](production.md#speech)) |
+| `TTS_PRICE_PER_MCHAR` | none | USD per million characters synthesized (`openai` and `mock`; Google has its own price); reserved before each request from its characters. Under the run-wide cap only a model billed per character is accepted (OpenAI `tts-1`, `tts-1-hd`). Without it the cost is unknown |
 | `IMAGE_PROVIDER` / `IMAGE_FALLBACK_PROVIDER` | `mock` / none | `mock` or `openai` (`/images/generations`). Only generated visuals use it: the VisualAgent policy keeps photos and maps searched |
 | `IMAGE_API_KEY` / `IMAGE_MODEL` / `IMAGE_BASE_URL` | `OPENAI_API_KEY` / `gpt-image-1` / OpenAI | Image generation credentials, model and endpoint. The default `gpt-image-1` was shut down by OpenAI on 2026-10-23 (and `gpt-image-1-mini` on 2026-12-01; https://developers.openai.com/api/docs/deprecations): set `IMAGE_MODEL` explicitly to a current `gpt-image*` model, e.g. `gpt-image-2.6-sunburst` |
 | `IMAGE_QUALITY` / `IMAGE_SIZE` | none | The quality (`low`/`medium`/`high` for GPT image models, `standard`/`hd` for DALL·E 3) and size (`WxH`, one the model generates) every OpenAI image is generated at, then cropped and resized; unset: the vendor's default quality and the size closest to each image's aspect ratio. Both required under the run-wide cap |
@@ -187,6 +191,7 @@ exhausted one answers HTTP 429.
 | `TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS` / `_MAX_LLM_TOKENS` / `_MAX_COST_USD` | none | All work per UTC day (off unless set) |
 | `TA_BUDGET_TOTAL_MAX_COST_USD` | none | The run-wide cap: all paid work together (tasks, sessions, grading, every learner), never reset. When set, every paid capability in use must be priced, and a paid call outside it is refused ([production](production.md#the-run-wide-cap)) |
 | `TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES` | none | The run-wide count of image-generation attempts (all work together, failed attempts included), reserved before each like the USD cap |
+| `TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS` | none | The run-wide count of characters sent to speech providers (all work together, retries that may have been billed included), reserved before each request like the USD cap |
 | `TA_SPEND_RESERVATION_GRACE_SECONDS` | `60` | How long after its timeout an unsettled reservation is presumed abandoned and charged its estimate |
 
 ## Model routing (`config/routing.toml`)

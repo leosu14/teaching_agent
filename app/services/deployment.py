@@ -15,8 +15,10 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 
+from app.config.billing import tts_shutdown
 from app.config.routing import ConfigError
 from app.config.settings import Settings
+from app.schemas.providers import Capability
 
 
 @dataclass
@@ -44,6 +46,17 @@ def _caps(settings: Settings, scope: str) -> str:
     return ", ".join(shown) or "off"
 
 
+def _speech(settings: Settings) -> str:
+    p = settings.providers
+    chain = p.chain(Capability.TTS)
+    out = " then ".join(chain)
+    if "google" in chain:
+        limit = p.google_tts_max_characters_per_month
+        out += f"; Google voices {', '.join(p.google_voices())}, characters per month {'not limited' if limit is None else limit}"
+    ending = tts_shutdown(p.tts_model, p.tts_base_url or p.openai_base_url) if "openai" in chain else None
+    return out + (f"; WARNING: {ending[0]}" if ending else "")
+
+
 def summarize(settings: Settings) -> dict[str, str]:
     url = settings.resolved_database_url
     store = (f"s3 (bucket {settings.s3_bucket}, endpoint {settings.s3_endpoint_url or 'AWS ' + settings.s3_region})"
@@ -67,7 +80,10 @@ def summarize(settings: Settings) -> dict[str, str]:
         "run-wide cap": (f"max_cost_usd={settings.budget_total_max_cost_usd:g}"
                          if settings.budget_total_max_cost_usd is not None else "off")
         + (f", max_generated_images={settings.budget_total_max_generated_images}"
-           if settings.budget_total_max_generated_images is not None else ""),
+           if settings.budget_total_max_generated_images is not None else "")
+        + (f", max_tts_characters={settings.budget_total_max_tts_characters}"
+           if settings.budget_total_max_tts_characters is not None else ""),
+        "speech": _speech(settings),
         "vendor caps": declared,
     }
 

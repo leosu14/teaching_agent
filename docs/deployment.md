@@ -52,7 +52,7 @@ too. From then on, fix problems with a new release (a forward fix). An older ver
 stored assignments, so the fixed release reads them again; lessons the older version made meanwhile stay as written.
 Assignments without a teaching language are stored as before and both versions read them.
 
-With narration on, `TTS_LANGUAGES` must cover both English and Spanish, and `TA_AUDIO_LANGUAGE` must stay unset, or
+With narration on, `GOOGLE_TTS_VOICES` (with OpenAI speech: `TTS_LANGUAGES`) must cover both English and Spanish, and `TA_AUDIO_LANGUAGE` must stay unset, or
 every lesson is narrated in that one language.
 
 ## The production profile
@@ -190,7 +190,7 @@ is how Docker and Compose secrets, Kubernetes secrets and the cloud secret-store
 deliver them, so no secret is in the image, the compose file or the environment listing. The variables that may come
 from files: `TA_AUTH_GATEWAY_SECRET`, `TA_DATABASE_URL`, `TA_S3_ACCESS_KEY_ID`, `TA_S3_SECRET_ACCESS_KEY`,
 `TA_S3_SESSION_TOKEN` and the provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `TTS_API_KEY`, `IMAGE_API_KEY`,
-`SEARCH_API_KEY`, `TAVILY_API_KEY`, `VIDEO_GENERATION_API_KEY`, `MINIMAX_API_KEY`). Setting a variable both ways,
+`SEARCH_API_KEY`, `TAVILY_API_KEY`, `VIDEO_GENERATION_API_KEY`, `MINIMAX_API_KEY`, `GOOGLE_TTS_CREDENTIALS`). Setting a variable both ways,
 an empty or unreadable file, and a misspelt secret file variable stop the process.
 
 `deploy/compose.yaml` reads them from `deploy/secrets/` (git-ignored): `database_url`, `postgres_password`,
@@ -210,8 +210,8 @@ versions are not reached by a deletion. See [privacy](privacy.md).
 ## Live smoke run
 
 The `live-smoke` workflow (`.github/workflows/live-smoke.yml`, MVP item 10) proves the deployed stack on the real
-providers: one lesson queued through the gateway and run by the worker on OpenAI (LLM, TTS, images) and Tavily
-(search) to an MP4 that plays (read from the bucket and probed with ffprobe; the API lists it but never serves a
+providers: one lesson queued through the gateway and run by the worker on OpenAI (LLM, images), Google or OpenAI
+(speech, `TTS_PROVIDER`) and Tavily (search) to an MP4 that plays (read from the bucket and probed with ffprobe; the API lists it but never serves a
 VIDEO's bytes to a learner, since it is rendered from a deck that can hold answer slides, and the run checks that
 refusal and that a servable image is served), one teaching-session answer graded, then the learner's data
 deleted. It runs `deploy/live_smoke.py`, which reuses `deploy/smoke.py`'s identity provider and checks.
@@ -346,9 +346,10 @@ check those ("Prices" below) before the run.
 4. Compare the cost with the OpenAI and Tavily usage pages.
 
 **Setting up `staging` (once, by the repository owner):** Settings, Environments, New environment `staging`;
-deployment branches: `main` only (a required reviewer is optional). Secrets: `OPENAI_API_KEY`, `TAVILY_API_KEY`.
+deployment branches: `main` only (a required reviewer is optional). Secrets: `OPENAI_API_KEY`, `TAVILY_API_KEY`, and
+for Google speech `GOOGLE_TTS_CREDENTIALS` (the service account's whole JSON key).
 Variables: the models and billing parameters, their prices (below; for a GPT image model that includes
-`IMAGE_OUTPUT_PRICE_PER_MTOK`), `TA_VENDOR_CAPS` (for example `openai=20,tavily=10`, the hard caps set in each
+`IMAGE_OUTPUT_PRICE_PER_MTOK`), `TA_VENDOR_CAPS` (for example `openai=20,tavily=10`, and `google=5` with Google speech; the hard caps set in each
 vendor's console) and `REVIEW_PUBLIC_KEY` (the reviewer's RSA public key, PEM, at least 3072 bits; see "The human
 review"). A missing or invalid price, model, parameter, vendor
 cap or review key stops the run before anything starts (exit code 2), and a combination the prices cannot bound
@@ -368,8 +369,11 @@ shutdown date fails on its first request.
 |---|---|---|
 | `LLM_MODEL` | | The OpenAI chat model (base name, e.g. as listed; dated snapshots in replies are priced as it) |
 | `LLM_INPUT_PRICE_PER_MTOK` / `LLM_OUTPUT_PRICE_PER_MTOK` | USD per 1M tokens | `LLM_MODEL`'s input (cached input is charged at this price too) and output tokens |
-| `TTS_MODEL` | | `tts-1` or `tts-1-hd` (billed per character; a token-billed `gpt-4o*-tts` model is refused) |
-| `TTS_PRICE_PER_MCHAR` | USD per 1M characters | `TTS_MODEL`'s speech price; speed and voice do not change it |
+| `TTS_PROVIDER` | | `google`, or `openai` when unset. OpenAI ends `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06, and a run on them is refused from that day |
+| `GOOGLE_TTS_VOICES` | | `google` only: Standard voices, at least one Spanish and one English |
+| `GOOGLE_TTS_PRICE_PER_MCHAR` | USD per 1M characters | `google` only: the price of a Standard voice |
+| `TTS_MODEL` | | `openai` only: `tts-1` or `tts-1-hd` (billed per character; a token-billed `gpt-4o*-tts` model is refused) |
+| `TTS_PRICE_PER_MCHAR` | USD per 1M characters | `openai` only: `TTS_MODEL`'s speech price; speed and voice do not change it |
 | `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE` | | A `gpt-image*` model at `low`/`medium`/`high` and `1024x1024`/`1536x1024`/`1024x1536`, or `dall-e-3` at `standard`/`hd` and its sizes; every image is generated at that quality and size |
 | `IMAGE_PRICE_PER_IMAGE` | USD per image | DALL·E: the listed price of one image at `IMAGE_QUALITY` and `IMAGE_SIZE`. GPT image models: the **pre-call reservation** for one image's output tokens, an estimate (OpenAI does not publish the output tokens per image of every model); the image is then charged from its reported tokens, and the run fails if any image cost more than this |
 | `IMAGE_INPUT_PRICE_PER_MTOK` | USD per 1M tokens | GPT image models only: the prompt's text input tokens (at least the Standard rate; the billed tier is unconfirmed) |
@@ -393,6 +397,9 @@ assumption, not a verified billed rate:
 
 Compare the run's report with the OpenAI usage dashboard after a run; if the dashboard shows a higher rate than
 the one configured, raise the configured price to it.
+
+The run may send at most 8,000 characters to the speech provider, retries included
+(`TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS`, set by the script; the report's `spend.speech`).
 
 The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
 reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
@@ -437,9 +444,10 @@ real output tokens for the configured model, quality and size, the per-image val
 **Before the first paid run (checklist).** Everything below is set in the GitHub UI (Settings, Environments,
 `staging`) and the vendors' consoles; nothing is pasted into chat, issues or logs, and no secret value is printed.
 
-- Secrets present: `OPENAI_API_KEY`, `TAVILY_API_KEY` (and no repository-level secrets of the same names with other
+- Secrets present: `OPENAI_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_TTS_CREDENTIALS` with Google speech (and no repository-level secrets of the same names with other
   values). The OpenAI key's project can use `LLM_MODEL`, `TTS_MODEL` and `IMAGE_MODEL`.
-- Variables present (14): `LLM_MODEL`, `LLM_INPUT_PRICE_PER_MTOK`, `LLM_OUTPUT_PRICE_PER_MTOK`, `TTS_MODEL`,
+- Variables present: `LLM_MODEL`, `LLM_INPUT_PRICE_PER_MTOK`, `LLM_OUTPUT_PRICE_PER_MTOK`, `TTS_PROVIDER` with
+  `GOOGLE_TTS_VOICES` and `GOOGLE_TTS_PRICE_PER_MCHAR`, or for OpenAI speech `TTS_MODEL` and
   `TTS_PRICE_PER_MCHAR`, `IMAGE_MODEL`, `IMAGE_QUALITY`, `IMAGE_SIZE`, `IMAGE_PRICE_PER_IMAGE`,
   `IMAGE_INPUT_PRICE_PER_MTOK`, `IMAGE_OUTPUT_PRICE_PER_MTOK`, `SEARCH_PRICE_PER_REQUEST`, `TA_VENDOR_CAPS`,
   `REVIEW_PUBLIC_KEY`; no model is past its shutdown date, and every price is the Standard rate or higher

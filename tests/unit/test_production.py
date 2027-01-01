@@ -89,7 +89,7 @@ def test_readiness_names_each_missing_capability_and_never_a_secret() -> None:
     missing_key, _ = production_readiness(real(search_api_key=None), {Capability.SEARCH})
     assert any("SEARCH_API_KEY" in p for p in missing_key)
     mock_tts, _ = production_readiness(real(tts_provider="mock"), {Capability.TTS})
-    assert mock_tts == ["TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['openai'])"]
+    assert mock_tts == ["TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['google', 'openai'])"]
 
 
 def test_required_capabilities_follow_the_workflow_and_the_image_budget() -> None:
