@@ -66,6 +66,7 @@ from app.schemas.common import new_id, utcnow
 from app.schemas.lease import learner_writes
 from app.schemas.events import EventType
 from app.schemas.learner import LearningEvidence, graded_correctness, stable_id
+from app.schemas.plans import UsageKind
 from app.schemas.usage import BudgetDefaults
 from app.schemas.review import (
     OVERRIDE_SCORE,
@@ -78,6 +79,7 @@ from app.schemas.review import (
 from app.services.budgets import BudgetExhausted
 from app.services.curriculum import CurriculumService
 from app.services.lessons import LessonMaterial, LessonNotReady, load_lesson
+from app.services.plans import PlanService, counted
 from app.services.tasks import TaskService
 from app.storage.repositories import NotFound, SqlGradeOverrideRepository
 
@@ -114,10 +116,11 @@ class AssessmentService:
                  curriculum: CurriculumService, tasks: TaskService, events: EventBus,
                  config: AssessmentConfig | None = None, clock: Callable[[], datetime] = utcnow,
                  spend: SpendStore | None = None, budgets: BudgetDefaults | None = None,
-                 overrides: SqlGradeOverrideRepository | None = None) -> None:
+                 overrides: SqlGradeOverrideRepository | None = None, plans: PlanService | None = None) -> None:
         self._repo = repository
         self._overrides = overrides
         self._spend = spend
+        self._plans = plans  # monthly allowances (app/services/plans.py; None: plans are off)
         self._budgets = budgets or BudgetDefaults()
         self._grader = grader
         self._artifacts = artifacts
@@ -267,10 +270,14 @@ class AssessmentService:
         # is refused once the learner or the lesson is deleted, checked inside each write's own transaction: a
         # deletion that lands while the answer is being graded leaves nothing behind (LearnerDataGone, 404).
         with learner_writes(data.learner_id, m.task.task_id):
+            attempt_id = data.attempt_id or new_id("att")
+            # One evaluation of the account that asked for the lesson; a repeated attempt is answered from its grade.
+            new = self._repo.attempt(attempt_id) is None
             try:
-                result = await self.assess(AssessRequest(
-                    item=item, learner_id=data.learner_id, answer=data.answer,
-                    attempt_id=data.attempt_id or new_id("att"), task_id=m.task.task_id, source="api"))
+                with counted(self._plans if new else None, m.task.user_id, UsageKind.EVALUATION, attempt_id):
+                    result = await self.assess(AssessRequest(
+                        item=item, learner_id=data.learner_id, answer=data.answer, attempt_id=attempt_id,
+                        task_id=m.task.task_id, source="api"))
             except BudgetExceededError as exc:  # nothing was stored: the same attempt can be submitted again later
                 raise BudgetExhausted() from exc
             attempt = result.attempt
@@ -481,7 +488,9 @@ class AssessmentService:
             session_id = request.item.metadata.get("session_id") if request.source == "teaching_session" else None
             usage = UsageLedger(account=attempt_account(
                 self._spend, self._budgets, attempt_id=request.attempt_id, task_id=task_id,
-                learner_id=request.learner_id, session_id=session_id, clock=self._clock))
+                learner_id=request.learner_id, session_id=session_id, clock=self._clock,
+                account_scope=(self._plans.scope_for(PlanService.payer(self._tasks.get(task_id)))
+                               if self._plans is not None and task_id is not None else None)))
         return ExecutionScope(events=self._events, usage=usage, task_id=task_id, node_id=NODE_ID)
 
     def _store(self, task_id: str, name: str, type: ArtifactType, content: dict, parents: list[str], metadata: dict,

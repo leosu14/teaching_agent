@@ -65,7 +65,7 @@ from app.schemas.teaching import (
     TeachingSession,
     TeachingSessionStatus,
 )
-from app.services.budgets import BudgetExhausted, budget_cause
+from app.services.budgets import BudgetExhausted, PlanAllowanceExhausted, budget_cause
 from app.services.curriculum import CurriculumService, InvalidGoal
 from app.services.tasks import TaskBusy, TaskService
 from app.services.teaching import (
@@ -92,6 +92,9 @@ BUDGET_FAILURE_MESSAGE = "The spending limit for this work has been reached. The
 # Fixed text for a used-up daily cap (learner or global): it has room again once the UTC day turns over.
 DAILY_BUDGET_FAILURE_MESSAGE = ("Today's spending limit has been reached. You can resume the learning cycle once the "
                                 "daily limit resets.")
+# Fixed text for a monthly allowance of the account's plan (app/services/plans.py).
+PLAN_FAILURE_MESSAGE = ("This month's allowance of the plan is used up. You can resume the learning cycle once it resets, or "
+                        "on a plan with a larger allowance.")
 DAILY_SCOPES = ("learner", "global")  # the BudgetExceededError scopes that reset each UTC day
 Session = TeachingSessionStatus
 
@@ -146,9 +149,22 @@ class LearningCycleService:
                                     f"retry") from exc
             now = self._clock()
             action = await self._curriculum.next_action(learner_id, as_of=now)
-            created = self._repo.create(engine.start(learner_id=learner_id, user_id=data.user_id,
-                                                     idempotency_key=data.idempotency_key, action=action, at=now))
+            new = engine.start(learner_id=learner_id, user_id=data.user_id, idempotency_key=data.idempotency_key,
+                               action=action, at=now)
+            self._require_lesson_room(new)
+            created = self._repo.create(new)
         return await self._drive(cycle_id, created=created)
+
+    def _require_lesson_room(self, cycle: LearningCycle) -> None:
+        """A cycle that begins with a new lesson is not started when the month has no place for one
+        (PlanAllowanceExhausted, 429): it would only block, and keep the learner from another cycle."""
+        first, a = cycle.steps[0] if cycle.steps else None, cycle.action
+        if self._tasks.plans is None or first is None or first.kind != StepKind.LESSON:
+            return
+        if first.reuse_lesson and a.goal_id and a.concept_id and \
+                self._curriculum.lesson_for(cycle.learner_id, a.goal_id, a.concept_id) is not None:
+            return
+        self._tasks.plans.require_lesson_room(cycle.user_id)
 
     async def _ensure_curricula(self, learner_id: str, user_id: str) -> None:
         """An active goal without a curriculum gets one (the existing, idempotent planning task)."""
@@ -587,6 +603,9 @@ class LearningCycleService:
                     or self._failed(FailureKind.APPROVAL, True, HELD_MESSAGE, step)
                 change = engine.observe(cycle, step.step_id, obs, self._clock())
                 return cycle if change is None else await self._commit(cycle, change, token)
+            except PlanAllowanceExhausted as exc:  # BLOCKED until the allowance has room: `resume` creates it then
+                change = engine.observe(cycle, step.step_id, self._budget_failed(exc, step), self._clock())
+                return cycle if change is None else await self._commit(cycle, change, token)
         return await self._commit(cycle, engine.attach_child(cycle, step.step_id, child_id, self._clock(),
                                                              reused=reused), token)
 
@@ -907,6 +926,9 @@ class LearningCycleService:
     def _budget_failed(self, exc: BudgetExhausted, step: CycleStep) -> Observation:
         """A session's work refused by a budget (its reply, or the grading of an answer), in fixed text."""
         cause = budget_cause(exc)
+        if isinstance(exc, PlanAllowanceExhausted) or (cause is not None and cause.scope == "account"):
+            return self._failed(FailureKind.WORKFLOW, True, PLAN_FAILURE_MESSAGE, step,
+                                category=PlanAllowanceExhausted.__name__)
         if cause is not None and cause.scope in DAILY_SCOPES:  # retryable: BLOCKED until the day resets
             return self._failed(FailureKind.WORKFLOW, True, DAILY_BUDGET_FAILURE_MESSAGE, step)
         category = "BudgetExceededError"  # the session's or the attempt's own: as a child task's exhausted budget

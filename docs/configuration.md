@@ -9,6 +9,9 @@ They are validated when the container is built; errors say what to fix.
 | `TA_DATABASE_URL` | `sqlite:///$TA_DATA_DIR/teaching_agent.db` | Metadata database |
 | `TA_OBJECT_STORE_DIR` | `$TA_DATA_DIR/objects` | Artifact blobs |
 | `TA_ROUTING_FILE` | `config/routing.toml` | Model tiers, fallback chains, pricing, output limits |
+| `TA_PLANS_ENABLED` | `false` | Plans and monthly allowances ([below](#plans-and-monthly-allowances)). Refused with `TA_DEPLOYMENT=production` |
+| `TA_PLANS_FILE` | `config/plans.toml` | What each plan includes: limits per month and features |
+| `TA_ACCOUNT_ISSUER` | `gateway` | The name of whoever signs the callers in, stored with each account's sign-in |
 | `TA_AUTH_MODE` | `gateway` | API authentication: `gateway` (production: identity in HMAC-signed headers from a trusted auth gateway) or `static` (development: bearer tokens from a file). No anonymous mode; see [security.md](security.md) |
 | `TA_AUTH_GATEWAY_SECRET` | unset | `gateway` mode: the secret shared with the gateway (32+ characters). Unset: the API refuses to start |
 | `TA_AUTH_GATEWAY_MAX_SKEW_SECONDS` | `300` | `gateway` mode: how old a signed identity may be |
@@ -171,6 +174,45 @@ tests/smoke` does the same as tests; without credentials they are skipped.
 bound generated video segments in every lesson that asks for them: the video strategy plans within them, and
 production tasks also enforce them before each submission. See
 [production](production.md) for the variables, defaults, the dry run, confirmation, resume and the run report.
+
+## Plans and monthly allowances
+
+Off by default. With `TA_PLANS_ENABLED=true` every signed-in person has a plan, and their account's use is limited per
+calendar month. Plans are separate from the budgets below: a budget bounds one run, session or day, a plan what an
+account may use in a month, and both apply. Neither is a guaranteed maximum bill: see [Budgets](#budgets).
+
+`config/plans.toml` is the only place where plans are defined (pilot values):
+
+| Per month | Free | Pro |
+|---|---|---|
+| Lessons | 5 | 40 |
+| Tutoring and evaluation actions (one shared allowance) | 20 | 300 |
+| Speech characters | 10,000 | 100,000 |
+| Web searches | 50 | 400 |
+
+A limit that is left out is not limited. `max_llm_tokens` and `max_provider_cost_usd` may be set too: monthly ceilings
+that no response shows (a cost ceiling binds only for requests with a configured price). A feature marked `planned` is
+granted by no plan. The School plan is `planned`, and a file that makes it available stops startup.
+
+How it counts:
+
+- **Whose allowance**: the signed-in person who asked for the lesson, also for the tutoring and graded answers on it.
+  For an evaluation, the person who asked for the evaluation.
+- **Month**: the calendar month in UTC, by the database's clock. Allowances reset on the 1st at 00:00 UTC; nothing
+  carries over. Work counts in the month it was started in.
+- **A lesson** takes its place when it is created and uses it when it completes. A failed lesson gives it back, and
+  resuming it takes one again. A cancelled lesson gives it back only if no provider was asked yet.
+- **A tutoring action** is starting a teaching session, or an answer or question in it. **An evaluation** is an
+  end-of-lesson evaluation or a graded answer to an assessment item. Stopping a session is free, work that stored
+  nothing is given back, and a repeated request counts once.
+- **Speech and searches** count provider requests, retries included when they were or may have been billed. What a
+  failed lesson used stays counted. When the speech allowance runs out, the lesson completes and the remaining slides
+  have no narration.
+- **AI images and generated video** are off in every plan.
+- **A change of plan** applies to the next request. This month's usage stays; no lesson is deleted.
+
+The operator gives an account a plan with `python -m app.services.plan_admin assign USER_ID free|pro` (`show USER_ID`
+and `report [YYYY-MM]` read). No API route changes a plan, and no payment is involved.
 
 ## Budgets
 

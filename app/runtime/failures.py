@@ -22,6 +22,7 @@ from app.tools.base import ToolTransientError
 class FailureCategory(str, Enum):
     CONFIGURATION = "ConfigurationError"
     BUDGET = "BudgetExceededError"
+    ALLOWANCE = "PlanAllowanceExhausted"  # the month's allowance of the account's plan, not a spending limit
     PROVIDER = "ProviderError"
     PLANNING = "PlanningError"  # request interpretation, diagnostic and lesson planning
     RESEARCH = "ResearchError"
@@ -122,6 +123,8 @@ def classify(exc: BaseException, node_id: str | None) -> tuple[FailureCategory, 
     """(category, stage) of a failure raised by `node_id`."""
     stage = stage_of(node_id)
     chain = causes(exc)
+    if any(isinstance(e, BudgetExceededError) and e.scope == "account" for e in chain):
+        return FailureCategory.ALLOWANCE, stage
     for kind, category in ((BudgetExceededError, FailureCategory.BUDGET), (ConfigError, FailureCategory.CONFIGURATION),
                            (ProviderError, FailureCategory.PROVIDER)):
         if any(isinstance(e, kind) for e in chain):

@@ -1,0 +1,61 @@
+# The plans: the only place where their limits and features are set. Pilot values, used only with TA_PLANS_ENABLED=true.
+# Limits are per account and calendar month (UTC). Leave one out for "not limited". No prices belong here.
+
+default_plan = "free"
+
+# Every feature a plan can include. "planned": a user of the app cannot reach it yet, so no plan grants it.
+[features]
+ppt_export = "planned"           # lessons make a deck, but the app serves it to no one yet
+lesson_templates_basic = "available"
+lesson_history = "available"
+licensed_images = "planned"      # only the bundled demo catalogue exists today
+voice_choice = "planned"
+lesson_templates_advanced = "planned"
+custom_templates = "planned"
+ppt_layouts = "planned"
+batch_generation = "planned"
+lesson_history_extended = "planned"
+priority = "planned"
+advanced_model = "planned"
+ai_images = "planned"            # only once the true cost of an image can be reserved
+shared_workspace = "planned"
+multiple_teachers = "planned"
+student_management = "planned"
+shared_resources = "planned"
+school_analytics = "planned"
+central_billing = "planned"
+admin_permissions = "planned"
+
+[plans.free]
+status = "available"
+features = ["ppt_export", "lesson_templates_basic", "lesson_history", "licensed_images"]
+
+[plans.free.limits]
+lessons = 5
+tutoring_actions = 20
+speech_characters = 10000
+searches = 50                    # 10 per lesson; the demo lesson makes 5
+# max_llm_tokens and max_provider_cost_usd can also be set: hard monthly ceilings, not shown to users.
+
+[plans.pro]
+status = "available"
+features = ["ppt_export", "lesson_templates_basic", "lesson_history", "licensed_images", "voice_choice",
+            "lesson_templates_advanced",
+            "custom_templates", "ppt_layouts", "batch_generation", "lesson_history_extended", "priority",
+            "advanced_model", "ai_images"]
+
+[plans.pro.limits]
+lessons = 40
+tutoring_actions = 300
+speech_characters = 100000
+searches = 400
+
+# Not available: the application refuses to start if this is changed (app/schemas/plans.py), until school-level data
+# isolation is finished and reviewed.
+[plans.school]
+status = "planned"
+features = ["ppt_export", "lesson_templates_basic", "lesson_history", "licensed_images", "voice_choice",
+            "lesson_templates_advanced",
+            "custom_templates", "ppt_layouts", "batch_generation", "lesson_history_extended", "priority",
+            "advanced_model", "shared_workspace", "multiple_teachers", "student_management", "shared_resources",
+            "school_analytics", "central_billing", "admin_permissions"]

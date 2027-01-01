@@ -1466,10 +1466,30 @@ The foundation of the multi-user identity milestone, beside the learning tables 
 `users`; `user_identities` (many per user, unique by issuer and subject); `user_roles` (many per user);
 `teacher_profiles`, `student_profiles` and `user_preferences` (at most one each per user). All five reference `users`
 and nothing else; no learning table references them. `IdentityService` (`app/services/identity.py`) works through
-`SqlIdentityRepository` (`app/storage/identity.py`); the container builds it, and no route uses it yet
+`SqlIdentityRepository` (`app/storage/identity.py`); the container builds it, and only plans (below) use it
 ([security](security.md#accounts-not-used-for-access-yet)). `app/services/identity_inventory.py` is the read-only report
 on the ids in existing data, with its queries in `app/storage/inventory.py`
 ([deployment](deployment.md#identity-inventory)).
+
+### Plans and usage
+
+Off unless `TA_PLANS_ENABLED` ([rules and limits](configuration.md#plans-and-monthly-allowances)). `PlanService`
+(`app/services/plans.py`) is the one place that decides who pays (`payer`), which plan they have and what it allows;
+the services ask it, never the routes or a request body.
+
+- **Catalogue**: `config/plans.toml`, validated at startup (`PlanCatalog`, `app/schemas/plans.py`).
+- **Subscription** (revision `0011_plans_and_usage`): `subscriptions` holds each account's plan and who set it,
+  `subscription_changes` the history. There is no price, invoice or payment state. A payment provider's adapter would
+  keep its own state and call `PlanService.set_plan`, as the operator's command does.
+- **Lessons and actions**: one `usage_events` row each, `held`, then `used` or `released`. Its id is derived from the
+  account, the kind and the work's own id, so a repeated request finds it. Taking a place is one transaction: the event
+  is inserted, then `spend_counters` is raised only if the limit allows it, so parallel requests cannot pass it.
+- **Speech, searches, tokens and cost**: the spend ledger gets one more scope, `account:{user_id}:{YYYY-MM}`. Every
+  provider attempt is reserved against it in the same transaction as the run's own budget.
+- **Recovery**: a lesson's place is settled from its task's stored outcome. `reconcile` does it for work whose process
+  died, before an account is refused and in every sweep.
+- **Features**: `require_feature` refuses what the plan does not include (`PlanFeatureUnavailable`, 403). No route
+  calls it yet, because no feature that only Pro has exists yet.
 
 ## Learner data deletion
 
