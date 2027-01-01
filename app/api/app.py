@@ -23,6 +23,7 @@ from app.api.routes import (
     learners,
     learning_cycles,
     lessons,
+    plans,
     system,
     tasks,
     teaching,
@@ -44,7 +45,8 @@ from app.services.assessment import (
     InvalidAssessmentRequest,
     ItemConflict,
 )
-from app.services.budgets import BudgetExhausted
+from app.schemas.plans import AccountDisabled, PlanFeatureUnavailable
+from app.services.budgets import BudgetExhausted, PlanAllowanceExhausted
 from app.schemas.assignment import AssignmentConflict, AssignmentNotFound, GoalLocked, InvalidAssignment
 from app.services.classes import ClassNotFound
 from app.services.container import Container, build_container
@@ -106,6 +108,9 @@ def create_app(container: Container | None = None, *, authenticator: Authenticat
                              (AssignmentConflict, 409), (InvalidAssignment, 422), (GoalLocked, 409)):
         app.add_exception_handler(exc_type, _handler(status))
     app.add_exception_handler(TeachingTurnBusy, _turn_busy)
+    app.add_exception_handler(PlanAllowanceExhausted, _allowance_exhausted)
+    app.add_exception_handler(PlanFeatureUnavailable, _feature_unavailable)
+    app.add_exception_handler(AccountDisabled, _handler(403))
     app.add_exception_handler(AuthenticationFailed, _unauthenticated)
     app.add_exception_handler(Forbidden, _handler(403))
     app.add_exception_handler(ResourceNotFound, _handler(404, error="NotFound"))
@@ -122,7 +127,7 @@ def create_app(container: Container | None = None, *, authenticator: Authenticat
         app.include_router(dev_reload.router())
     app.include_router(web.router)
     for module in (system, tasks, artifacts, learners, curriculum, teaching, lessons, assessment, learning_cycles,
-                   classes):
+                   classes, plans):
         app.include_router(module.router, dependencies=[Depends(principal)])
     return app
 
@@ -139,6 +144,23 @@ async def _turn_busy(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, TeachingTurnBusy)
     return JSONResponse(status_code=409, content={"error": "TeachingTurnBusy", "detail": str(exc)},
                         headers={"Retry-After": str(exc.retry_after)})
+
+
+async def _allowance_exhausted(_request: Request, exc: Exception) -> JSONResponse:
+    """429 with what a client needs to explain it: which allowance, its limit and when it resets."""
+    assert isinstance(exc, PlanAllowanceExhausted)
+    return JSONResponse(status_code=429, content={
+        "error": "PlanAllowanceExhausted", "detail": str(exc), "allowance": exc.allowance.value,
+        "plan": exc.plan.value, "limit": exc.limit, "resets_at": exc.resets_at.isoformat().replace("+00:00", "Z"),
+        "upgrade_available": exc.upgrade_available})
+
+
+async def _feature_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, PlanFeatureUnavailable)
+    plan = exc.required_plan
+    return JSONResponse(status_code=403, content={
+        "error": "PlanFeatureUnavailable", "detail": str(exc), "feature": exc.feature,
+        "required_plan": plan.value if plan is not None else None, "upgrade_available": plan is not None})
 
 
 async def _unauthenticated(_request: Request, _exc: Exception) -> JSONResponse:

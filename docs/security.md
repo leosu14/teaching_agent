@@ -222,13 +222,21 @@ implemented, tested and enabled. The account tables below do not change this. Th
 ### Accounts (not used for access yet)
 
 `users`, `user_identities`, `user_roles`, `teacher_profiles`, `student_profiles` and `user_preferences` (revision 0009)
-are the foundation for accounts. No route reads or writes them: the `Principal` still comes from the authenticator
-alone, so a stored role, profile or `disabled` status gives and removes no access today. Their rules for later use:
+are the foundation for accounts. Only plans use them (`TA_PLANS_ENABLED`, off, and refused in production): a disabled
+account is then refused work that counts (403). They decide no access to data: the `Principal` still comes from the authenticator
+alone, so a stored role or profile gives no access today. Their rules for later use:
 
 - The server makes the user id. A sign-in is matched only by its exact issuer and subject, never by a name or an email
   address (none is stored), and never connects to an existing learner, teacher or user id.
 - Only a row of `user_roles` is a role. Profiles and preferences are not, and an unknown stored role is an error.
 - Accounts are disabled, not deleted, and no foreign key cascades.
+
+### Plans
+
+`TA_PLANS_ENABLED=true` with `TA_DEPLOYMENT=production` stops startup, until the isolation above has been reviewed. The
+plan is read from `subscriptions` for the authenticated principal; no body, query or header names one, and no route
+changes one. `/me/plan` and `/me/usage/history` answer for the caller only. An allowance limits what an account may
+spend; it grants no access to any learner.
 
 ### Teacher review
 

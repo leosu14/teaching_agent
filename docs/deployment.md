@@ -86,7 +86,8 @@ tables of teacher review (Important item 2); `0004_class_assignments` adds the `
 `assignment_learners` tables of class assignments (Important item 3; nothing to backfill: existing goals are not
 assigned); `0005_teaching_turn_lease` adds the two nullable teaching-turn lease columns to `teaching_sessions`
 (issue #66 PR 1; nothing to backfill: no session holds a lease); `0009_identity_foundation` adds the six account
-tables, empty (no existing table is changed and nobody gets an account). `python -m app.storage.migrate`:
+tables, empty (no existing table is changed and nobody gets an account); `0011_plans_and_usage` adds `subscriptions`,
+`subscription_changes` and `usage_events`, empty. `python -m app.storage.migrate`:
 
 - `upgrade`: an empty database gets the whole schema; a database at an older revision is upgraded; a database that
   an earlier version made with `create_all` (no `alembic_version` table) is adopted: the tables and the columns of
@@ -103,7 +104,7 @@ fail when the ORM and the migrated schema differ.
 
 Backups are the managed database's (point-in-time recovery); restore into a new database and run `check`.
 
-### Rolling back revision 0009
+### Rolling back revisions 0009 and 0011
 
 A version starts only on a database at exactly its own newest revision, so the version before 0009 refuses to start
 once `migrate` has run, although the new tables do not matter to it. Between `migrate` and the replacement of `api` and
@@ -117,7 +118,8 @@ once `migrate` has run, although the new tables do not matter to it. Between `mi
 
 Going forward again is the normal release: `upgrade` finds the account tables and keeps them with their rows.
 `--drop-empty-tables` also removes the six tables, and is refused, with nothing changed, while any of them holds a row;
-it is never needed for the rollback. `step-back` refuses to pass a revision that does not declare itself `additive`
+it is never needed for the rollback. Revision 0011 (plans) goes back the same way, `--to 0009_identity_foundation`, and
+keeps every subscription and usage event. `step-back` refuses to pass a revision that does not declare itself `additive`
 (all before 0009): those need a backup or a fix forward. It never touches a learning table.
 
 ### Identity inventory
