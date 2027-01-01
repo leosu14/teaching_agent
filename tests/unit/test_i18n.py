@@ -119,7 +119,7 @@ def matches(sentence: str) -> bool:
 def test_the_apis_fixed_sentences_are_translated() -> None:
     fixed = [*LEARNER_EVENT_MESSAGES.values(), review.HELD_MESSAGE, review.REJECTED_MESSAGE, review.WITHDRAWN_MESSAGE,
              learning_cycles.TEACHER_FAILURE_MESSAGE, learning_cycles.BUDGET_FAILURE_MESSAGE,
-             learning_cycles.DAILY_BUDGET_FAILURE_MESSAGE]
+             learning_cycles.DAILY_BUDGET_FAILURE_MESSAGE, learning_cycles.MONTHLY_BUDGET_FAILURE_MESSAGE]
     assert [s for s in fixed if not matches(s)] == []
 
 

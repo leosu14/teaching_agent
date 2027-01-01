@@ -714,6 +714,7 @@ I18N.register({
     "server.teacher_failed": "El docente no ha podido responder. Puedes reintentar la sesión de aprendizaje.",
     "server.budget": "Se ha alcanzado el límite de gasto para este trabajo. La sesión de aprendizaje no puede continuar.",
     "server.budget_daily": "Se ha alcanzado el límite de gasto de hoy. Podrás reanudar la sesión de aprendizaje cuando se restablezca el límite diario.",
+    "server.budget_monthly": "Se ha alcanzado el límite de gasto de este mes. Podrás reanudar la sesión de aprendizaje cuando se restablezca el límite mensual.",
     "server.lesson_failed_at": "No se ha podido preparar la lección (paso: {node}).",
     "server.lesson_failed": "No se ha podido preparar la lección.",
     "server.evaluation_failed_at": "No se ha podido completar la prueba (paso: {node}).",

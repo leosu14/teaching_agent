@@ -218,8 +218,8 @@ class ProductionService:
         if GENERATED_VIDEO_CAPABILITY in request.capabilities:  # other runs keep their earlier keys
             body["generated_video"] = {"enabled": self._settings.generated_video_enabled,
                                        "config": self._settings.generated_video_config().model_dump(mode="json")}
-        if self._settings.providers.tts_provider == "google":  # its first voice narrates unless one is configured
-            body["speech_voices"] = self._settings.providers.google_voices()
+        if self._settings.providers.tts_provider == "google" and self._settings.audio_voice is None:
+            body["speech_voice"] = self._settings.google_voice_for(request.language_of_instruction)
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         return f"run_{digest[:32]}"
 

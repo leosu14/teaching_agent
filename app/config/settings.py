@@ -13,7 +13,7 @@ from app.config.production import ProductionSettings
 from app.config.providers import ProviderSettings
 from app.config.routing import ConfigError
 from app.config.storage import S3Settings
-from app.schemas.audio import language_matches, primary_language
+from app.schemas.audio import Voice, language_matches, primary_language, voices_for
 from app.schemas.curriculum import CurriculumConfig, FeasibilityConfig
 from app.schemas.generative_video import GeneratedVideoConfig
 from app.schemas.pedagogy import (
@@ -478,6 +478,19 @@ class Settings(BaseSettings):
                             f"{', '.join(missing)} (vendor=USD per month)")
         problems += self.narration_problems()
         return problems
+
+    def google_voice_for(self, language: str) -> str | None:
+        """The voice of GOOGLE_TTS_VOICES that narrates a lesson taught in `language` when TA_AUDIO_VOICE names none
+        (the choice of app/agents/audio/agent.py)."""
+        from app.config.google import voice_language
+
+        voices = [Voice(voice_id=v, language=spoken, display_name=v, provider="google")
+                  for v in self.providers.google_voices() if (spoken := voice_language(v))]
+        wanted = self.audio_language or language
+        found = voices_for(wanted, voices)
+        if not found and self.audio_language is None:
+            found = voices_for(primary_language(wanted), voices)
+        return found[0].voice_id if found else None
 
     def narration_problems(self, languages: Sequence[str] = ("en", "es")) -> list[str]:
         """What would stop Google from narrating lessons taught in `languages` (the teaching languages). Narration

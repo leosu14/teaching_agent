@@ -388,7 +388,7 @@ def test_narration_settings_left_over_from_another_provider_are_found_at_startup
     assert (len(found) == 1 and problem in found[0]) if problem else found == []
 
 
-async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_the_voices(tmp_path) -> None:
+async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_the_voice(tmp_path) -> None:
     def container(n: int, voices: str):
         return build_container(Settings(data_dir=tmp_path / str(n), log_json=False,
                                         providers=google_settings(google_tts_voices=voices)))
@@ -402,9 +402,10 @@ async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_t
 
     english = await plan(container(1, "es-ES-Standard-E"), "en")
     assert any("taught in en" in p for p in english.problems) and not english.ready
-    first, other = [await plan(container(2 + i, v), "es") for i, v in
-                    enumerate(("es-ES-Standard-E,es-ES-Standard-F", "es-ES-Standard-F,es-ES-Standard-E"))]
-    assert not any("GOOGLE_TTS" in p for p in first.problems) and first.run_key != other.run_key
+    first, added, other = [await plan(container(2 + i, v), "es") for i, v in enumerate((
+        "es-ES-Standard-E", "es-ES-Standard-E,en-US-Standard-C", "es-ES-Standard-F,es-ES-Standard-E"))]
+    assert not any("GOOGLE_TTS" in p for p in first.problems)
+    assert first.run_key == added.run_key != other.run_key  # only the voice that narrates the lesson counts
 
 
 # --- the OpenAI speech shutdown -----------------------------------------------------------------------------------------

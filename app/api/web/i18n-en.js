@@ -724,6 +724,7 @@ I18N.register({
     "server.teacher_failed": "The teacher could not produce a response. You can retry the learning cycle.",
     "server.budget": "The spending limit for this work has been reached. The learning cycle cannot continue.",
     "server.budget_daily": "Today's spending limit has been reached. You can resume the learning cycle once the daily limit resets.",
+    "server.budget_monthly": "This month's spending limit has been reached. You can resume the learning cycle once the monthly limit resets.",
     "server.lesson_failed_at": "lesson task failed at {node}",
     "server.lesson_failed": "lesson task failed",
     "server.evaluation_failed_at": "evaluation task failed at {node}",

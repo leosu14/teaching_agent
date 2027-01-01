@@ -42,6 +42,7 @@ class TaskService:
                  artifacts: ArtifactService, jobs: SqlTaskJobRepository | None = None,
                  job_max_attempts: int = 3, has_profile: Callable[[str], bool] | None = None,
                  releases: LessonReleaseService | None = None, speech: TTSProvider | None = None) -> None:
+        # The speech provider itself: its voices are configuration, so listing them needs no managed provider request.
         self._speech = speech
         self._orchestrator = orchestrator
         # Lesson approval (Important item 2): a lesson task created for a learner in a class that approves lessons
