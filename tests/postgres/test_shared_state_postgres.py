@@ -345,7 +345,7 @@ def test_a_cache_write_racing_the_learners_deletion_is_refused(db) -> None:
     """The write takes the learner's deletion lock shared and needs its lesson task: a deletion that holds the lock
     makes it wait, and once the deletion commits it is refused, so nothing is left behind."""
     from app.schemas.lease import LearnerDataGone
-    from app.storage.repositories import SqlLearnerDataRepository, _deletion_lock_key
+    from app.storage.repositories import SqlLearnerDataRepository, deletion_lock_key
     from app.storage.shared_state import SqlResearchCacheStore
     from app.tools.research.cache import CACHE_TTL
 
@@ -357,7 +357,7 @@ def test_a_cache_write_racing_the_learners_deletion_is_refused(db) -> None:
     with engine.connect() as conn:
         tx = conn.begin()
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                     {"k": _deletion_lock_key(learner)})
+                     {"k": deletion_lock_key(learner)})
 
         def write() -> None:
             try:

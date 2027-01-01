@@ -139,10 +139,9 @@ class SqlLearnerRecordRepository:
     def confirm(self, learner_id: str, external_id: str, tenant_id: str | None) -> None:
         """After a write that needs no earlier data (a profile, a lesson request): store the record's row again when a
         deletion removed it between the claim and the write, so that no data is left without one. Nothing is stored
-        when the deletion came last: it is serialised with this, as with every write for the learner."""
+        when the deletion came last: it is serialised with this, as with every write for the learner. So the row is
+        looked for under the lock: one seen before it may be about to go."""
         school = school_of(tenant_id)
-        if self._is(learner_id, external_id, school):
-            return
         try:
             with self._sessions.begin() as s:
                 if s.get_bind().dialect.name == "postgresql":
@@ -151,7 +150,10 @@ class SqlLearnerRecordRepository:
                 else:  # the first write takes the database's write lock
                     s.execute(update(LearnerRow).where(LearnerRow.learner_id == learner_id)
                               .values(version=LearnerRow.version))
-                if _has_data(s, learner_id):
+                row = s.get(LearnerRecordRow, learner_id)
+                if row is not None and (row.external_id, row.tenant_id) != (external_id, school):
+                    raise RecordUnavailable()
+                if row is None and _has_data(s, learner_id):
                     s.add(LearnerRecordRow(learner_id=learner_id, external_id=external_id, tenant_id=school,
                                            created_at=self._clock()))
         except IntegrityError:  # stored meanwhile, by another request or by the operator

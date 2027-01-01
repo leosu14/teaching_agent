@@ -7,6 +7,7 @@ import os
 import threading
 
 import pytest
+from sqlalchemy import delete, text
 from sqlalchemy.exc import DBAPIError
 
 from app.schemas.classroom import Classroom
@@ -15,7 +16,7 @@ from app.schemas.learner import LearnerProfile
 from app.schemas.learner_record import RecordUnavailable
 from app.storage.db import create_db, dispose
 from app.storage.inventory import read_only_sessions
-from app.storage.learner_records import SqlLearnerRecordRepository
+from app.storage.learner_records import SqlLearnerRecordRepository, deletion_lock_key
 from app.storage.migrate import upgrade
 from app.storage.orm import LearnerRecordRow, LearnerRow
 from app.storage.repositories import SqlClassRepository, SqlLearnerDataRepository, SqlLearnerRepository
@@ -134,3 +135,25 @@ def test_a_save_racing_with_a_deletion_leaves_data_and_record_together(sessions)
         assert together([save, lambda: data._erase(learner)])[0] is None
         with sessions() as s:
             assert (s.get(LearnerRow, learner) is None) == (s.get(LearnerRecordRow, learner) is None)
+
+
+def test_confirm_waits_for_a_deletion_that_has_started(sessions) -> None:
+    """The row is still visible while the deletion runs; confirm must not trust it."""
+    records, learners = SqlLearnerRecordRepository(sessions), SqlLearnerRepository(sessions)
+    records.claim("ana", "ana", None)
+    done = threading.Event()
+
+    def confirm() -> None:
+        records.confirm("ana", "ana", None)
+        done.set()
+
+    with sessions.begin() as s:  # a deletion before its commit; the profile is saved after it has looked
+        s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": deletion_lock_key("ana")})
+        s.execute(delete(LearnerRecordRow))
+        learners.save(LearnerProfile(learner_id="ana", display_name="x"))
+        thread = threading.Thread(target=confirm)
+        thread.start()
+        assert not done.wait(0.5)
+    thread.join(10)
+    with sessions() as s:
+        assert done.is_set() and s.get(LearnerRecordRow, "ana") is not None

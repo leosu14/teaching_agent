@@ -232,7 +232,7 @@ records with two ids, and neither school can reach the other's:
 - **First change.** A new record's row is stored with the first change made for it, for good. Reads store nothing.
 - **Rubrics and task keys.** A rubric belongs to the school of the lesson it was registered for (`rubric_key`): another
   school's author can neither use nor detect it, and may use the same id. Rubrics from before this rule have no school:
-  the items that use them go on doing so, and authors without a school can still use them if they know the id. `Idempotency-Key`s are per school's record.
+  the items that use them go on doing so until an author of their school stores one under the same id, and authors without a school can still use them if they know the id. `Idempotency-Key`s are per school's record.
 - **Data from before.** A learner stored before this rule has no school. With a sign-in that has a school it is open to
   nobody (`404`, and missing from `/me`) until the operator assigns it
   ([deployment](deployment.md#assigning-existing-learners-to-schools)). Without schools it stays a personal record.

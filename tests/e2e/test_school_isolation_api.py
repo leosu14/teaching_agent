@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import insert, text, update
 
 from app.api.auth import AUTHOR, TEACHER
-from app.schemas.assessment import AssessmentRubric, AssessRequest
+from app.schemas.assessment import AssessmentRubric, AssessRequest, rubric_key
 from app.schemas.common import utcnow
 from app.schemas.learner_record import derived_record_id
 from app.schemas.learner import LearnerProfileInput
@@ -345,6 +345,16 @@ def test_grading_an_unknown_item_never_finds_a_rubric_of_no_school(world) -> Non
                                                      task_id=ids["task"], source="api")))
 
 
+def test_an_author_without_a_school_cannot_name_a_schools_stored_rubric(container) -> None:
+    repo = container.assessment_service.repository
+    repo.save_rubric(AssessmentRubric(rubric_id="r", name="x", criteria=[
+        {"criterion_id": "c", "description": "x", "weight": 1.0}]), A)
+    key = rubric_key("r", A)
+    with container._sessions() as s:
+        assert s.get(AssessmentRubricRow, key) is not None
+    assert repo.rubric(key) is None and repo.rubric(key, B) is None and repo.rubric("r", A) is not None
+
+
 def test_a_rubric_conflict_names_the_authors_id_only(container) -> None:
     service = container.assessment_service
     rubric = AssessmentRubric(rubric_id="mine", name="x", criteria=[
@@ -378,6 +388,19 @@ def test_a_deletion_during_a_first_save_leaves_no_data_without_a_record(containe
                 assert s.query(LearnerRecordRow).count() == s.query(LearnerRow).count() == left
         other = auth.headers("ana", tenant_id=B)
         assert c.get("/me", headers=other).json()["learner_ids"] == [derived_record_id("ana", B)]
+
+
+def test_an_assignment_during_a_personal_first_save_is_not_found(container, monkeypatch) -> None:
+    save = container.learner_service.upsert
+
+    def raced(learner_id, data):
+        with container._sessions.begin() as s:
+            s.execute(update(LearnerRecordRow).where(LearnerRecordRow.learner_id == learner_id).values(tenant_id=A))
+        return save(learner_id, data)
+
+    monkeypatch.setattr(container.learner_service, "upsert", raced)
+    with client_for(container, "ana") as c:
+        assert put(c, "ana").json() == NOT_FOUND
 
 
 def test_an_idempotency_key_is_per_school(container) -> None:
