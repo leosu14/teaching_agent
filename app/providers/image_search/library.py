@@ -34,12 +34,19 @@ from app.providers.image_search.base import (
 from app.schemas.common import Schema
 from app.schemas.visual import ImageUsage
 from app.utils.images import ImageProbeError, probe_image
+from app.utils.text import picture_words
 
 MANIFEST = "library.json"
 MAX_IMAGE_BYTES = 10_000_000
-MIN_MATCH = 0.5  # share of the query's words an image must match: one shared word does not make a picture fit
-STOPWORDS = frozenset("a an and the of in on for with to by at is are about from".split())
-NON_COMMERCIAL = re.compile(r"\bnc\b|non-?\s?commercial", re.IGNORECASE)
+MIN_MATCH = 0.5  # share of the query's words an image must match
+MIN_WORDS = 2  # and how many at least (every word of a shorter query): one shared word does not make a picture fit
+NON_COMMERCIAL = re.compile(r"\bnc\b|\bnon ?commercial")
+NO_RIGHTS = re.compile(r"\b(unknown|unlicensed|all rights reserved|no licen[cs]e|none|n a|tbd)\b")
+
+
+def _plain(text: str) -> str:
+    """Lower case, every separator a space: CC_BY-NC/4.0 reads "cc by nc 4 0"."""
+    return re.sub(r"[\W_]+", " ", text.lower()).strip()
 
 
 class LibraryError(ValueError):
@@ -74,16 +81,14 @@ class LibraryEntry(Schema):
             raise ValueError("a url entry needs width, height and format")
         if not (self.creator or self.attribution_text):
             raise ValueError("needs a creator or an attribution_text")
-        if NON_COMMERCIAL.search(self.license_name) or re.search(r"/by-nc", self.license_url or ""):
+        if NO_RIGHTS.search(_plain(self.license_name)):
+            raise ValueError("its licence is not known to allow use")
+        if NON_COMMERCIAL.search(_plain(self.license_name)) or NON_COMMERCIAL.search(_plain(self.license_url or "")):
             raise ValueError("a NonCommercial licence does not allow use in a paid product")
         return self
 
 
 _ENTRIES = TypeAdapter(list[LibraryEntry])
-
-
-def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if w not in STOPWORDS}
 
 
 class LibraryImageSearchProvider(ImageSearchProvider):
@@ -153,11 +158,12 @@ class LibraryImageSearchProvider(ImageSearchProvider):
             raise ValueError("its bytes do not match its sha256")
 
     async def search(self, request: ProviderImageSearchRequest) -> ImageSearchPage:
-        query = _words(request.query)
+        query = picture_words(request.query)
+        needed = max(min(MIN_WORDS, len(query)), len(query) * MIN_MATCH)
         scored = []
         for entry, hit in self._entries.values():
-            matched = len(query & _words(" ".join([entry.title, entry.description, *entry.tags])))
-            if query and matched / len(query) >= MIN_MATCH:
+            matched = len(query & picture_words(" ".join([entry.title, entry.description, *entry.tags])))
+            if query and matched >= needed:
                 scored.append((-matched, entry.id, hit))
         scored.sort(key=lambda s: s[:2])
         hits = [hit.model_copy(update={"score": float(-score)}) for score, _, hit in scored[:request.max_results]]

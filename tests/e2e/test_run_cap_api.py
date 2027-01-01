@@ -29,7 +29,7 @@ PRICES = {"tts_price_per_mchar": 15.0, "image_price_per_image": 0.04, "search_pr
 
 def capped(tmp_path, mock_llm, cap: float, **settings_kw):
     settings = Settings(data_dir=tmp_path / "data", log_json=False, production=LIMITS,
-                        providers=ProviderSettings(**PRICES), budget_total_max_cost_usd=cap,
+                        providers=settings_kw.pop("providers", None) or ProviderSettings(**PRICES), budget_total_max_cost_usd=cap,
                         budget_session_max_cost_usd=cap, budget_attempt_max_cost_usd=cap,
                         generated_video_enabled=False, **settings_kw)
     return build_container(settings, llm_providers={"mock": mock_llm})

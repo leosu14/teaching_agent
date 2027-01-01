@@ -535,7 +535,7 @@ def assert_ledger(spend: dict, *, mock: bool, pictures: bool = True) -> None:
     llm = spend["by_capability"]["llm"]["sources"]
     assert llm.get("priced", 0) > 0 and llm.get("priced", 0) >= llm.get("estimate", 0), spend
     if mock:  # the rehearsal's TTS, image and search are priced like a live run's
-        for capability in ("tts", "image", "search"):
+        for capability in sorted(expected - {"llm"}):
             assert spend["by_capability"][capability]["cost_usd"] > 0, spend
 
 

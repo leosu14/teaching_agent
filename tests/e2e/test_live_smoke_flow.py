@@ -29,6 +29,7 @@ from sqlalchemy import text
 from app.api.app import create_app
 from app.api.auth import ROLES, AuthenticationFailed, Principal
 from app.assessment.engine import AssessmentEngine
+from app.config.providers import ProviderSettings
 from app.config.settings import REPO_ROOT
 from app.providers.llm import mock_responders
 from app.providers.tts.mock import MockTTSProvider
@@ -110,10 +111,10 @@ def in_process(tmp_path, mock_llm, monkeypatch):
     monkeypatch.setattr(live, "review_recipient", recipient)
     state: dict = {}
 
-    def run(cap: float, *argv: str) -> int:
+    def run(cap: float, *argv: str, **settings_kw) -> int:
         spanish = "--assignment-language" in argv
         container = capped(tmp_path / f"cap-{cap}", mock_llm, cap, **(
-            {"courses": live.LIVE_COURSE, "corpus_dir": REPO_ROOT / live.SPANISH_MOCK_CORPUS} if spanish else {}))
+            {"courses": live.LIVE_COURSE, "corpus_dir": REPO_ROOT / live.SPANISH_MOCK_CORPUS} if spanish else {}), **settings_kw)
         state["container"] = container
         app = create_app(container, authenticator=GatewayAuth(key.public_key()))
 
@@ -220,6 +221,28 @@ def test_the_flow_holds_previews_approves_and_seals_the_same_lesson_without_a_pa
     with pytest.raises(bundle.BundleError):
         bundle.unseal(envelope, stranger)
     assert "BEGIN" not in (tmp_path / "live-smoke-review.enc.json").read_text()  # no key material in the file
+
+
+def test_a_run_with_ai_images_off_passes_without_any_picture(in_process, monkeypatch) -> None:
+    """The live run's default. The container is in mock mode, so `searched images: 0` is set here as production has it."""
+    run, state, sealed_for, tmp_path = in_process
+    monkeypatch.setattr(live, "images_enabled", lambda **_: False)
+    original = test_run_cap_api.build_container
+
+    def build(settings, **kw):
+        container = original(settings, **kw)
+        container.orchestrator._budgets.task.max_searched_images = 0
+        return container
+
+    monkeypatch.setattr(test_run_cap_api, "build_container", build)
+    off = ProviderSettings(**{**test_run_cap_api.PRICES, "ai_image_generation_enabled": False})
+    assert run(2.0, providers=off) == 0
+    r = report(tmp_path)
+    assert r["status"] == "PASSED" and r["lesson"]["images"] == 0 and r["spend"]["images"]["attempts"] == 0
+    assert not any(e.capability == "image" for e in state["container"].spend.entries())
+    [(_public, private)] = sealed_for
+    files = bundle.unseal(json.loads((tmp_path / "live-smoke-review.enc.json").read_text(encoding="utf-8")), private)
+    assert not any(n.startswith("images/") for n in files)
 
 
 def test_a_failure_after_the_review_still_keeps_the_sealed_lesson(in_process) -> None:

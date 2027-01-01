@@ -285,9 +285,12 @@ class Settings(BaseSettings):
                                                                        "max_cost_usd")}
             return TaskBudget(**limits) if any(v is not None for v in limits.values()) else None
 
-        # Tasks without a budget of their own get the production limits, except MAX_SEARCHED_IMAGES: it is not a
-        # spending limit (searched images are free), and off-production the mock search works.
-        task = self.task_budget().model_copy(update={"max_searched_images": None})
+        # Tasks without a budget of their own get the production limits. Off production MAX_SEARCHED_IMAGES does not
+        # apply, so that mock lessons have pictures; in production mode it does, because the mock catalogue's pictures
+        # are placeholders no learner should be given.
+        task = self.task_budget()
+        if self.providers.mode != "production":
+            task = task.model_copy(update={"max_searched_images": None})
         return BudgetDefaults(task=task, generated_images=self.providers.ai_image_generation_enabled,
                               session=budget("session") or TaskBudget(),
                               attempt=budget("attempt") or TaskBudget(), learner_daily=budget("learner_daily"),

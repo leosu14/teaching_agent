@@ -27,6 +27,7 @@ from app.agents.teacher.agent import TeacherAgent
 from app.agents.video.agent import VideoAgent
 from app.agents.visual.agent import VisualAgent
 from app.artifacts.service import ArtifactService
+from app.config.production import picture_warnings
 from app.config.providers import ProviderSettings, apply_llm_overrides
 from app.config.routing import ConfigError, RoutingConfig, load_routing
 from app.config.settings import Settings
@@ -520,6 +521,8 @@ def build_container(
     if settings.deployment == "production" and (problems := settings.deployment_problems()):
         raise ConfigError("TA_DEPLOYMENT=production, but this is not a production deployment: "
                           + "; ".join(problems))
+    for warning in picture_warnings(settings.providers):
+        logging.getLogger(__name__).warning(warning)
     if problems := settings.shared_state_problems():  # issue #66 PR 2: no process-local limits on a shared database
         raise ConfigError("; ".join(problems))
     knowledge_documents = None
@@ -609,8 +612,10 @@ def build_container(
         SearchTool(search, cache=research_cache,
                    include_domains=settings.providers.include_domains(),
                    exclude_domains=settings.providers.exclude_domains(), retry=RetryPolicy(max_attempts=1),
-                   timeout_seconds=sum(providers.invoker.policy(Capability.SEARCH).deadline_seconds()
-                                       for _ in search.providers) + 5.0),
+                   # Twice the provider's own deadline: a search that waited for an identical one which then
+                   # failed still has the time to send its own.
+                   timeout_seconds=2 * sum(providers.invoker.policy(Capability.SEARCH).deadline_seconds()
+                                           for _ in search.providers) + 5.0),
         RankSourcesTool(HeuristicRanker()),
         RetrievalTool(retriever),
         ConceptMapTool(retriever),

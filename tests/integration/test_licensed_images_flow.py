@@ -75,3 +75,20 @@ async def test_nothing_is_planned_when_no_picture_can_come(make) -> None:
     task = await run_lesson(c)
     assert task.status == TaskStatus.COMPLETED, task.errors
     assert BUDGET_KEY not in task.metadata and "visual" not in task.cost.by_agent  # no model call for an empty plan
+
+
+async def test_a_planner_that_ignores_the_ban_on_generation_does_not_fail_the_lesson(make) -> None:
+    c, llm = make(["football", "fans"])
+    visual = {"purpose": "p", "lesson_section_id": "s1", "concept": "c", "description": "football fans",
+              "required": True, "generation_prompt": "draw fans"}
+    llm.inject("visual", json.dumps({"requirements": [
+        {**visual, "visual_type": "generated_visual", "preferred_source": "generate"},
+        {**visual, "visual_type": "diagram", "preferred_source": "generate"},
+        {**visual, "visual_type": "illustration", "preferred_source": "generate", "search_query": "football fans"},
+        {**visual, "visual_type": "photo", "preferred_source": "search", "search_query": "football fans"}]}))
+    task = await run_lesson(c)
+    assert task.status == TaskStatus.COMPLETED, task.errors
+    assert llm.calls["visual"] == 1  # planned once: no paid correction
+    plan = next(a for a in c.artifacts.list_for_task(task.task_id) if a.type.value == "VISUAL_PLAN")
+    assert plan.metadata["visuals"] == 2 and plan.metadata["required"] == 0
+    assert len(images(c, task)) == 2 and generations(task) == []

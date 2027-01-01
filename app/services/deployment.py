@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 
+from app.config.production import picture_warnings
 from app.config.routing import ConfigError
 from app.config.settings import Settings
 
@@ -62,6 +63,7 @@ def summarize(settings: Settings) -> dict[str, str]:
         if settings.auth_mode == "gateway" else settings.auth_mode,
         "providers": settings.providers.mode + (": " + ", ".join(settings.real_vendors())
                                                 if settings.real_vendors() else " (mock providers only)"),
+        "pictures": "; ".join(picture_warnings(settings.providers)) or "configured",
         "daily caps per learner": _caps(settings, "learner_daily"),
         "daily caps overall": _caps(settings, "global_daily"),
         "run-wide cap": (f"max_cost_usd={settings.budget_total_max_cost_usd:g}"

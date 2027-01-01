@@ -117,7 +117,8 @@ def test_the_application_retries_a_search_in_one_layer_and_sets_the_lifetime(tmp
     try:
         tool = c.tools.registry.get("search.web")
         assert tool.retry.max_attempts == 1  # SEARCH_MAX_ATTEMPTS is the provider layer's
-        assert tool.timeout_seconds > c.providers.invoker.policy(next(iter(Slow.capabilities))).deadline_seconds()
+        # room for a whole search after waiting for an identical one that failed
+        assert tool.timeout_seconds > 2 * c.providers.invoker.policy(next(iter(Slow.capabilities))).deadline_seconds()
         assert tool._cache._ttl.total_seconds() == 12 * 3600
     finally:
         c.close()

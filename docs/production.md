@@ -429,7 +429,8 @@ local and free, and no query leaves the application. The directory holds the ima
   when one is missing. NonCommercial licences are refused. The credit is shown with the picture, as for any image.
 - Instead of `file`, an entry may have a `url` with its `width`, `height` and `format`. Its host must be listed in
   `IMAGE_LIBRARY_HOSTS`. It is downloaded once and then reused by every lesson. `sha256` (optional) pins the bytes.
-- An image is found by the words of its title, description and tags: at least half of the query's words must match. Tag
+- An image is found by the words of its title, description and tags: at least half of the query's words, and at
+  least two, must match (accents are ignored). Tag
   images in every language your lessons use.
 - The API and the worker read the library at startup: restart them after changing it.
 

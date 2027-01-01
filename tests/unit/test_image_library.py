@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from app.artifacts.service import ArtifactService
+from app.config.production import picture_warnings
 from app.config.providers import ProviderSettings
 from app.config.routing import ConfigError
 from app.config.settings import Settings
@@ -20,6 +21,7 @@ from app.schemas.providers import Capability
 from app.schemas.usage import BUDGET_KEY
 from app.schemas.visual import ImageFetchRequest, ImageGenerationRequest, ImageSearchRequest
 from app.services.container import build_container, build_providers
+from app.services.deployment import summarize
 from app.observability.events import EventBus
 from app.observability.scope import ExecutionScope, UsageLedger
 from app.storage.object_store import FilesystemObjectStore
@@ -90,12 +92,19 @@ async def test_one_shared_word_does_not_make_a_picture_fit(tmp_path) -> None:
     provider = library(tmp_path / "lib", LOCAL)
     assert await found(provider, "people climate change protest") == []
     assert await found(provider, "the of") == []
+    assert await found(provider, "people protest") == []  # one word of two
+    assert await found(provider, "pedir en un aeropuerto") == []
+    for query in ("ordering cafe", "pedir en un restaurante", "RESTAURANTE"):  # accents, stopwords, one word
+        assert len(await found(provider, query)) == 1, query
     assert len((await provider.search(ProviderImageSearchRequest(query="people ordering", max_results=5))).hits) == 1
 
 
 @pytest.mark.parametrize(("change", "problem"), [
     ({"license_name": ""}, "license_name"), ({"source_url": "ftp://x"}, "source_url"),
     ({"creator": None}, "creator or an attribution_text"), ({"license_name": "CC BY-NC 4.0"}, "NonCommercial"),
+    ({"license_name": "CC_BY_NC_4.0"}, "NonCommercial"), ({"license_name": "Non Commercial"}, "NonCommercial"),
+    ({"license_name": "unknown"}, "not known"), ({"license_name": "All rights reserved"}, "not known"),
+    ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/BY-NC/4.0/"}, "NonCommercial"),
     ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/by-nc-sa/4.0/"}, "NonCommercial"),
     ({"file": None}, "either a file or a url"), ({"file": "../secret.png"}, "outside the library"),
     ({"file": "missing.png"}, "cafe"), ({"file": "library.json"}, "image format"), ({"sha256": "0" * 64}, "sha256"),
@@ -216,6 +225,24 @@ def test_the_library_is_available_without_raising_another_limit(tmp_path) -> Non
     settings.production = type(settings.production)(max_searched_images=0)
     assert settings.task_budget().max_searched_images == 0  # an explicit limit wins
     assert any("IMAGE_LIBRARY_DIR" in p for p in paid(image_search_provider="library").problems())
+
+
+def test_production_mode_never_gives_api_lessons_the_mock_catalogue_and_says_so(tmp_path, caplog) -> None:
+    off = paid(ai_image_generation_enabled=False)
+    settings = Settings(data_dir=tmp_path, providers=off)
+    assert settings.budget_defaults().task.max_searched_images == 0
+    assert Settings(data_dir=tmp_path).budget_defaults().task.max_searched_images is None  # off production: mock pictures
+    ignored, none = picture_warnings(off)
+    assert "IMAGE_PROVIDER=openai is not used" in ignored and "no pictures" in none
+    assert "no pictures" in summarize(settings)["pictures"]
+    assert picture_warnings(paid(ai_image_generation_enabled=True)) == []
+    library(tmp_path / "lib", LOCAL)
+    with_library = paid(ai_image_generation_enabled=False, image_provider="mock", image_search_provider="library",
+                        image_library_dir=tmp_path / "lib")
+    assert picture_warnings(with_library) == []
+    assert Settings(data_dir=tmp_path, providers=with_library).budget_defaults().task.max_searched_images == 6
+    build_container(settings).close()
+    assert any("no pictures" in r.getMessage() for r in caplog.records)
 
 
 def test_a_broken_library_stops_the_application(tmp_path) -> None:

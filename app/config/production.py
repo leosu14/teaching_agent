@@ -79,11 +79,27 @@ def required_capabilities(workflow_capabilities: frozenset[Capability], budget: 
     return needed
 
 
+def picture_warnings(providers: ProviderSettings) -> list[str]:
+    """What this configuration does to the pictures of lessons that its operator may not expect."""
+    if providers.mode != "production" or providers.ai_image_generation_enabled:
+        return []
+    warnings = []
+    ignored = [f"{var}={value}" for var, value in (("IMAGE_PROVIDER", providers.image_provider),
+                                                   ("IMAGE_FALLBACK_PROVIDER", providers.image_fallback_provider))
+               if value and value != MOCK]
+    if ignored:
+        warnings.append(f"{', '.join(ignored)} is not used: AI_IMAGE_GENERATION_ENABLED is false")
+    if providers.image_search_provider != LIBRARY:
+        warnings.append("lessons have no pictures: AI images are off and there is no image library "
+                        "(IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR)")
+    return warnings
+
+
 def production_readiness(providers: ProviderSettings, required: set[Capability]) -> tuple[list[str], list[str]]:
     """(problems, warnings) of running a production task that needs `required`. Problems name the variable to set;
     secret values never appear."""
     problems = list(providers.problems())
-    warnings: list[str] = []
+    warnings = picture_warnings(providers)
     if providers.mode != "production":
         problems.insert(0, "production mode is not configured: set TEACHING_AGENT_MODE=production (the mode is "
                            f"'{providers.mode}', which runs mock providers only)")

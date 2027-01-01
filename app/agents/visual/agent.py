@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from app.agents.base import Agent, AgentContext, AgentSpec, OutputRejected
 from app.agents.visual.briefing import VisualBrief, build_brief
@@ -69,6 +70,16 @@ def generation_size(aspect_ratio: str) -> tuple[int, int]:
     return round(GENERATION_LONG_SIDE * ratio), GENERATION_LONG_SIDE
 
 
+def without_generation(proposal: VisualPlanProposal) -> VisualPlanProposal:
+    """The plan when no image may be generated, whatever the model proposed: a visual that has a search query is
+    searched, one that could only be generated is left out. A lesson never fails, or is planned again, for it."""
+    kept = [r.model_copy(update={"preferred_source": "search", "generation_prompt": None})
+            for r in proposal.requirements if "search" in r.sources()]
+    if left_out := len(proposal.requirements) - len(kept):
+        logging.getLogger(__name__).info("visual plan: %d visuals left out, AI images are off", left_out)
+    return proposal.model_copy(update={"requirements": kept})
+
+
 def plan_id_for(lesson: LessonContent, proposal: VisualPlanProposal) -> str:
     """Deterministic: re-planning the same lesson the same way yields the same plan (and reuses its artifacts)."""
     body = json.dumps({"lesson": lesson.title, "sections": [s.section_id for s in lesson.sections],
@@ -103,6 +114,8 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
         else:
             proposal = await self.generate(brief.planning, ctx, source=brief, output_model=VisualPlanProposal)
             assert isinstance(proposal, VisualPlanProposal)
+            if data.max_generated_images == 0:
+                proposal = without_generation(proposal)
         # Code names every visual (its section's ref number and its type, both system values) and puts the lesson's
         # section ids back in place of the refs: nothing the model wrote becomes an identifier.
         requirements: list[VisualRequirement] = []
@@ -140,7 +153,8 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
         if planning.max_searched_images is not None and searched > planning.max_searched_images:
             raise OutputRejected(f"{searched} visuals may search for an image (fallbacks included); the image budget "
                                  f"allows {planning.max_searched_images}: drop searched visuals or their search_query")
-        if planning.max_generated_images is not None and generated > planning.max_generated_images:
+        # At 0, `plan` takes generation out of the proposal instead: rejecting it could fail the whole lesson.
+        if planning.max_generated_images and generated > planning.max_generated_images:
             raise OutputRejected(f"{generated} visuals may generate an image (fallbacks included); the image budget "
                                  f"allows {planning.max_generated_images}: drop generated visuals or their "
                                  "generation_prompt")
