@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Generic, TypeVar
 
+from app.config.routing import SNAPSHOT
 from app.providers.core.base import Provider
 from app.providers.core.errors import ProviderConnectTimeout, ProviderError, ProviderTimeout, ProviderUnavailable
 from app.providers.core.invoker import ProviderInvoker, is_unclear
@@ -69,9 +69,6 @@ def input_token_bound(request: LLMRequest) -> int:
     return size + TOKENS_PER_MESSAGE * (len(request.messages) + 1) + TOKENS_PER_REQUEST
 
 
-_SNAPSHOT = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{4})$")  # OpenAI's dated snapshots: -2024-07-18, -0125
-
-
 def pricing_model(requested: str, reported: str | None) -> str | None:
     """The model a response is priced as: the requested model (the routed target priced at startup) when the
     response names it or one of its dated snapshots (OpenAI answers `gpt-4o-mini` with `gpt-4o-mini-2024-07-18`).
@@ -79,7 +76,7 @@ def pricing_model(requested: str, reported: str | None) -> str | None:
     (fail closed, never a guess)."""
     if not reported or reported == requested:
         return requested
-    match = _SNAPSHOT.search(reported)
+    match = SNAPSHOT.search(reported)
     if match and reported[:match.start()] == requested:
         return requested
     return None

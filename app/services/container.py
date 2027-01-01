@@ -248,15 +248,16 @@ def _openai_headers(p: ProviderSettings, key: str) -> dict[str, str]:
     return headers
 
 
-def _openai_llm(settings: Settings) -> LLMProvider:
+def _openai_llm(settings: Settings, routing: RoutingConfig) -> LLMProvider:
     p, key = settings.providers, _credential(settings, Capability.LLM, "openai")
     http = _http(settings, Capability.LLM, "openai", p.openai_base_url, _openai_headers(p, key), key,
                  request_id_header="X-Client-Request-Id")
     return OpenAICompatibleLLMProvider(http, native_structured_output=p.llm_native_structured_output,
-                                       max_tokens_param=p.openai_max_tokens_param)
+                                       max_tokens_param=p.openai_max_tokens_param,
+                                       model_params=routing.request_params("openai"))
 
 
-def _anthropic_llm(settings: Settings) -> LLMProvider:
+def _anthropic_llm(settings: Settings, routing: RoutingConfig) -> LLMProvider:
     p, key = settings.providers, _credential(settings, Capability.LLM, "anthropic")
     http = _http(settings, Capability.LLM, "anthropic", p.anthropic_base_url,
                  {"x-api-key": key, "anthropic-version": "2023-06-01"}, key, request_id_header="")
@@ -300,7 +301,7 @@ def _minimax_video(settings: Settings) -> VideoGenerationProvider:
 
 
 LLM_PROVIDER_FACTORIES = {
-    "mock": lambda settings: MockLLMProvider(default_responders()),
+    "mock": lambda settings, routing: MockLLMProvider(default_responders()),
     "openai": _openai_llm,
     "anthropic": _anthropic_llm,
 }
@@ -339,7 +340,7 @@ def build_llm_providers(settings: Settings, routing: RoutingConfig) -> dict[str,
         factory = LLM_PROVIDER_FACTORIES.get(name)
         if factory is None:
             raise ConfigError(f"LLM provider '{name}' has no adapter (available: {sorted(LLM_PROVIDER_FACTORIES)})")
-        providers[name] = factory(settings)
+        providers[name] = factory(settings, routing)
     return providers
 
 

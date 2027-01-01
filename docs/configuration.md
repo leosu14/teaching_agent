@@ -126,7 +126,8 @@ are no longer read (they only ever accepted the mocks).
 | `LLM_FALLBACK_PROVIDER` / `LLM_FALLBACK_MODEL` | none | Explicit fallback target, tried only after a transient failure (timeout, 429, 5xx, connection) |
 | `LLM_<ROLE>_PROVIDER` / `LLM_<ROLE>_MODEL` | none | Per-role route without touching the agent. `<ROLE>` is an agent id (`TEACHER`, `SLIDE_PLANNER`, ...) or an alias (`REVIEWER` = content_reviewer, `PLANNER` = curriculum_planner, `EVALUATOR`, ...); `DEFAULT` is `LLM_PROVIDER`/`LLM_MODEL` |
 | `LLM_TEMPERATURE` | provider default | Sent only when set |
-| `LLM_INPUT_PRICE_PER_MTOK` / `LLM_OUTPUT_PRICE_PER_MTOK` | none | USD per million tokens for `LLM_MODEL` (set both, and only with `LLM_MODEL`); cached input is charged at the input price. Without them the cost is reported as unknown (`null`), never guessed. A reply naming a dated snapshot of `LLM_MODEL` (e.g. `-2024-07-18`) is priced as it. A fallback or per-role model is priced in the routing file's `[pricing]` |
+| `LLM_REASONING_EFFORT` | the model's profile | `none` to `max`, for `LLM_MODEL` on `LLM_PROVIDER=openai`; use a value the model supports (Luna has no `minimal`). The live smoke run does not read it. Above `none`, `LLM_TEMPERATURE` is refused, and the hidden reasoning is billed as output and counts toward `[max_output_tokens]` |
+| `LLM_INPUT_PRICE_PER_MTOK` / `LLM_OUTPUT_PRICE_PER_MTOK` | none | USD per million tokens for `LLM_MODEL` (set both, and only with `LLM_MODEL`); cached input is charged at the input price. They override the model's `[pricing]` entry in the routing file; without either, the cost is reported as unknown (`null`), never guessed. A reply naming a dated snapshot of `LLM_MODEL` (e.g. `-2024-07-18`) is priced as it. A fallback or per-role model is priced in the routing file's `[pricing]` |
 | `LLM_NATIVE_STRUCTURED_OUTPUT` | `true` | Use the vendor's JSON-schema mode when the schema fits it; output is validated either way |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_ORGANIZATION` | — / `https://api.openai.com/v1` / — | OpenAI or a compatible server (https required except on localhost) |
 | `OPENAI_MAX_TOKENS_PARAM` | `max_completion_tokens` | `max_tokens` for older OpenAI-compatible servers |
@@ -205,3 +206,34 @@ Every model referenced by a tier needs a pricing entry, except a model configure
 without a price (its cost is reported as unknown). `LLM_PROVIDER`/`LLM_MODEL` replace every tier's chain
 (with `LLM_FALLBACK_*` as its second target), and `LLM_<ROLE>_*` add per-agent routes; the agents never change. API keys,
 model names and URLs never live in code.
+
+### GPT-6 Luna, and models OpenAI shuts down
+
+`LLM_PROVIDER=openai LLM_MODEL=gpt-6-luna` selects [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna).
+Its prices (`[pricing.gpt-6-luna]`) and its request parameters (`[models.gpt-6-luna.request_params]`) are in
+`config/routing.toml` and nowhere else:
+
+- `reasoning_effort = "none"`. Luna's own default is `medium`, whose hidden reasoning would use up the output limits
+  here (1000 to 8000 tokens). Raise it only with larger `[max_output_tokens]`, and compare the results.
+- `service_tier = "default"`: Standard prices even if the OpenAI project defaults to Fast, which costs double.
+- `prompt_cache_options = { mode = "explicit" }`: no prompt caching. Cache writes cost 1.25 times the input price, and
+  the prompts here rarely repeat. A reply that reports cache writes anyway is logged as a warning.
+- A prompt over 272,000 tokens is reserved and charged at the long-context rate. Regional processing (10% more) is not
+  known to the application: raise the `LLM_*_PRICE_PER_MTOK` variables if the OpenAI project uses it.
+
+**Chat Completions, not Responses.** OpenAI recommends the Responses API for function calling and its built-in tools,
+and Luna takes functions in Chat Completions only at effort `none`. The application sends no functions to any model:
+agents return structured output and the application runs its tools itself. So Chat Completions serves every agent, and
+the same adapter keeps working with Azure, vLLM and others. Move to Responses if an agent ever needs vendor-side
+function calling together with reasoning.
+
+**Shutdown dates.** `[models.<name>]` also records when OpenAI shuts a model down
+([deprecations](https://developers.openai.com/api/docs/deprecations)). Startup and the deployment check log a warning
+before the date, and refuse to start from that day (UTC) on, because every request would fail. `gpt-4.1-mini` shuts
+down on 2027-01-14; the named replacement is `gpt-6-luna`. Nothing switches model by itself. If OpenAI moves a date,
+change it in the routing file. A model the file does not list is not checked, and a `TA_ROUTING_FILE` of your own needs
+these `[models]` and `[pricing]` entries copied into it: without them Luna runs at `medium` effort. Only requests to OpenAI itself are checked, not other compatible endpoints.
+
+**Before moving a deployment to Luna**, compare it with the current model on real lessons. The tests use fakes: they
+show that requests, parsing and accounting work, not that the Spanish is as good. Generate the same lessons, tutoring
+turns and evaluations with both models and compare correctness, level, feedback, validation retries and cost.

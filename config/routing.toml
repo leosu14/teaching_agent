@@ -1,5 +1,5 @@
 # Model routing. Tiers map to an ordered fallback chain of provider/model targets.
-# Only the deterministic "mock" provider has an adapter in this release.
+# The tiers are the offline mocks; LLM_PROVIDER and LLM_MODEL put a real provider in their place.
 
 [tiers]
 reasoning = [{ provider = "mock", model = "mock-reasoning" }]
@@ -29,3 +29,80 @@ cached_input_per_mtok = 0.1
 input_per_mtok = 0.25
 output_per_mtok = 1.25
 cached_input_per_mtok = 0.025
+
+# Real models: their list prices, in this file only. LLM_INPUT/OUTPUT_PRICE_PER_MTOK override them for LLM_MODEL.
+# https://developers.openai.com/api/docs/models/gpt-6-luna, Standard tier, read 2027-01-01. Regional processing adds
+# 10%: set the LLM_*_PRICE_PER_MTOK variables when the OpenAI project uses it.
+[pricing.gpt-6-luna]
+input_per_mtok = 0.10
+output_per_mtok = 0.50
+cached_input_per_mtok = 0.01
+long_context_above_tokens = 272000
+long_context_input_factor = 2.0
+long_context_output_factor = 1.5
+
+# What a model needs in every request (request_params), and when its vendor shuts it down: startup warns before the
+# date and refuses from it on (https://developers.openai.com/api/docs/deprecations, read 2027-01-01; change a date
+# here if OpenAI moves it).
+[models.gpt-6-luna]
+provider = "openai"
+
+[models.gpt-6-luna.request_params]
+reasoning_effort = "none"    # the vendor's default, medium, spends the output limits below 8000 on hidden reasoning
+service_tier = "default"     # Standard prices whatever the OpenAI project's default tier is (Fast costs double)
+prompt_cache_options = { mode = "explicit" }  # no cache writes (1.25x the input price): prompts here rarely repeat
+
+[models."gpt-4.1-mini"]
+provider = "openai"
+shutdown = 2027-01-14
+replacement = "gpt-6-luna"
+
+[models."gpt-4.1"]
+provider = "openai"
+shutdown = 2027-01-14
+replacement = "gpt-6-luna"
+
+[models."gpt-4o-mini"]
+provider = "openai"
+shutdown = 2027-01-14
+replacement = "gpt-6-luna"
+
+[models."gpt-4o"]
+provider = "openai"
+shutdown = 2027-01-14
+replacement = "gpt-6-luna"
+
+[models."gpt-5-nano"]
+provider = "openai"
+shutdown = 2026-12-11
+replacement = "gpt-6-luna"
+
+[models."gpt-5-mini"]
+provider = "openai"
+shutdown = 2026-12-11
+replacement = "gpt-6.1-terra"
+
+[models."gpt-5"]
+provider = "openai"
+shutdown = 2026-12-11
+replacement = "gpt-6.2-sol"
+
+[models."gpt-4o-2024-05-13"]
+provider = "openai"
+shutdown = 2026-10-23
+replacement = "gpt-5.6-sol"
+
+[models."gpt-4.1-nano"]
+provider = "openai"
+shutdown = 2026-10-23
+replacement = "gpt-5.6-luna"
+
+[models."gpt-5.1"]
+provider = "openai"
+shutdown = 2027-04-01
+replacement = "gpt-6.2-sol"
+
+[models."gpt-5.4-nano"]
+provider = "openai"
+shutdown = 2027-04-01
+replacement = "gpt-6-luna"
