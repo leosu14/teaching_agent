@@ -101,7 +101,7 @@ change" (the documented example) and Spanish A2 "football".
 ## Budgets
 
 Every task carries a budget: the one in its metadata (`task.metadata["budget"]`, set by a production run and visible
-with the task), otherwise these production limits (except `MAX_SEARCHED_IMAGES`, which only production runs apply:
+with the task), otherwise these production limits (except `MAX_SEARCHED_IMAGES`, which only production mode applies:
 it is not a spending limit). The visual and video planners plan within that same effective budget. Each billable
 provider attempt reserves its estimate against the budget before it is sent, and the task stops with `BudgetExceededError` when the attempt does not fit, so a request
 that would exceed a limit is never sent. A budget stop is never retried and never falls back to another provider.

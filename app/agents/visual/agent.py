@@ -70,13 +70,26 @@ def generation_size(aspect_ratio: str) -> tuple[int, int]:
     return round(GENERATION_LONG_SIDE * ratio), GENERATION_LONG_SIDE
 
 
-def without_generation(proposal: VisualPlanProposal) -> VisualPlanProposal:
-    """The plan when no image may be generated, whatever the model proposed: a visual that has a search query is
-    searched, one that could only be generated is left out. A lesson never fails, or is planned again, for it."""
-    kept = [r.model_copy(update={"preferred_source": "search", "generation_prompt": None})
-            for r in proposal.requirements if "search" in r.sources()]
+def within_sources(proposal: VisualPlanProposal, max_searched: int | None,
+                   max_generated: int | None) -> VisualPlanProposal:
+    """The plan with only the sources it may use, whatever the model proposed: no generation when that limit is 0, and
+    at most `max_searched` searched visuals, the first ones. A visual moves to its other source when it has one, and
+    is left out when it has none. Rejecting the plan instead could fail a whole lesson over a picture."""
+    kept, left = [], max_searched
+    for r in proposal.requirements:
+        sources = [s for s in r.sources() if (left != 0 if s == "search" else max_generated != 0)]
+        if not sources:
+            continue
+        change: dict = {"preferred_source": sources[0]}
+        if max_generated == 0:
+            change["generation_prompt"] = None
+        if "search" not in sources and left == 0:
+            change["search_query"] = None
+        if "search" in sources and left is not None:
+            left -= 1
+        kept.append(r.model_copy(update=change))
     if left_out := len(proposal.requirements) - len(kept):
-        logging.getLogger(__name__).info("visual plan: %d visuals left out, AI images are off", left_out)
+        logging.getLogger(__name__).info("visual plan: %d visuals left out, no source is allowed for them", left_out)
     return proposal.model_copy(update={"requirements": kept})
 
 
@@ -114,8 +127,7 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
         else:
             proposal = await self.generate(brief.planning, ctx, source=brief, output_model=VisualPlanProposal)
             assert isinstance(proposal, VisualPlanProposal)
-            if data.max_generated_images == 0:
-                proposal = without_generation(proposal)
+            proposal = within_sources(proposal, data.max_searched_images, data.max_generated_images)
         # Code names every visual (its section's ref number and its type, both system values) and puts the lesson's
         # section ids back in place of the refs: nothing the model wrote becomes an identifier.
         requirements: list[VisualRequirement] = []
@@ -149,11 +161,8 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
                                  "questions; describe the concept without it")
         if source.leaks(output.rationale):
             raise OutputRejected("the rationale states the answer to one of the lesson's exercises or check questions")
-        searched, generated = output.source_counts()
-        if planning.max_searched_images is not None and searched > planning.max_searched_images:
-            raise OutputRejected(f"{searched} visuals may search for an image (fallbacks included); the image budget "
-                                 f"allows {planning.max_searched_images}: drop searched visuals or their search_query")
-        # At 0, `plan` takes generation out of the proposal instead: rejecting it could fail the whole lesson.
+        # Too many searched visuals, or any generated one at a limit of 0, are no reason to reject: `plan` takes them out.
+        _, generated = output.source_counts()
         if planning.max_generated_images and generated > planning.max_generated_images:
             raise OutputRejected(f"{generated} visuals may generate an image (fallbacks included); the image budget "
                                  f"allows {planning.max_generated_images}: drop generated visuals or their "

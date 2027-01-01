@@ -9,6 +9,7 @@ import json
 import httpx
 import pytest
 
+from app.agents.visual.agent import within_sources
 from app.artifacts.service import ArtifactService
 from app.config.production import picture_warnings
 from app.config.providers import ProviderSettings
@@ -19,7 +20,7 @@ from app.providers.image_search.base import ProviderImageSearchRequest
 from app.providers.image_search.library import LibraryError, LibraryImageSearchProvider
 from app.schemas.providers import Capability
 from app.schemas.usage import BUDGET_KEY
-from app.schemas.visual import ImageFetchRequest, ImageGenerationRequest, ImageSearchRequest
+from app.schemas.visual import ImageFetchRequest, ImageGenerationRequest, ImageSearchRequest, VisualPlanProposal
 from app.services.container import build_container, build_providers
 from app.services.deployment import summarize
 from app.observability.events import EventBus
@@ -102,7 +103,7 @@ async def test_one_shared_word_does_not_make_a_picture_fit(tmp_path) -> None:
 @pytest.mark.parametrize(("change", "problem"), [
     ({"license_name": ""}, "license_name"), ({"source_url": "ftp://x"}, "source_url"),
     ({"creator": None}, "creator or an attribution_text"), ({"license_name": "CC BY-NC 4.0"}, "NonCommercial"),
-    ({"license_name": "CC_BY_NC_4.0"}, "NonCommercial"), ({"license_name": "Non Commercial"}, "NonCommercial"),
+    ({"license_name": "CC_BY_NC_4.0"}, "NonCommercial"), ({"license_name": "CC BYNC"}, "NonCommercial"), ({"license_name": "Non Commercial"}, "NonCommercial"),
     ({"license_name": "unknown"}, "not known"), ({"license_name": "All rights reserved"}, "not known"),
     ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/BY-NC/4.0/"}, "NonCommercial"),
     ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/by-nc-sa/4.0/"}, "NonCommercial"),
@@ -113,6 +114,14 @@ def test_an_entry_without_known_rights_or_a_real_image_stops_startup(tmp_path, c
     (tmp_path / "secret.png").write_bytes(PNG)
     with pytest.raises(LibraryError, match=problem):
         library(tmp_path / "lib", {**LOCAL, **change})
+
+
+@pytest.mark.parametrize("change", [
+    {"license_name": "CC0"}, {"license_name": "Public domain (author unknown)"}, {"license_name": "None (public domain)"},
+    {"license_name": "Free for commercial and non-commercial use"}, {"license_url": "https://www.nc.gov/terms"},
+])
+def test_a_usable_licence_is_not_refused(tmp_path, change) -> None:
+    library(tmp_path / "lib", {**LOCAL, **change})
 
 
 @pytest.mark.parametrize("url", [
@@ -251,3 +260,24 @@ def test_a_broken_library_stops_the_application(tmp_path) -> None:
     with pytest.raises(ConfigError, match="IMAGE_LIBRARY_DIR"):
         build_container(Settings(data_dir=tmp_path, providers=ProviderSettings(
             image_search_provider="library", image_library_dir=tmp_path / "lib")))
+
+
+def test_a_plan_is_cut_to_the_sources_it_may_use_instead_of_failing_the_lesson() -> None:
+    base = {"purpose": "p", "lesson_section_id": "s1", "concept": "c", "description": "d"}
+    photo = {**base, "visual_type": "photo", "preferred_source": "search", "search_query": "q"}
+    drawn = {**base, "visual_type": "diagram", "preferred_source": "generate", "generation_prompt": "g"}
+    either = {**drawn, "search_query": "q"}
+    proposal = VisualPlanProposal.model_validate({"requirements": [photo, drawn, either, photo]})
+
+    def sources(searched, generated):
+        cut = within_sources(proposal, searched, generated)
+        VisualPlanProposal.model_validate(cut.model_dump())  # still a valid plan
+        return [r.sources() for r in cut.requirements]
+
+    search, generate = ["search"], ["generate"]
+    assert within_sources(proposal, None, None) == proposal
+    assert sources(None, 0) == [search, search, search]
+    assert sources(1, 0) == [search]
+    assert sources(0, 4) == [generate, generate]  # the photo that can only be searched is left out
+    assert sources(1, 4) == [search, generate, generate]
+    assert sources(0, 0) == []

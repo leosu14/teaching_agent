@@ -90,8 +90,8 @@ def picture_warnings(providers: ProviderSettings) -> list[str]:
     if ignored:
         warnings.append(f"{', '.join(ignored)} is not used: AI_IMAGE_GENERATION_ENABLED is false")
     if providers.image_search_provider != LIBRARY:
-        warnings.append("lessons have no pictures: AI images are off and there is no image library "
-                        "(IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR)")
+        warnings.append("lessons have no pictures (only placeholders, if MAX_SEARCHED_IMAGES is above 0): AI images are off and "
+                        "there is no image library (IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR)")
     return warnings
 
 

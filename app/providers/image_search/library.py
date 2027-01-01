@@ -40,8 +40,9 @@ MANIFEST = "library.json"
 MAX_IMAGE_BYTES = 10_000_000
 MIN_MATCH = 0.5  # share of the query's words an image must match
 MIN_WORDS = 2  # and how many at least (every word of a shorter query): one shared word does not make a picture fit
-NON_COMMERCIAL = re.compile(r"\bnc\b|\bnon ?commercial")
-NO_RIGHTS = re.compile(r"\b(unknown|unlicensed|all rights reserved|no licen[cs]e|none|n a|tbd)\b")
+NON_COMMERCIAL = re.compile(r"\bnc\b|\bby ?nc\b|(?<!\bcommercial and )(?<!\bcommercial or )\bnon ?commercial")
+NON_COMMERCIAL_URL = re.compile(r"\bby ?nc\b")
+NO_RIGHTS = re.compile(r"(unknown|none|n a|tbd|no licen[cs]e)( licen[cs]e)?|.*\b(unlicensed|all rights reserved)\b.*")
 
 
 def _plain(text: str) -> str:
@@ -81,9 +82,9 @@ class LibraryEntry(Schema):
             raise ValueError("a url entry needs width, height and format")
         if not (self.creator or self.attribution_text):
             raise ValueError("needs a creator or an attribution_text")
-        if NO_RIGHTS.search(_plain(self.license_name)):
+        if NO_RIGHTS.fullmatch(_plain(self.license_name)):
             raise ValueError("its licence is not known to allow use")
-        if NON_COMMERCIAL.search(_plain(self.license_name)) or NON_COMMERCIAL.search(_plain(self.license_url or "")):
+        if NON_COMMERCIAL.search(_plain(self.license_name)) or NON_COMMERCIAL_URL.search(_plain(self.license_url or "")):
             raise ValueError("a NonCommercial licence does not allow use in a paid product")
         return self
 

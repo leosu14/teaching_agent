@@ -233,8 +233,7 @@ def visual(visual_id: str, source: str, fallback: str | None = None) -> VisualRe
 
 @pytest.mark.parametrize("requirements, budget, message", [
     ([visual("v1", "generate"), visual("v2", "generate")], {"max_generated_images": 1}, "budget allows 1"),
-    ([visual("v1", "search")], {"max_searched_images": 0}, "may search"),
-    ([visual("v1", "generate", "search")], {"max_searched_images": 0}, "fallbacks included"),
+    ([visual("v1", "generate"), visual("v2", "search", "generate")], {"max_generated_images": 1}, "fallbacks included"),
 ])
 def test_visual_plan_over_the_image_budget_is_rejected_for_revision(requirements, budget, message) -> None:
     def brief(**limits) -> VisualBrief:

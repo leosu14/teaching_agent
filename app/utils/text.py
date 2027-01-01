@@ -18,7 +18,7 @@ def normalize(text: str) -> str:
 
 # Words that say nothing about what a picture shows, in the languages lessons are written in most.
 PICTURE_STOPWORDS = frozenset("a an and the of in on for with to by at is are about from "
-                              "el la los las un una unos unas de del al en con por para y o es son sobre se".split())
+                              "el la los las un una unos unas de del al en con por para y o es sobre se".split())
 
 
 def picture_words(text: str) -> set[str]:
