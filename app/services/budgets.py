@@ -8,7 +8,10 @@ teacher or a provider is unavailable). Which limit was reached stays in the inte
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from app.observability.budget import BudgetExceededError
+from app.schemas.plans import Allowance, PlanId
 
 
 class BudgetExhausted(RuntimeError):
@@ -30,3 +33,24 @@ def budget_cause(exc: BaseException | None) -> BudgetExceededError | None:
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
     return None
+
+
+class PlanAllowanceExhausted(BudgetExhausted):
+    """A monthly allowance of the account's plan is used up (429, with what a client needs to explain it). A kind of
+    BudgetExhausted, so every caller that stops for a used-up budget stops for this one too."""
+
+    NAMES = {Allowance.LESSONS: "lessons", Allowance.TUTORING: "tutoring actions",
+             Allowance.SPEECH: "speech characters", Allowance.SEARCHES: "web searches"}
+
+    def __init__(self, allowance: Allowance, plan: PlanId, limit: int, resets_at: datetime, *,
+                 upgrade_available: bool) -> None:
+        super().__init__()
+        self.allowance = allowance
+        self.plan = plan
+        self.limit = limit
+        self.resets_at = resets_at
+        self.upgrade_available = upgrade_available
+
+    def __str__(self) -> str:
+        return (f"This month's {self.NAMES[self.allowance]} are used up ({self.limit} on the {self.plan.value.title()} "
+                f"plan). They reset on {self.resets_at:%Y-%m-%d} (UTC).")

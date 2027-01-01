@@ -8,7 +8,8 @@ database (unit tests, throwaway scopes) the same semantics.
 Scopes (`kind:id`): `task:{task_id}`, `session:{session_id}` (an interactive teaching session), `attempt:{attempt_id}`
 (the grading of one assessment attempt through the API), `learner:{learner_id}:{YYYY-MM-DD}` and `global:{YYYY-MM-DD}`
 (daily caps, UTC, only when configured), `total:all` (the run-wide cap, TA_BUDGET_TOTAL_MAX_COST_USD: every paid
-attempt of every account, never reset; only when configured), `local:{id}` (an in-memory ledger).
+attempt of every account, never reset; only when configured), `account:{user_id}:{YYYY-MM}` (the month's allowance of
+the account that pays, only with plans on: app/services/plans.py), `local:{id}` (an in-memory ledger).
 
 A daily scope is resolved for each reservation, from the same clock reading that stamps the entry and sets its
 expiry. That reading is the database's clock when the store has one (`SpendStore.database_now`, PostgreSQL), else
@@ -150,6 +151,9 @@ def scope_kind(key: str) -> str:
     return "task" if kind == "local" else kind
 
 
+AccountScope = Callable[[datetime], BudgetScope]  # the paying account's scope for the month of an instant
+
+
 @dataclass(frozen=True)
 class Reservation:
     entry_id: str
@@ -180,6 +184,7 @@ class SpendAccount:
     learner_daily: TaskBudget | None = None  # applies only with a learner_id
     global_daily: TaskBudget | None = None
     total: TaskBudget | None = None  # the run-wide cap (TOTAL_SCOPE), the same scope for every account and day
+    account_scope: AccountScope | None = None  # the paying account's month, resolved for each reservation
 
     @classmethod
     def local(cls, budget: TaskBudget | None = None, seed: TaskUsage | None = None) -> SpendAccount:
@@ -191,13 +196,15 @@ class SpendAccount:
         return cls(store=store, scopes=(BudgetScope(key, budget),))
 
     def scopes_at(self, now: datetime) -> tuple[BudgetScope, ...]:
-        """Every scope a reservation made at `now` charges: the fixed ones, the daily caps of now's UTC day, then the
-        run-wide cap (the same scope whatever the day)."""
+        """Every scope a reservation made at `now` charges: the fixed ones, the daily caps of now's UTC day, the
+        paying account's month, then the run-wide cap (the same scope whatever the day)."""
         daily = []
         if self.learner_daily is not None and self.learner_id:
             daily.append(BudgetScope(learner_day_scope(self.learner_id, now), self.learner_daily))
         if self.global_daily is not None:
             daily.append(BudgetScope(global_day_scope(now), self.global_daily))
+        if self.account_scope is not None:
+            daily.append(self.account_scope(now))
         if self.total is not None:
             daily.append(BudgetScope(TOTAL_SCOPE, self.total))
         return (*self.scopes, *daily)
@@ -297,33 +304,36 @@ def _daily(defaults: BudgetDefaults) -> dict[str, TaskBudget | None]:
 
 
 def task_account(store: SpendStore, defaults: BudgetDefaults, *, task_id: str, learner_id: str | None,
-                 budget: TaskBudget | None, fence: Lease | None,
-                 clock: Callable[[], datetime] = utcnow) -> SpendAccount:
+                 budget: TaskBudget | None, fence: Lease | None, clock: Callable[[], datetime] = utcnow,
+                 account_scope: AccountScope | None = None) -> SpendAccount:
     """A task worker's account: its task budget (the one in its metadata, else the default task budget), plus the
     learner's and the global daily caps when configured. Reservations are fenced by the worker's lease."""
     scopes = (BudgetScope(task_scope(task_id), budget if budget is not None else defaults.task),)
     return SpendAccount(store=store, scopes=scopes, task_id=task_id, learner_id=learner_id, fence=fence, clock=clock,
-                        grace_seconds=defaults.reservation_grace_seconds, **_daily(defaults))
+                        grace_seconds=defaults.reservation_grace_seconds, account_scope=account_scope,
+                        **_daily(defaults))
 
 
 def session_account(store: SpendStore, defaults: BudgetDefaults, *, session_id: str, task_id: str | None,
-                    learner_id: str | None, clock: Callable[[], datetime] = utcnow) -> SpendAccount:
+                    learner_id: str | None, clock: Callable[[], datetime] = utcnow,
+                    account_scope: AccountScope | None = None) -> SpendAccount:
     """The account of a teaching session's teacher turns (the lesson task's own budget is not charged)."""
     scopes = (BudgetScope(session_scope(session_id), defaults.session),)
     return SpendAccount(store=store, scopes=scopes, task_id=task_id, session_id=session_id, learner_id=learner_id,
-                        clock=clock, grace_seconds=defaults.reservation_grace_seconds, **_daily(defaults))
+                        clock=clock, grace_seconds=defaults.reservation_grace_seconds, account_scope=account_scope,
+                        **_daily(defaults))
 
 
 def attempt_account(store: SpendStore, defaults: BudgetDefaults, *, attempt_id: str, task_id: str | None,
                     learner_id: str | None, session_id: str | None = None,
-                    clock: Callable[[], datetime] = utcnow) -> SpendAccount:
+                    clock: Callable[[], datetime] = utcnow, account_scope: AccountScope | None = None) -> SpendAccount:
     """The account of grading one assessment attempt outside a task: an answer submitted through the API, or a
     teaching session's answer (which also spends against the session's budget)."""
     scopes = (BudgetScope(attempt_scope(attempt_id), defaults.attempt),
               *((BudgetScope(session_scope(session_id), defaults.session),) if session_id else ()))
     return SpendAccount(store=store, scopes=scopes, task_id=task_id, session_id=session_id, attempt_ref=attempt_id,
                         learner_id=learner_id, clock=clock, grace_seconds=defaults.reservation_grace_seconds,
-                        **_daily(defaults))
+                        account_scope=account_scope, **_daily(defaults))
 
 
 # --- in-memory store ------------------------------------------------------------------------------------------------
