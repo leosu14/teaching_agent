@@ -695,6 +695,12 @@ def test_no_waiting_lesson_shows_an_untranslated_string(world, lessons, waiting,
     page = waiting(width, "zh", before=bracketed)
     assert untranslated(page) == []
     decisions.read(page, "task-ana")
+    # the page can show the preview before `keep` has read the same response: its texts must be known as content first
+    title = decisions.LESSONS["task-ana"][2]
+    for _ in range(100):
+        if any(title in strings(d) for d in page.data):
+            break
+        page.wait_for_timeout(50)
     assert untranslated(page) == []
     for button in ("approve", "reject"):
         if width < 1024 or button == "reject":  # on a desktop approving asks nothing
