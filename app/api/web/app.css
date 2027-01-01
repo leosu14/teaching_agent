@@ -986,6 +986,7 @@ body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher b
 .allowances { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .allowances > .card { margin: 0; min-width: 0; }
 .allowance h3 { margin: 0; }
+.allowance-left { color: var(--muted); font-size: var(--text-sm); }
 .allowance p { margin: var(--space-2) 0 0; }
 .meter.warn > span { background: var(--warning); }
 .plan-features { display: grid; gap: var(--space-4); align-items: start; }

@@ -110,6 +110,8 @@ def test_a_teacher_sees_their_plan_and_what_is_left(world, visit) -> None:
     assert lessons.get_attribute("data-state") == "ok"
     assert part(page, "tutoring_actions").get_attribute("data-state") == "low"
     assert page.get_by_test_id("used-up").count() == 0
+    assert "Each student has their own" in page.get_by_test_id("own-allowance").inner_text()
+    assert "Planned" in part(page, "speech_characters").inner_text()  # narration is counted, but nothing plays it
 
     # what Pro has is explained; what nobody has yet is marked as planned, and is not in "In your plan"
     locked = page.get_by_test_id("locked")
@@ -303,7 +305,7 @@ def test_a_learner_without_lessons_left_is_told_so_by_the_real_api(cycle_env_at,
 
 def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit) -> None:
     url, token, routes = done
-    page = visit(url, "/app/", token)
+    page = visit(url, "/app/", token, before=lambda p: stub(p, plan=OUT))
     language.ready(page)
     cycle = next(r for r in routes if r.startswith("#/cycle/"))
 
@@ -314,4 +316,24 @@ def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit) -> 
 
     page.route(re.compile(r"/learning-cycles/[^/]+$"), paused)
     page.goto(f"{url}/app/{cycle}")
-    assert "This month's allowance is used up." in page.get_by_test_id("blocked").inner_text()
+    blocked = page.get_by_test_id("blocked")
+    assert "This month's allowance is used up." in blocked.inner_text()
+    expect(blocked).to_contain_text("This month's lessons are used up. Allowances start again on")
+    assert page.problems == []
+
+
+def test_no_page_waits_for_the_plan(world, done, visit) -> None:
+    """A slow read of the plan holds back only what it is for, on an installation without plans too."""
+    hold = lambda p: p.route(re.compile(r"/me/plan$"), lambda route: None)  # noqa: E731 - never answered
+    page = visit(world.url, TEACHER, world.teacher, before=hold)
+    page.get_by_test_id("welcome-steps").wait_for()
+    url, token, _ = done
+    page = visit(url, "/app/#/progress", token, before=hold)
+    page.get_by_test_id("summary").wait_for()
+
+
+def test_narration_used_up_is_not_announced(world, visit) -> None:
+    out = copy.deepcopy(FREE)
+    out["allowances"][2] = allowance("speech_characters", 10_000, 10_000)
+    page = open_plan(world, visit, plan=out)
+    assert page.get_by_test_id("used-up").count() == 0 and "Used up" not in part(page, "speech_characters").inner_text()

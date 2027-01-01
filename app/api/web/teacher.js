@@ -765,7 +765,8 @@ async function renderOverview(opts) {
   const show = painter();
   const gen = app.view;
   show(busy(tr("common.loading")), skeleton(3));
-  const reading = readPlan().catch(() => null); // without it the Overview only misses its notice
+  const notice = h("div", {}); // filled when the plan is read: the Overview never waits for it, nor fails with it
+  readPlan().then((plan) => notice.replaceChildren(usedUpNotice(plan, true) || "")).catch(() => null);
   let all;
   try {
     all = await readEveryClass(gen);
@@ -774,15 +775,14 @@ async function renderOverview(opts) {
     return show(h("h1", { text: tr("nav.overview") }), errorBox(err));
   }
   if (!all) return;
-  const plan = await reading;
   if (!all.classes.length) {
-    if (show(pageHeader(null, tr("nav.overview")), usedUpNotice(plan, true), welcome(), newClassForm())) painted(opts);
+    if (show(pageHeader(null, tr("nav.overview")), notice, welcome(), newClassForm())) painted(opts);
     return;
   }
   const { loaded, totals, failed } = all;
   if (!show(
     pageHeader(tr("overview.eyebrow"), tr("nav.overview"), null, quickActions(loaded)),
-    usedUpNotice(plan, true),
+    notice,
     overviewTiles(totals, failed.length),
     needsAttention(loaded),
     recentLearners(loaded),
@@ -971,6 +971,7 @@ async function renderAllReview(opts) {
 // --- Plan and usage (#/plan) and the plans side by side (#/plans) ---------------------------------------------------
 
 const USAGE_MONTHS = 6;
+const UNHEARD = "speech_characters"; // narration is made and counted, but neither app plays it yet: marked as planned
 const LOW = 0.2; // an allowance with at most this share left is running low
 
 // The account's plan, or null where plans are switched off. Reads at the same time share one request.
@@ -1006,7 +1007,7 @@ function planRefusal(body) {
 // The allowances that are used up, what still works without them and when they start again. On the Overview it links
 // to the plan's page; there it offers the comparison, to an account on Free only.
 function usedUpNotice(plan, onOverview) {
-  const out = plan ? plan.allowances.filter((a) => a.limit !== null && a.remaining <= 0) : [];
+  const out = plan ? plan.allowances.filter((a) => a.key !== UNHEARD && a.limit !== null && a.remaining <= 0) : [];
   if (!out.length) return null;
   return h("div", { class: "notice plan-notice", role: "status", "data-testid": "used-up" },
     out.map((a) => h("p", { "data-allowance": a.key }, h("strong", {}, label("allowance_out", a.key)), " ", label("allowance_still", a.key))),
@@ -1030,9 +1031,9 @@ function allowanceCard(a) {
   bar.style.width = `${Math.min(100, Math.round(share * 100))}%`;
   return h("li", { class: "card allowance", "data-testid": "allowance", "data-allowance": a.key, "data-state": state },
     h("div", { class: "row spread" }, h("h3", {}, label("allowance", a.key)),
-      state === "ok" ? null : h("span", { class: "badge warn" }, state === "out" ? tr("plans.out") : tr("plans.low"))),
-    h("p", { class: "allowance-left" }, h("span", { class: "tile-value", "data-testid": "remaining" }, I18N.number(a.remaining)),
-      " ", h("span", { class: "muted small" }, tr("plans.left"))),
+      a.key === UNHEARD ? h("span", { class: "badge neutral" }, tr("plans.planned"))
+        : state === "ok" ? null : h("span", { class: "badge warn" }, state === "out" ? tr("plans.out") : tr("plans.low"))),
+    h("p", { class: "allowance-left" }, rich("plans.left", { n: h("span", { class: "tile-value", "data-testid": "remaining" }, I18N.number(a.remaining)) })),
     h("div", { class: state === "ok" ? "meter" : "meter warn", role: "progressbar", "aria-label": label("allowance", a.key),
       "aria-valuemin": 0, "aria-valuemax": a.limit, "aria-valuenow": Math.min(taken, a.limit),
       "aria-valuetext": tr("plans.used", { used: taken, limit: a.limit }) }, bar),
@@ -1101,6 +1102,7 @@ async function renderPlan(opts) {
       h("div", {}, h("span", { class: "kpi-label" }, tr("plans.renews")), h("p", { "data-testid": "renews" }, fmtDate(plan.period.end)),
         h("p", { class: "muted small" }, tr("plans.renews_text")))),
     h("h2", {}, tr("plans.this_month")),
+    h("p", { class: "muted intro", "data-testid": "own-allowance" }, tr("plans.own")),
     h("ul", { class: "allowances", "data-testid": "allowances" }, plan.allowances.map(allowanceCard)),
     h("h2", {}, tr("plans.features")),
     plans.error ? errorBox(plans.error) : featureLists(plan, plans),
@@ -1131,17 +1133,19 @@ async function renderPlans(opts) {
   const keys = (pick) => [...new Set(open.flatMap(pick))];
   const allowances = keys((p) => Object.keys(p.limits));
   const features = keys((p) => p.features.filter((f) => f.included).map((f) => f.key)); // the API lists School's too
-  const group = (title) => h("tr", { class: "plan-group" }, h("th", { scope: "colgroup", colspan: open.length + 1 }, title));
+  const group = (title) => h("tr", { class: "plan-group" }, h("th", { scope: "rowgroup", colspan: open.length + 1 }, title));
   if (show(
     crumbs([[tr("nav.plan"), "#/plan"]], tr("plans.title")),
     pageHeader(null, tr("plans.title"), tr("plans.text")),
+    h("p", { class: "muted intro", "data-testid": "own-allowance" }, tr("plans.own")),
     h("div", { class: "card plan-table", "data-testid": "plan-table" }, h("table", {},
       h("caption", { class: "visually-hidden" }, tr("plans.title")),
       h("thead", {}, h("tr", {}, h("td", {}), open.map((p) => h("th", { scope: "col", "data-plan": p.plan },
         h("span", { class: "plan-name" }, label("plan_name", p.plan)),
         p.plan === plan.plan ? h("span", { class: "badge", "data-testid": "your-plan" }, tr("plans.yours")) : null)))),
       h("tbody", {}, group(tr("plans.each_month")), allowances.map((k) => h("tr", { "data-allowance": k },
-        h("th", { scope: "row" }, label("allowance", k)),
+        h("th", { scope: "row" }, label("allowance", k),
+          k === UNHEARD ? [" ", h("span", { class: "badge neutral" }, tr("plans.planned")), h("span", { class: "muted small" }, label("allowance_about", k))] : null),
         open.map((p) => h("td", { class: "plan-limit" }, p.limits[k] === null ? tr("plans.unlimited") : I18N.number(p.limits[k] || 0)))))),
       h("tbody", {}, group(tr("plans.features")), features.map((k) => h("tr", { "data-feature": k },
         h("th", { scope: "row" }, label("feature", k), h("span", { class: "muted small" }, label("feature_note", k))),

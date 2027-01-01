@@ -1274,14 +1274,20 @@ async function cycleBody(cycle, lessonLink) {
         },
       },
     }, tr(teacher ? "cycle.check_again" : "cycle.try_again"));
+    const usedUp = !teacher && cycle.failure && cycle.failure.category === "PlanAllowanceExhausted";
+    const which = h("p", { class: "muted small" }); // which allowance, and when it starts again, once the plan is read
+    if (usedUp) {
+      get("/me/plan").then((plan) => which.replaceChildren(...[...plan.allowances.filter((a) => a.key !== "speech_characters" && a.limit !== null && a.remaining <= 0)
+        .flatMap((a) => [label("allowance_out", a.key), " "]), tr("plans.again", { date: fmtDate(plan.period.end) })].map((t) => I18N.textNode(t)))).catch(() => null);
+    }
     const message = teacher ? tr("cycle.teacher_text")
-      : cycle.failure && cycle.failure.category === "PlanAllowanceExhausted" ? tr("plans.paused")
+      : usedUp ? tr("plans.paused")
       : cycle.failure && cycle.failure.message ? server(cycle.failure.message) : tr("cycle.problem");
     return h("div", { class: "card state-card", "data-testid": teacher ? "awaiting-teacher" : "blocked" },
       h("span", { class: "state-icon" }, icon(teacher ? "clock" : "alert")),
       h("h2", { text: tr(teacher ? "state.teacher" : "cycle.paused") }),
       h("p", { class: teacher ? "notice info" : "notice", text: message }),
-      teacher ? h("p", { class: "muted small" }, tr("cycle.meanwhile")) : null,
+      teacher ? h("p", { class: "muted small" }, tr("cycle.meanwhile")) : usedUp ? which : null,
       feedback, h("div", { class: "row" }, button, teacher ? h("a", { class: "button secondary", href: "#/history" }, tr("cycle.open_history")) : null));
   }
   if (cycle.status === "FAILED") {
@@ -1513,10 +1519,13 @@ async function renderLesson(lessonId) {
 async function renderProgress() {
   const show = painter();
   show(loading());
-  let progress, profile, goals, plan;
+  const usage = h("div", {}); // filled when the plan is read: the page never waits for it (404: no plans here)
+  get("/me/plan", { allow: [404] }).then((r) => {
+    if (r.status !== 404) usage.replaceChildren(h("section", { "aria-labelledby": "usage-title" }, sectionHead(tr("plans.this_month"), "usage-title"), usageCard(r.data)));
+  }).catch(() => null);
+  let progress, profile, goals;
   try {
-    [progress, profile, goals, plan] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`),
-      get("/me/plan", { allow: [404] }).then((r) => (r.status === 404 ? null : r.data)).catch(() => null)]); // 404: no plans here
+    [progress, profile, goals] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`)]);
   } catch (err) {
     return show(pageHeader(null, tr("nav.progress")), errorBox(err));
   }
@@ -1546,7 +1555,7 @@ async function renderProgress() {
       concepts(tr("progress.due"), progress.due_for_review, "due", tr("progress.due_none"), "review")),
     curricula.filter(([, c]) => c).map(([g, cur]) => h("section", { "aria-label": g.title }, sectionHead(g.title, null), pathCard(cur))),
     h("section", { "aria-labelledby": "feedback-title" }, sectionHead(tr("progress.checks_title"), "feedback-title"), checksCard(profile)),
-    plan ? h("section", { "aria-labelledby": "usage-title" }, sectionHead(tr("plans.this_month"), "usage-title"), usageCard(plan)) : null,
+    usage,
     h("section", { "aria-labelledby": "data-title" }, sectionHead(tr("data.title"), "data-title"), dataCard()));
 }
 
