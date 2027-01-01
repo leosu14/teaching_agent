@@ -303,9 +303,13 @@ def test_a_learner_without_lessons_left_is_told_so_by_the_real_api(cycle_env_at,
     assert page.problems == []
 
 
-def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit) -> None:
+@pytest.mark.parametrize("plan,says", [
+    (OUT, "This month's lessons are used up. Allowances start again on"),
+    (FREE, "There is room again: you can go on now."),  # opened the month after, or on a larger plan
+], ids=["used-up", "room-again"])
+def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, plan, says) -> None:
     url, token, routes = done
-    page = visit(url, "/app/", token, before=lambda p: stub(p, plan=OUT))
+    page = visit(url, "/app/", token, before=lambda p: stub(p, plan=plan))
     language.ready(page)
     cycle = next(r for r in routes if r.startswith("#/cycle/"))
 
@@ -317,8 +321,9 @@ def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit) -> 
     page.route(re.compile(r"/learning-cycles/[^/]+$"), paused)
     page.goto(f"{url}/app/{cycle}")
     blocked = page.get_by_test_id("blocked")
-    assert "This month's allowance is used up." in blocked.inner_text()
-    expect(blocked).to_contain_text("This month's lessons are used up. Allowances start again on")
+    expect(blocked).to_contain_text(says)
+    assert "stopped because the month's allowance was used up" in blocked.inner_text()
+    assert ("start again" in blocked.inner_text()) == (plan is OUT)
     assert page.problems == []
 
 

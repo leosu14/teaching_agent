@@ -1275,10 +1275,14 @@ async function cycleBody(cycle, lessonLink) {
       },
     }, tr(teacher ? "cycle.check_again" : "cycle.try_again"));
     const usedUp = !teacher && cycle.failure && cycle.failure.category === "PlanAllowanceExhausted";
-    const which = h("p", { class: "muted small" }); // which allowance, and when it starts again, once the plan is read
+    const which = h("p", { class: "muted small" }); // once the plan is read: what is used up and until when, or that it is not any more
     if (usedUp) {
-      get("/me/plan").then((plan) => which.replaceChildren(...[...plan.allowances.filter((a) => a.key !== "speech_characters" && a.limit !== null && a.remaining <= 0)
-        .flatMap((a) => [label("allowance_out", a.key), " "]), tr("plans.again", { date: fmtDate(plan.period.end) })].map((t) => I18N.textNode(t)))).catch(() => null);
+      get("/me/plan").then((plan) => { // the pause outlasts the month (or a move to a larger plan): the plan as it is now decides
+        const out = plan.allowances.filter((a) => a.key !== "speech_characters" && a.limit !== null && a.remaining <= 0);
+        const texts = out.length ? [...out.flatMap((a) => [label("allowance_out", a.key), " "]), tr("plans.again", { date: fmtDate(plan.period.end) })]
+          : [tr("plans.go_on")];
+        which.replaceChildren(...texts.map((t) => I18N.textNode(t)));
+      }).catch(() => null);
     }
     const message = teacher ? tr("cycle.teacher_text")
       : usedUp ? tr("plans.paused")
