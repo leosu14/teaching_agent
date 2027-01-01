@@ -34,6 +34,7 @@ from app.observability.redaction import register_secret
 AUTHOR = "author"  # may register assessment items (with their answer keys and rubrics) on lessons in scope
 TEACHER = "teacher"  # may create classes and read (never change) the data of the learners on their rosters
 ROLES = frozenset({AUTHOR, TEACHER})
+MAX_ID = 128  # what the columns that store these ids hold
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,8 @@ class Principal:
             raise ValueError("a principal needs a user id")
         if self.tenant_id == "":
             raise ValueError("a tenant id cannot be empty; leave it out for no tenant")
+        if any(len(i) > MAX_ID for i in (self.user_id, self.tenant_id or "", *self.learner_ids)):
+            raise ValueError(f"an id is longer than {MAX_ID} characters")
         if unknown := self.roles - ROLES:
             raise ValueError(f"unknown roles: {sorted(unknown)}")
 

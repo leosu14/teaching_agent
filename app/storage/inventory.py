@@ -16,6 +16,7 @@ from urllib.parse import quote
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.schemas.inventory import (
@@ -64,6 +65,16 @@ def read_only(url: str) -> Iterator[Connection]:
             conn.rollback()
     finally:
         engine.dispose()
+
+
+@contextmanager
+def read_only_sessions(url: str, *tables: str) -> Iterator[sessionmaker[Session]]:
+    """Sessions on a read-only connection; NotAnApplicationDatabase unless it has the required tables and `tables`."""
+    with read_only(url) as conn:
+        present = set(inspect(conn).get_table_names())
+        if missing := [t for t in (*REQUIRED_TABLES, *tables) if t not in present]:
+            raise NotAnApplicationDatabase(missing)
+        yield sessionmaker(conn)
 
 
 def take_inventory(url: str, *, show_ids: bool = False) -> IdentityInventory:

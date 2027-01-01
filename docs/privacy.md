@@ -28,7 +28,7 @@ The notice is a file in the image, so changing it means changing `app/api/web/pr
 ## What is stored about a learner
 
 Everything below is keyed by a learner record id, or by ids that lead back to it. That is the learner id the gateway
-asserts (`X-Auth-Learners`), or an `lrn_…` id when the person already has a record in another school. Each school's
+asserts (`X-Auth-Learners`) for a personal record, or an `lrn_…` id for a school's. Each school's
 record is deleted on its own: a person in two schools deletes each from that school's sign-in.
 
 | Data | Tables | Objects |
@@ -41,7 +41,7 @@ record is deleted on its own: a person in two schools deletes each from that sch
 | Assessment items on the learner's lessons, attempts and grades | `assessment_items`, `assessment_attempts`, `assessment_grades` | |
 | Learning cycles | `learning_cycles`, `learning_cycle_slots`, `learning_cycle_requests`, their artifacts and events | the cycle's records |
 | Class memberships | `class_members` | |
-| Which school the record belongs to, and the learner id the sign-in lists for it | `learner_records` | |
+| Which school the record belongs to, and the learner id the sign-in lists for it. Deleted with the rest, except for a learner id that the operator assigned to a school: that row (the id, the school and a date) stays, so that nobody else can come to own the id | `learner_records` | |
 | Teacher reviews: lessons held for a teacher's release and their decisions (with the teacher's note), teacher overrides of UNCERTAIN grades | `lesson_releases`, `grade_overrides` | |
 | Class assignments given to the learner: which assignment, their goal for it, when and how they got it (their goal itself is with the goals) | `assignment_learners` | |
 | Events outside a task that name the learner (goal created or changed, an assignment given to them) | `events` | |

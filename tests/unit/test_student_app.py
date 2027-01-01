@@ -109,7 +109,8 @@ def test_the_teacher_dashboard_changes_only_through_class_routes() -> None:
 
 def test_identity_is_the_callers_own(container) -> None:
     with client_for(container, "l2", "l1", user_id="guardian", roles=("author",)) as c:
-        assert c.get("/me").json() == {"user_id": "guardian", "learner_ids": ["l1", "l2"], "roles": ["author"]}
+        assert c.get("/me").json() == {"user_id": "guardian", "learner_ids": ["l1", "l2"], "roles": ["author"],
+                                        "sign_in_ids": {"l1": "l1", "l2": "l2"}}
 
 
 # --- the reading's filters -----------------------------------------------------------------------------------------

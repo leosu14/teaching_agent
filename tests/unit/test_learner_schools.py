@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, inspect
 
 from app.schemas.learner_record import PERSONAL, RecordUnavailable, derived_record_id
 from app.services.learner_schools import LearnerRecordService, main
 from app.storage.db import create_db, dispose
+from app.storage.inventory import read_only
 from app.storage.learner_records import SqlLearnerRecordRepository
+from app.storage.migrate import step_back, upgrade
 from tests.identity_fixtures import NOW, T, add_existing_people, contents
 
 
@@ -30,23 +32,18 @@ def service(sessions) -> LearnerRecordService:
 
 
 def test_a_record_has_one_school_for_good(service) -> None:
-    service.claim("ana", "ana", "a")
-    service.claim("ana", "ana", "a")
-    assert service.resolve(["ana"], "a") == {"ana": "ana"}
-    other = derived_record_id("ana", "b")
-    assert service.resolve(["ana"], "b") == {other: "ana"}
-    service.claim(other, "ana", "b")
-    for learner_id, external_id, tenant in (("ana", "ana", "b"), ("ana", "ana", None), (other, "ana", "a"),
-                                            (other, other, "c"), (derived_record_id("x", "c"), "ana", "c"),
-                                            ("somebody", "ana", "c")):
+    in_a, in_b = derived_record_id("ana", "a"), derived_record_id("ana", "b")
+    assert service.resolve(["ana"], "a") == {in_a: "ana"} and service.resolve(["ana"], None) == {"ana": "ana"}
+    for _ in range(2):
+        service.claim(in_a, "ana", "a")
+    assert service.resolve(["ana"], "b") == {in_b: "ana"}
+    service.claim(in_b, "ana", "b")
+    service.claim("ana", "ana", None)
+    for learner_id, external_id, tenant in (("ana", "ana", "b"), (in_a, "ana", None), (in_b, "ana", "a"),
+                                            (in_b, in_b, "c"), (derived_record_id("x", "c"), "ana", "c"),
+                                            ("somebody", "ana", "c"), ("new", "new", "c")):
         with pytest.raises(RecordUnavailable):
             service.claim(learner_id, external_id, tenant)
-
-
-def test_no_school_is_not_any_school(service) -> None:
-    service.claim("ana", "ana", None)
-    assert service.resolve(["ana"], None) == {"ana": "ana"}
-    assert service.resolve(["ana"], "a") == {derived_record_id("ana", "a"): "ana"}
 
 
 def run(monkeypatch, capsys, url, *args) -> tuple[int, str]:
@@ -103,3 +100,33 @@ def test_a_class_left_long_ago_still_counts(sessions, service) -> None:
     found = {u.learner_id: u.schools for u in service.unassigned()}
     assert found["one"] == ["school-a", "school-b"] and found["ind"] == [PERSONAL, "school-b"]
     assert service.resolve(["ind"], None) == {}
+
+
+def test_counting_creates_and_changes_nothing(tmp_path, monkeypatch, capsys) -> None:
+    missing = tmp_path / "typo.sqlite"
+    assert run(monkeypatch, capsys, f"sqlite:///{missing}")[0] == 3 and not missing.exists()
+    url = f"sqlite:///{tmp_path / 'older.sqlite'}"
+    upgrade(url)
+    step_back(url, "0009_identity_foundation", drop_empty_tables=True)
+    for options in ((), ("--one-school", "--apply")):
+        code, out = run(monkeypatch, capsys, url, *options)
+        assert code == 2 and "learner_records" in out and "migrate" in out
+    with read_only(url) as conn:
+        assert "learner_records" not in inspect(conn).get_table_names()
+
+
+def test_bad_options_are_refused_before_anything_is_read(url, sessions, monkeypatch, capsys) -> None:
+    for options in (("--learner", "a=x", "--learner", "a=y"), ("--learner", "a=" + "s" * 129), ("--no-class", " a")):
+        with pytest.raises(SystemExit) as refused:
+            run(monkeypatch, capsys, url, *options, "--apply")
+        assert refused.value.code == 2
+
+
+def test_a_learner_with_a_record_in_the_school_is_not_given_another(url, sessions, service, monkeypatch, capsys) -> None:
+    with sessions.begin() as s:
+        add_existing_people(s.connection())
+        s.execute(insert(T["learner_records"]).values(learner_id=derived_record_id("alone", "school-a"),
+                                                      external_id="alone", tenant_id="school-a", created_at=NOW))
+    assert service.assign(no_class="school-a", apply=True).assigned_now == 1  # the other one
+    assert "alone" in {u.learner_id for u in service.unassigned()}
+    assert run(monkeypatch, capsys, url, "--learner", "alone=school-a", "--apply")[0] == 2

@@ -2,7 +2,8 @@
 
 - `principal`: the request's authenticated principal (401 without one), with the learner ids of its sign-in replaced
   by the learner records of its own school (app/schemas/learner_record.py). So nothing below ever sees a record of
-  another school in the caller's scope, whatever ids the sign-in or the request names.
+  another school in the caller's scope, whatever ids the sign-in or the request names. An id never passes to another
+  school, so what was checked here still holds when the request reads or writes.
 - `access`: what the principal may do with a learner's data in this request (`Access.check`):
   - a learner in the principal's own scope (from the gateway's `X-Auth-Learners`): read and change. The first change
     makes a new record the caller's school's for good;

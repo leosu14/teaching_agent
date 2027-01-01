@@ -1468,7 +1468,7 @@ on the ids in existing data, with its queries in `app/storage/inventory.py`
 `learner_records` (revision `0010_learner_records`) gives each learner id one school. `LearnerRecordService`
 (`app/services/learner_schools.py`, with the operator's command) works through `SqlLearnerRecordRepository`
 (`app/storage/learner_records.py`). The API's `principal` dependency resolves the sign-in's learner ids with it, and
-`Access.check` claims a new record on its first change. Roster queries in `SqlClassRepository` all carry the
+`Access.check` claims a new record on its first change. Ids are computed per school, so none ever passes to another. Roster queries in `SqlClassRepository` all carry the
 `of_class_school` condition. Services below the API keep using learner ids alone: as an id belongs to one school,
 everything keyed by it does too ([security](security.md#schools-are-isolated-by-learner-record)).
 

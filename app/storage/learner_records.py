@@ -1,5 +1,6 @@
 """Learner records and their schools (app/schemas/learner_record.py). A record's school is set once, when the record is
-first written to or by the operator, and never changes; deleting the learner's data deletes it."""
+first written to or by the operator, and never changes. Deleting the learner's data deletes the row too, unless the
+sign-in's own id is a school's record (`keeps_school`): without the row that id would be free for another school."""
 
 from __future__ import annotations
 
@@ -56,6 +57,11 @@ def of_class_school(learner, class_tenant) -> ColumnElement[bool]:
                and_(school.is_(None), class_tenant.is_(None), ~_named_in_a_school(learner)))
 
 
+def keeps_school() -> ColumnElement[bool]:
+    """The rows a learner's deletion leaves: a sign-in's own id that the operator assigned to a school."""
+    return and_(LearnerRecordRow.learner_id == LearnerRecordRow.external_id, LearnerRecordRow.tenant_id != PERSONAL)
+
+
 def _has_data(s: Session, learner_id: str) -> bool:
     tables = [t for name, t in Base.metadata.tables.items() if "learner_id" in t.c and name not in _NOT_DATA]
     return bool(s.scalar(select(or_(*(exists(select(literal(1)).where(t.c.learner_id == learner_id))
@@ -86,29 +92,38 @@ class SqlLearnerRecordRepository:
                                                                  LearnerRecordRow.tenant_id == school))
         if own is not None:
             return own
-        if s.get(LearnerRecordRow, external_id) is not None:  # the plain id is the record of another school
-            return derived_record_id(external_id, tenant_id)
-        return external_id if self._claimable(s, external_id, school) else None
+        assigned = s.get(LearnerRecordRow, external_id) is not None  # the plain id is another school's, or personal
+        if school == PERSONAL and not assigned:
+            return external_id if self._personal(s, external_id) else None
+        if not assigned and _has_data(s, external_id):  # from before records had schools: the operator decides whose
+            return None
+        return derived_record_id(external_id, tenant_id)
 
     @staticmethod
-    def _claimable(s: Session, learner_id: str, school: str) -> bool:
-        """Whether a learner without a record row may become this school's: when nothing is stored for them, or, as a
-        personal record, when no school's class names them."""
-        if school == PERSONAL:
-            return not s.scalar(select(_named_in_a_school(literal(learner_id))))
-        return not _has_data(s, learner_id)
+    def _personal(s: Session, learner_id: str) -> bool:
+        """Whether a learner without a record row counts as a personal record: no school's class names them."""
+        return not s.scalar(select(_named_in_a_school(literal(learner_id))))
+
+    def school(self, learner_id: str) -> str:
+        """The school of a record, for what is stored per school (PERSONAL for none, and for data from before)."""
+        with self._sessions() as s:
+            row = s.get(LearnerRecordRow, learner_id)
+        if row is None:  # a computed id without its row is being deleted: it shares nothing with anyone
+            return learner_id if is_derived(learner_id) else PERSONAL
+        return row.tenant_id
 
     def claim(self, learner_id: str, external_id: str, tenant_id: str | None) -> None:
         """Make the record this school's, or confirm that it is. RecordUnavailable when it is another's or may not be
-        claimed. Of two schools claiming one id at once, the first to commit has it."""
+        claimed. A school claims its computed id only, so two never claim the same one."""
         school = school_of(tenant_id)
         if self._is(learner_id, external_id, school):
             return
         try:
             with self._sessions.begin() as s:
-                plain = learner_id == external_id and not is_derived(external_id)
-                if not (plain and self._claimable(s, learner_id, school)
-                        or learner_id == derived_record_id(external_id, tenant_id)):
+                if is_derived(external_id):
+                    raise RecordUnavailable()
+                if learner_id != derived_record_id(external_id, tenant_id) and not (
+                        school == PERSONAL and learner_id == external_id and self._personal(s, learner_id)):
                     raise RecordUnavailable()
                 s.add(LearnerRecordRow(learner_id=learner_id, external_id=external_id, tenant_id=school,
                                        created_at=self._clock()))
@@ -137,12 +152,13 @@ class SqlLearnerRecordRepository:
 
     def unassigned(self) -> dict[str, set[str]]:
         """Every learner with data and no record row, with the schools of the classes their data names (PERSONAL: an
-        independent teacher's)."""
+        independent teacher's). A computed id is never listed: its school is in the id."""
         ids = union(*(select(t.c.learner_id) for name, t in Base.metadata.tables.items()
                       if "learner_id" in t.c and name not in _NOT_DATA)).subquery()
         with self._sessions() as s:
             found: dict[str, set[str]] = {i: set() for i in s.scalars(
-                select(ids.c.learner_id).where(ids.c.learner_id.not_in(select(LearnerRecordRow.learner_id))))}
+                select(ids.c.learner_id).where(ids.c.learner_id.not_in(select(LearnerRecordRow.learner_id))))
+                if not is_derived(i)}
             named = [select(r.learner_id, ClassRow.tenant_id).join(ClassRow, ClassRow.class_id == r.class_id)
                      for r in (ClassMemberRow, LessonReleaseRow, GradeOverrideRow)]
             named.append(select(AssignmentLearnerRow.learner_id, ClassRow.tenant_id)
@@ -154,10 +170,20 @@ class SqlLearnerRecordRepository:
                         found[learner_id].add(school_of(tenant_id))
             return found
 
+    def recorded(self) -> set[tuple[str, str]]:
+        """(sign-in id, school) of every record: a person has one record per school."""
+        with self._sessions() as s:
+            return {(e, t) for e, t in s.execute(select(LearnerRecordRow.external_id, LearnerRecordRow.tenant_id))}
+
     def assign(self, assignments: dict[str, str]) -> int:
-        """Record the schools of learners that have no record row, all or none. Returns how many."""
-        with self._sessions.begin() as s:
-            now = self._clock()
-            for learner_id, school in sorted(assignments.items()):
-                s.add(LearnerRecordRow(learner_id=learner_id, external_id=learner_id, tenant_id=school, created_at=now))
+        """Record the schools of learners that have no record row, all or none (RecordUnavailable when one has a row by
+        now, or has another record in that school). Returns how many."""
+        try:
+            with self._sessions.begin() as s:
+                now = self._clock()
+                for learner_id, school in sorted(assignments.items()):
+                    s.add(LearnerRecordRow(learner_id=learner_id, external_id=learner_id, tenant_id=school,
+                                           created_at=now))
+        except IntegrityError:
+            raise RecordUnavailable() from None
         return len(assignments)

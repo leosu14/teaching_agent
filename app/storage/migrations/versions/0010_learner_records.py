@@ -4,8 +4,8 @@ One new, empty table, `learner_records`. No existing table, row or id is read or
 a school: the operator does that for existing learners (`python -m app.services.learner_schools`, docs/deployment.md).
 
 `additive`: the version before this one runs unchanged on a database that has the table. It does not know the rule the
-table carries, though, so `step_back_refusal` keeps a database that holds learners of more than one school from going
-back to it. `downgrade` drops the table, and only while it is empty.
+table carries, though, so `step_back_refusal` keeps a database from going back to it once it holds learners of more
+than one school, or records whose ids only this version can find. `downgrade` drops the table, and only while it is empty.
 
 Revision ID: 0010_learner_records
 Revises: 0009_identity_foundation
@@ -32,7 +32,10 @@ def step_back_refusal(conn: sa.Connection) -> str | None:
         return None
     schools = conn.execute(sa.text('SELECT count(DISTINCT tenant_id) FROM learner_records')).scalar_one()
     if schools < 2:
-        return None
+        if conn.execute(sa.text("SELECT 1 FROM learner_records WHERE learner_id <> external_id LIMIT 1")).first() is None:
+            return None
+        return ("learners of a school have records under ids of their own, which the version before cannot find: they "
+                "would sign in to an empty account. Fix forward")
     return ("learners of more than one school (or of a school and of none) have records, and the version before lets "
             "a teacher of one read a shared learner's work in another: fix forward")
 

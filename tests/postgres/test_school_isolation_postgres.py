@@ -14,7 +14,7 @@ from app.schemas.learner_record import RecordUnavailable
 from app.storage.db import create_db, dispose
 from app.storage.learner_records import SqlLearnerRecordRepository
 from app.storage.migrate import upgrade
-from app.storage.repositories import SqlClassRepository
+from app.storage.repositories import SqlClassRepository, SqlLearnerDataRepository
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TA_TEST_POSTGRES_URL"),
                                 reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL school isolation tests")
@@ -47,15 +47,42 @@ def together(calls) -> list:
     return out
 
 
-def test_one_school_wins_a_contested_id(sessions) -> None:
+def test_every_school_gets_a_record_of_its_own(sessions) -> None:
+    """Claims of one new sign-in id by all schools at once, and by the personal sign-in."""
     records = SqlLearnerRecordRepository(sessions)
     for round_ in range(15):
         learner = f"l{round_}"
-        got = together([lambda t=t: records.claim(learner, learner, t) for t in SCHOOLS for _ in range(2)])
-        assert all(x is None or isinstance(x, RecordUnavailable) for x in got), got
-        winners = {SCHOOLS[i // 2] for i, x in enumerate(got) if x is None}
-        assert len(winners) == 1
-        assert [t for t in SCHOOLS if learner in records.resolve([learner], t)] == list(winners)
+        ids = [next(iter(records.resolve([learner], t))) for t in SCHOOLS]
+        got = together([lambda t=t, i=i: records.claim(i, learner, t) for t, i in zip(SCHOOLS, ids) for _ in range(2)])
+        assert got == [None] * len(got)
+        assert len(set(ids)) == len(SCHOOLS) and ids[0] == learner
+        assert [records.resolve([learner], t) for t in SCHOOLS] == [{i: learner} for i in ids]
+        for t, own in zip(SCHOOLS, ids):
+            for i in set(ids) - {own}:
+                with pytest.raises(RecordUnavailable):
+                    records.claim(i, learner, t)
+
+
+def test_an_operators_assignment_racing_with_a_personal_change(sessions) -> None:
+    records = SqlLearnerRecordRepository(sessions)
+    for round_ in range(15):
+        learner = f"l{round_}"
+        got = together([lambda: records.claim(learner, learner, None), lambda: records.assign({learner: "a"})])
+        assert sum(isinstance(x, RecordUnavailable) for x in got) == 1, got
+        personal = isinstance(got[1], RecordUnavailable)
+        assert records.resolve([learner], None if personal else "a") == {learner: learner}
+        assert learner not in records.resolve([learner], "a" if personal else None)
+
+
+def test_a_deletion_never_frees_a_schools_id(sessions) -> None:
+    records, data = SqlLearnerRecordRepository(sessions), SqlLearnerDataRepository(sessions)
+    for round_ in range(10):
+        learner = f"l{round_}"
+        records.assign({learner: "a"})
+        got = together([lambda: data._erase(learner), lambda: records.claim(learner, learner, None),
+                        lambda: records.claim(learner, learner, "b"), lambda: records.claim(learner, learner, "a")])
+        assert [isinstance(x, RecordUnavailable) for x in got] == [False, True, True, False], got
+        assert records.school(learner) == "a"
 
 
 def test_joins_racing_with_claims_never_cross_schools(sessions) -> None:
@@ -64,17 +91,18 @@ def test_joins_racing_with_claims_never_cross_schools(sessions) -> None:
         classes.create(Classroom(class_id=f"cls-{t}", name="x", teacher_id="t", tenant_id=t, created_at=utcnow()),
                        f"code-{t}")
     for _ in range(15):
-        learner = new_id("l")
+        person = new_id("l")
+        ids = {t: next(iter(records.resolve([person], t))) for t in SCHOOLS}
 
-        def enter(t, learner=learner):
+        def enter(t, record, person=person):
             try:
-                records.claim(learner, learner, t)
+                records.claim(record, person, t)
             finally:
-                classes.join(f"code-{t}", learner, utcnow(), t)
+                classes.join(f"code-{t}", record, utcnow(), t)
 
-        together([lambda t=t: enter(t) for t in SCHOOLS])
-        teaching = [t for t in SCHOOLS if classes.teaches("t", t, learner)]
-        rostered = [t for t in SCHOOLS if classes.member(f"cls-{t}", learner) is not None]
-        assert len(teaching) == 1 and teaching == rostered
-        assert learner in records.resolve([learner], teaching[0])
-        assert [c.tenant_id for c, _ in classes.enrollments(learner)] == teaching
+        # each school's sign-in with its own record, and with the next school's
+        together([lambda t=t, i=i: enter(t, i) for n, t in enumerate(SCHOOLS)
+                  for i in (ids[t], ids[SCHOOLS[n - 1]])])
+        for t in SCHOOLS:
+            assert [s for s in SCHOOLS if classes.member(f"cls-{s}", ids[t]) is not None] == [t]
+            assert [s for s in SCHOOLS if classes.teaches("t", s, ids[t])] == [t]

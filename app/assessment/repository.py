@@ -20,6 +20,7 @@ from app.schemas.assessment import (
     AssessmentItem,
     AssessmentRubric,
     AttemptOutcome,
+    rubric_key,
 )
 
 
@@ -34,9 +35,11 @@ class AssessmentRepository(Protocol):
         """The items registered on any of these lessons (a lesson is addressed by its artifact or task id)."""
         ...
 
-    def save_rubric(self, rubric: AssessmentRubric) -> bool: ...
+    def save_rubric(self, rubric: AssessmentRubric, school: str = "") -> bool:
+        """Store the school's rubric (see `rubric_key`); as `save_item` otherwise."""
+        ...
 
-    def rubric(self, rubric_id: str) -> AssessmentRubric | None: ...
+    def rubric(self, rubric_id: str, school: str = "") -> AssessmentRubric | None: ...
 
     def add_attempt(self, attempt: AssessmentAttempt, grade: AssessmentGrade,
                     fence: Lease | None = None) -> AssessmentAttempt:
@@ -93,12 +96,12 @@ class InMemoryAssessmentRepository:
         ids = set(lesson_ids)
         return sorted((i for i in self._items.values() if i.lesson_id in ids), key=lambda i: i.assessment_item_id)
 
-    def save_rubric(self, rubric: AssessmentRubric) -> bool:
+    def save_rubric(self, rubric: AssessmentRubric, school: str = "") -> bool:
         with self._lock:
-            return self._save(self._rubrics, rubric.rubric_id, rubric)
+            return self._save(self._rubrics, rubric_key(rubric.rubric_id, school), rubric)
 
-    def rubric(self, rubric_id: str) -> AssessmentRubric | None:
-        return self._rubrics.get(rubric_id)
+    def rubric(self, rubric_id: str, school: str = "") -> AssessmentRubric | None:
+        return self._rubrics.get(rubric_key(rubric_id, school))
 
     def add_attempt(self, attempt: AssessmentAttempt, grade: AssessmentGrade,
                     fence: Lease | None = None) -> AssessmentAttempt:

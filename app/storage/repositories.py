@@ -26,6 +26,7 @@ from app.schemas.assessment import (
     AttemptExists,
     AttemptOutcome,
     ItemConflict,
+    rubric_key,
 )
 from app.schemas.assignment import AssignmentLearner, ClassAssignment, MaterializedState
 from app.schemas.classroom import ClassMember, Classroom
@@ -85,7 +86,7 @@ from app.schemas.teaching import (
     TurnLease,
     TurnLeaseLost,
 )
-from app.storage.learner_records import of_class_school
+from app.storage.learner_records import keeps_school, of_class_school
 from app.storage.orm import (
     ObjectDeletionRow,
     ObjectHoldRow,
@@ -1081,12 +1082,13 @@ class SqlAssessmentRepository:
                              .order_by(AssessmentItemRow.item_id))
             return [AssessmentItem.model_validate_json(r.body) for r in rows]
 
-    def save_rubric(self, rubric: AssessmentRubric) -> bool:
-        return self._save(AssessmentRubricRow, rubric.rubric_id, rubric, rubric_id=rubric.rubric_id)
+    def save_rubric(self, rubric: AssessmentRubric, school: str = "") -> bool:
+        key = rubric_key(rubric.rubric_id, school)
+        return self._save(AssessmentRubricRow, key, rubric, rubric_id=key)
 
-    def rubric(self, rubric_id: str) -> AssessmentRubric | None:
+    def rubric(self, rubric_id: str, school: str = "") -> AssessmentRubric | None:
         with self._sessions() as s:
-            row = s.get(AssessmentRubricRow, rubric_id)
+            row = s.get(AssessmentRubricRow, rubric_key(rubric_id, school))
             return AssessmentRubric.model_validate_json(row.body) if row else None
 
     def add_attempt(self, attempt: AssessmentAttempt, grade: AssessmentGrade,
@@ -2313,9 +2315,11 @@ class SqlLearnerDataRepository:
             for row_type, table in ((LearningEvidenceRow, "learning_evidence"), (LearningEventRow, "learning_events"),
                                     (ClassMemberRow, "class_members"), (LessonReleaseRow, "lesson_releases"),
                                     (GradeOverrideRow, "grade_overrides"), (AssignmentLearnerRow, "assignment_learners"),
-                                    (ResearchCacheRow, "research_cache"), (LearnerRecordRow, "learner_records"),
-                                    (LearnerRow, "learners")):
+                                    (ResearchCacheRow, "research_cache"), (LearnerRow, "learners")):
                 run(table, delete(row_type).where(row_type.learner_id == learner_id))
+            # Which school an assigned id belongs to outlives its data, so that no other sign-in can come to own it.
+            run("learner_records", delete(LearnerRecordRow).where(LearnerRecordRow.learner_id == learner_id,
+                                                                  ~keeps_school()))
             now = self._clock()
             queued = []
             for uri, content_hash in uris.items():  # deleted after the commit, once nothing points at them
@@ -2387,8 +2391,11 @@ class SqlLearnerDataRepository:
             if any((ids.tasks, ids.cycles, ids.sessions, ids.curricula, ids.goals, ids.items, ids.attempts)):
                 return True
             direct = (LearnerRow, LearningEvidenceRow, LearningEventRow, ClassMemberRow, LearningCycleSlotRow,
-                      AssignmentLearnerRow, ResearchCacheRow, LearnerRecordRow)
+                      AssignmentLearnerRow, ResearchCacheRow)
             if any(s.scalar(select(func.count()).select_from(r).where(r.learner_id == learner_id)) for r in direct):
+                return True
+            if s.scalar(select(func.count()).select_from(LearnerRecordRow).where(
+                    LearnerRecordRow.learner_id == learner_id, ~keeps_school())):
                 return True
             return any(s.scalar(select(func.count()).select_from(EventRow)
                                 .where(EventRow.body.like(pattern, escape="\\")))

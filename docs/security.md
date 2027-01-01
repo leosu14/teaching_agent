@@ -218,22 +218,28 @@ records with two ids, and neither school can reach the other's:
 
 - **The caller's own scope.** The authorization boundary replaces the learner ids a sign-in lists with the records of
   the caller's school, before any check. The same learner id signed in at another school, or at none, names a different
-  record. `GET /me` returns the resolved ids, and clients must use those. A second school's record has an id of the
-  form `lrn_…`, and a sign-in that lists such an id gets nothing for it.
+  record. `GET /me` returns the resolved ids (with `sign_in_ids`, the sign-in's id for each), and clients must use
+  those. A school's record has an id of the form `lrn_…`, computed from the school and the sign-in's id. A sign-in that
+  lists such an id gets nothing for it. The sign-in's own id names the personal record, or one the operator assigned.
+- **No id moves between schools.** So a check stays true while the request runs, whatever other schools do meanwhile. An
+  id the operator assigned to a school keeps its `learner_records` row when the learner's data is deleted
+  ([privacy](privacy.md)).
 - **Teachers.** A roster entry counts only when the learner record belongs to the class's school. This is checked in
   the database on every roster read (`of_class_school`, `app/storage/learner_records.py`), so it covers the learner
   routes, the class routes, the dashboard, lesson approval and assignments alike, and open progress streams before
   each send.
 - **Joining.** A record joins classes of its own school only, checked in the join's own transaction.
-- **First change.** A new record gets its school with the first change made for it, for good. When two schools claim
-  one id at once, the primary key lets one win and the other gets a record of its own. Reads store nothing.
+- **First change.** A new record's row is stored with the first change made for it, for good. Reads store nothing.
+- **Rubrics and task keys.** A rubric belongs to the school of the lesson it was registered for (`rubric_key`): another
+  school's author can neither use nor detect it, and may use the same id. `Idempotency-Key`s are per school's record.
 - **Data from before.** A learner stored before this rule has no school. With a sign-in that has a school it is open to
   nobody (`404`, and missing from `/me`) until the operator assigns it
   ([deployment](deployment.md#assigning-existing-learners-to-schools)). Without schools it stays a personal record.
 
 Deliberate limits: progress does not carry over between schools. Independent teachers (no tenant) share the learner's
-personal record, which the learner agrees to by joining, so two of them see the same work. An `lrn_…` id tells a
-teacher that the person also has a record elsewhere, not where. Daily spending caps count per record, so a person with
+personal record, which the learner agrees to by joining, so two of them see the same work. Authors without a school share one
+space of rubric ids. The ids a client chooses for an assessment item or an attempt are one space for everyone: a taken
+one answers `404`, which shows that somebody used it and nothing else, so clients should use random ids. Daily spending caps count per record, so a person with
 two records has two. Roles and the tenant come from the signed-in token, so the gateway must only assert a tenant the
 identity provider vouches for.
 

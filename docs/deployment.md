@@ -130,9 +130,13 @@ From revision 0010 on, a learner record belongs to one school ([security](securi
 A deployment whose gateway sends no tenant (`TA_GATEWAY_TENANT_CLAIM` unset) has nothing to do. One that does must
 assign the learners it already has, or they can sign in but find no data, and their teachers do not see them:
 
-1. Stop `api` and `worker`, run `migrate`.
+1. While the old version still runs, have teachers decide the lessons waiting for their approval if any learner has
+   classes of several schools: a review in a class of a school the learner is not assigned to can no longer be decided.
+   Then stop `api` and `worker` and run `migrate`.
 2. `python -m app.services.learner_schools` counts the unassigned learners. It writes nothing without `--apply`.
-3. `--one-school --apply` assigns those whose classes, now and in their history, are all of one school.
+3. `--one-school --apply` assigns those whose known classes are all of one school: the classes they are in, and those
+   their lesson reviews, grade overrides and assignments name. A class they left without any of these leaves no trace,
+   so **use it only if the deployment has never had learners of a second school**.
    `--no-class SCHOOL --apply` assigns those no class names: use it only if the deployment has only ever had that
    school. Decide each of the others by hand: `--learner ID=SCHOOL --apply`. `--list` prints their ids, which may be
    personal data.
@@ -141,8 +145,11 @@ assign the learners it already has, or they can sign in but find no data, and th
 An assignment is final and gives that school's teachers the learner's whole history, including work done for another
 school. Leave a learner unassigned when that would be wrong: nobody can read them then, and nothing is lost.
 
-`step-back` undoes 0010 only while the records are all of one school (or all of none). With more, the version before
-would let a teacher read another school's work, so it is refused: fix forward. New learners of a second school must
+Integrations that address `/learners/{id}` must take the id from `GET /me`: a new learner of a school has an id of its own.
+
+`step-back` undoes 0010 only while no school's learner has started since (the version before cannot find their records),
+and only while the records are all of one school or all of none (it would let a teacher read another school's work).
+Otherwise it is refused: fix forward. New learners of a second school must
 not be created while old and new versions run side by side, because the old one does not check schools.
 
 ### Identity inventory

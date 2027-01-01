@@ -168,7 +168,8 @@ def test_a_sign_in_cannot_name_a_record_id(container) -> None:
     """A learner id that looks like one of our record ids gives no scope, whoever's it is."""
     auth, record = TestAuth(), derived_record_id("ana", B)
     with client_for(container, "ana", auth=auth, tenant_id=A) as c:
-        assert c.put("/learners/ana", json={"display_name": "A", "preferences": {}}).status_code == 200
+        assert c.put(f"/learners/{derived_record_id('ana', A)}",
+                     json={"display_name": "A", "preferences": {}}).status_code == 200
         in_b = auth.headers("ana", tenant_id=B)
         assert c.put(f"/learners/{record}", json={"display_name": "B", "preferences": {}},
                      headers=in_b).status_code == 200
@@ -179,16 +180,18 @@ def test_a_sign_in_cannot_name_a_record_id(container) -> None:
 
 
 def test_reads_make_no_record_and_the_first_change_does(container) -> None:
-    auth = TestAuth()
+    auth, record = TestAuth(), derived_record_id("ana", A)
     with client_for(container, "ana", auth=auth, tenant_id=A) as c:
         before = rows(container)
-        assert c.get("/me").json()["learner_ids"] == ["ana"] and c.get("/learners/ana").status_code == 404
+        me = c.get("/me").json()
+        assert me["learner_ids"] == [record] and me["sign_in_ids"] == {record: "ana"}
+        assert c.get(f"/learners/{record}").status_code == 404
         assert rows(container) == before
-        assert c.put("/learners/ana", json={"display_name": "Ana", "preferences": {}}).status_code == 200
+        assert c.put(f"/learners/{record}", json={"display_name": "Ana", "preferences": {}}).status_code == 200
         with container._sessions() as s:
-            row = s.get(LearnerRecordRow, "ana")
+            row = s.get(LearnerRecordRow, record)
             assert (row.external_id, row.tenant_id) == ("ana", A)
-        assert c.delete("/learners/ana").json()["records"] == {"learners": 1, "learner_records": 1}
+        assert c.delete(f"/learners/{record}").json()["records"] == {"learners": 1, "learner_records": 1}
 
 
 def test_existing_data_without_a_school_is_open_to_no_school(container) -> None:
@@ -215,23 +218,148 @@ def test_existing_data_without_a_school_is_open_to_no_school(container) -> None:
         assert c.get("/learners/old").json() == NOT_FOUND
 
 
-def test_schools_claiming_one_id_at_once_never_share_a_record(container) -> None:
+def put(c, learner_id, headers=None, name="x"):
+    return c.put(f"/learners/{learner_id}", json={"display_name": name, "preferences": {}}, headers=headers)
+
+
+def test_new_learners_of_several_schools_at_once_never_share_a_record(container) -> None:
+    """Changes, reads and deletions of one new sign-in id, all at once: each school's stay its own. Every id is known
+    before the first request, so nothing a school resolved can become another's while it is used."""
     auth = TestAuth()
-    tenants = [f"school-{i}" for i in range(6)] + [None]
+    tenants = [None, A, B, "school-c"]
     with client_for(container, auth=auth) as c:
-        for round_ in range(4):
+        for round_ in range(5):
             learner = f"racer-{round_}"
-            headers = [auth.headers(learner, tenant_id=t) for t in tenants]
+            headers = {t: auth.headers(learner, tenant_id=t) for t in tenants}
+            ids = {t: c.get("/me", headers=headers[t]).json()["learner_ids"][0] for t in tenants}
+            assert len(set(ids.values())) == len(tenants) and ids[None] == learner
 
-            def start(h, learner=learner):
-                return c.put(f"/learners/{learner}", json={"display_name": "x", "preferences": {}}, headers=h)
+            def go(job, ids=ids, headers=headers):
+                method, tenant = job
+                if method == "PUT":
+                    return put(c, ids[tenant], headers[tenant], str(tenant))
+                return send(c, method, f"/learners/{ids[tenant]}", None, headers[tenant])
 
-            with ThreadPoolExecutor(len(tenants)) as pool:
-                statuses = [r.status_code for r in pool.map(start, headers)]
-            assert statuses.count(200) == 1 and set(statuses) == {200, 404}, statuses
-            scopes = [c.get("/me", headers=h).json()["learner_ids"] for h in headers]
-            assert len({s[0] for s in scopes}) == len(tenants)  # every school its own record
-            assert sum(c.get(f"/learners/{learner}", headers=h).status_code == 200 for h in headers) == 1
+            # A deletes and reads all the while; the others start
+            jobs = [("PUT", t) for t in tenants if t != A] + [("DELETE", A), ("GET", A), ("PUT", A), ("DELETE", A)]
+            with ThreadPoolExecutor(len(jobs)) as pool:
+                got = list(pool.map(go, jobs))
+            assert [r.status_code for r in got[:3]] == [200] * 3
+            for t in tenants:
+                if t != A:
+                    assert c.get(f"/learners/{ids[t]}", headers=headers[t]).json()["display_name"] == str(t)
+                for other in tenants:
+                    if other != t:
+                        assert c.get(f"/learners/{ids[t]}", headers=headers[other]).json() == NOT_FOUND
+            # no lockout: A can go on, whichever of its requests came last
+            assert c.get("/me", headers=headers[A]).json()["learner_ids"] == [ids[A]]
+            assert put(c, ids[A], headers[A]).status_code == 200
+
+
+def test_an_assigned_id_stays_the_schools_after_its_data_is_deleted(container) -> None:
+    """Otherwise the next sign-in with the id could own it while a request of the school still uses it."""
+    container.learner_service.upsert("old", LearnerProfileInput(display_name="Old"))
+    container.learner_records.assign(learners={"old": A}, apply=True)
+    auth = TestAuth()
+    with client_for(container, "old", auth=auth, tenant_id=A) as c:
+        assert c.delete("/learners/old").json()["records"] == {"learners": 1}
+        for tenant in (None, B):
+            elsewhere = auth.headers("old", tenant_id=tenant)
+            assert c.get("/me", headers=elsewhere).json()["learner_ids"] == [derived_record_id("old", tenant)]
+            assert put(c, "old", elsewhere).json() == NOT_FOUND
+        assert put(c, "old").status_code == 200
+
+
+def test_a_rubric_is_its_schools_own(school) -> None:
+    """The ids are the authors' own choice: another school's can neither use, detect nor block them."""
+    env, ids, auth = school
+    rubric = {"rubric_id": "rub-a", "name": "A's", "criteria": [
+        {"criterion_id": "a-secret", "description": "x", "weight": 1.0, "indicators": ["SECRET"]}]}
+
+    def body(item_id, lesson, **more):
+        return {"item": {"assessment_item_id": item_id, "lesson_id": lesson, "concept_id": concept, "prompt": "Why?",
+                         "expected_answer": "x", "response_type": "FREE_TEXT", "language": "es",
+                         "rubric_id": "rub-a"}, **more}
+
+    concept = env.container.assessment_service.item(ids["item"]).concept_id
+    with client_for(env.container, LEARNER, auth=auth, tenant_id=A, roles=(AUTHOR,)) as c:
+        assert c.post("/assessment-items", json=body("i1", ids["task"], rubric=rubric)).status_code == 201
+        assert c.post("/assessment-items", json=body("i2", ids["task"])).status_code == 201  # reused in the school
+        with env.container._sessions.begin() as s:  # the lesson as one of another school
+            s.execute(update(LearnerRecordRow).where(LearnerRecordRow.learner_id == LEARNER).values(tenant_id=B))
+        in_b = auth.headers(LEARNER, tenant_id=B, roles=(AUTHOR,))
+        refused = c.post("/assessment-items", json=body("i3", ids["task"]), headers=in_b)
+        assert refused.status_code == 422 and "not registered" in refused.text
+        theirs = {**rubric, "name": "B's"}
+        assert c.post("/assessment-items", json=body("i3", ids["task"], rubric=theirs), headers=in_b).status_code == 201
+    repo = env.container.assessment_service.repository
+    assert [repo.rubric("rub-a", s).name for s in (A, B)] == ["A's", "B's"] and repo.rubric("rub-a") is None
+
+
+def test_an_item_from_before_keeps_its_rubric_when_its_learner_is_assigned(world) -> None:
+    env, ids, auth = world
+    concept = env.container.assessment_service.item(ids["item"]).concept_id
+    item = {"assessment_item_id": "i1", "lesson_id": ids["task"], "concept_id": concept, "prompt": "Why?",
+            "expected_answer": "x", "response_type": "FREE_TEXT", "language": "es", "rubric_id": "r"}
+    rubric = {"rubric_id": "r", "name": "Before", "criteria": [
+        {"criterion_id": "the-criterion", "description": "x", "weight": 1.0, "indicators": ["hola"]}]}
+    with client_for(env.container, LEARNER, auth=auth, roles=(AUTHOR,)) as c:
+        assert c.post("/assessment-items", json={"item": item, "rubric": rubric}).status_code == 201
+        with env.container._sessions.begin() as s:
+            s.execute(update(LearnerRecordRow).where(LearnerRecordRow.learner_id == LEARNER).values(tenant_id=A))
+        in_a = auth.headers(LEARNER, tenant_id=A, roles=(AUTHOR,))
+        r = c.post("/assessment-items/i1/attempts", json={"learner_id": LEARNER, "answer": "hola"}, headers=in_a)
+        assert r.status_code == 201 and "the-criterion" in r.text, r.text
+        again = c.post("/assessment-items", json={"item": {**item, "assessment_item_id": "i2"}}, headers=in_a)
+        assert again.status_code == 422  # a new item of the school cannot use one from outside it
+
+
+def test_an_idempotency_key_is_per_school(container) -> None:
+    auth = TestAuth()
+    with client_for(container, auth=auth) as c:
+        made = []
+        for tenant in (A, B, None):
+            h = auth.headers("ana", tenant_id=tenant, user_id="ana")
+            [record] = c.get("/me", headers=h).json()["learner_ids"]
+            assert put(c, record, h).status_code == 200
+            body = {"learner_id": record, "request": f"for {tenant}"}
+            first = c.post("/tasks", json=body, headers={**h, "Idempotency-Key": "k"})
+            assert first.status_code == 202, first.text
+            made.append(first.json()["task_id"])
+        assert len(set(made)) == 3
+
+
+def test_an_independent_teacher_cannot_read_an_unassigned_learner_of_a_school(container) -> None:
+    container.learner_service.upsert("old", LearnerProfileInput(display_name="Old"))
+    auth = TestAuth()
+    with client_for(container, auth=auth) as c:
+        independent, of_a = teacher(auth, None, roles=(TEACHER,)), teacher(auth, A, roles=(TEACHER,))
+        mine, theirs = (c.post("/classes", json={"name": "x"}, headers=h).json()["class_id"] for h in (independent, of_a))
+
+        def enrol(class_id) -> None:
+            with container._sessions.begin() as s:
+                s.execute(insert(ClassMemberRow).values(class_id=class_id, learner_id="old", joined_at=utcnow()))
+
+        enrol(mine)
+        assert c.get("/learners/old", headers=independent).status_code == 200
+        enrol(theirs)
+        assert c.get("/learners/old", headers=independent).json() == NOT_FOUND
+        assert c.get(f"/classes/{mine}", headers=independent).json()["learners"] == []
+
+
+def test_classes_of_another_school_neither_hold_lessons_nor_are_listed(container) -> None:
+    """Roster rows from before: the record went to school A, and a class of B still names it."""
+    container.learner_service.upsert("old", LearnerProfileInput(display_name="Old"))
+    container.learner_records.assign(learners={"old": A}, apply=True)
+    made = {t: container.classes.create(teacher_id="t", tenant_id=t, name=str(t)).class_id for t in (A, B)}
+    repo = container.classes.repository
+    with container._sessions.begin() as s:
+        s.execute(update(ClassRow).values(lesson_approval=True))
+        s.execute(insert(ClassMemberRow).values(class_id=made[B], learner_id="old", joined_at=utcnow()))
+    assert repo.approving_class("old") is None and repo.enrollments("old") == []
+    with container._sessions.begin() as s:
+        s.execute(insert(ClassMemberRow).values(class_id=made[A], learner_id="old", joined_at=utcnow()))
+    assert repo.approving_class("old") == made[A] and [c.tenant_id for c, _ in repo.enrollments("old")] == [A]
 
 
 def test_requests_of_two_schools_at_once_each_get_their_own_answer(school) -> None:

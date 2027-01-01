@@ -469,6 +469,20 @@ def test_0010_cannot_be_undone_once_two_schools_have_learners(tmp_path) -> None:
     assert revision(u) == HEAD and len(_contents(u)["learner_records"]) == 2
 
 
+def test_0010_cannot_be_undone_once_a_record_has_an_id_of_its_own(tmp_path) -> None:
+    """The version before would sign its learner in to an empty account."""
+    u = url(tmp_path)
+    upgrade(u)
+    _records(u, "school-a")
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE learner_records SET external_id = 'ana'"))
+    engine.dispose()
+    with pytest.raises(StepBackRefused, match="cannot find"):
+        step_back(u, "0009_identity_foundation")
+    assert revision(u) == HEAD
+
+
 def test_0010_is_dropped_only_while_empty(tmp_path) -> None:
     u = url(tmp_path)
     upgrade(u)

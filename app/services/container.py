@@ -688,6 +688,7 @@ def build_container(
                                 store_errors=STORE_OUTAGES)
     jobs = SqlTaskJobRepository(sessions, clock)
     learner_repo = SqlLearnerRepository(sessions, clock)
+    learner_record_repo = SqlLearnerRecordRepository(sessions, clock)
     class_repo = SqlClassRepository(sessions)
     lesson_releases = LessonReleaseService(SqlLessonReleaseRepository(sessions), class_repo, task_repo, artifacts,
                                            memory, events, clock)
@@ -713,7 +714,7 @@ def build_container(
         SqlAssessmentRepository(sessions, clock), AgentSemanticGrader(agents, tools, router, events), artifacts=artifacts,
         memory=memory, knowledge=RetrieverKnowledgeBase(retriever), curriculum=curriculum_service,
         tasks=task_service, events=events, config=assessment_config, spend=spend, budgets=budgets,
-        overrides=grade_overrides)
+        overrides=grade_overrides, school_of=learner_record_repo.school)
     assessment_port.bind(assessment_service)
     teaching_service = TeachingSessionService(
         SqlTeachingRepository(sessions, clock), TeachingRuntime(agents, tools, router, events), artifacts=artifacts,
@@ -768,7 +769,7 @@ def build_container(
         lesson_reading=LessonReadingService(artifacts=artifacts, tasks=task_service, teaching=teaching_service,
                                             assessment=assessment_service, content=artifact_content),
         learner_deletion=learner_deletion,
-        learner_records=LearnerRecordService(SqlLearnerRecordRepository(sessions, clock)),
+        learner_records=LearnerRecordService(learner_record_repo),
         identity=IdentityService(SqlIdentityRepository(sessions), clock),
         courses=courses,
         catalog=CatalogService(agents, registry, router, planner, frameworks, providers.registry, providers.selector),

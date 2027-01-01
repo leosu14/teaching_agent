@@ -3,7 +3,11 @@
 Everything stored about a learner hangs on one learner id, so a school is kept apart by giving each learner record
 exactly one school: the tenant of the sign-in that made it, or none (a personal record, which independent teachers
 share). A person in two schools has two records with two ids. The ids a sign-in lists (`external_id`) are turned into
-the record of the caller's own school before any access check."""
+the record of the caller's own school before any access check.
+
+No id ever passes from one school to another, so a check made for a school holds however long the request takes: a
+school's new record has an id computed from the school and the sign-in's id, and the sign-in's id itself names the
+personal record, or the record the operator gave to one school (app/services/learner_schools.py)."""
 
 from __future__ import annotations
 
@@ -25,8 +29,8 @@ def school_of(tenant_id: str | None) -> str:
 
 
 def derived_record_id(external_id: str, tenant_id: str | None) -> str:
-    """The record id of a person whose own id already names their record in another school. Computed, so a read can
-    name the record before anything of it is stored."""
+    """The record id of a person in a school (or of their personal record, when their own id names a school's). Computed,
+    so a read can name the record before anything of it is stored."""
     digest = hashlib.sha256(json.dumps([school_of(tenant_id), external_id]).encode()).hexdigest()
     return f"lrn_{digest[:32]}"
 
@@ -62,6 +66,7 @@ class SchoolAssignments(Schema):
     unassigned_one_school: int = 0
     unassigned_several: int = 0  # several schools, or a school and an independent teacher: the operator decides
     assigned_now: int = 0
+    targets: list[str] = Field(default_factory=list)  # the schools those are assigned to
     applied: bool = False
 
 
