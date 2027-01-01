@@ -5,8 +5,8 @@ and Pro each have; the student app shows a learner what is left. A used-up allow
 starts again. No page shows a price or a way to pay, a feature that is not built yet is marked as planned and never as
 included, a plan that is not available (School) is not offered, and where plans are switched off nothing changes.
 
-The plan routes are stubbed in the browser with the API's own shapes, so that every state (used up,
-running low, no limit, Pro) is one line; everything else is the real API."""
+For the states of the pages (used up, running low, no limit, Pro) the plan routes are stubbed in the browser; the last
+tests read the real routes (app/api/routes/plans.py) with the repository's own plans, config/plans.toml."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ import pytest
 from tests.browser import test_language as language
 from tests.browser import test_student_app as student
 from tests.browser import test_teacher_dashboard as dashboard
+from tests.learning_cycle_fixtures import LEARNER
+from tests.plan_fixtures import plans_file
 
 world, open_page, site = dashboard.world, dashboard.open_page, student.site
 visit, done = language.visit, language.done
@@ -253,3 +255,63 @@ def test_a_learner_where_plans_are_off_sees_no_usage(done, visit) -> None:
     page = visit(url, "/app/#/progress", token, before=lambda p: stub(p, plan=None))
     language.ready(page)
     assert page.get_by_test_id("usage").count() == 0 and page.problems == []
+
+
+# --- the real routes -------------------------------------------------------------------------------------------------
+
+
+def test_the_repositorys_own_plans_are_shown_in_words(cycle_env_at, site, visit) -> None:
+    """No feature or allowance of config/plans.toml is shown by its key, in any language, and School's are not shown."""
+    c = cycle_env_at("base", plans_enabled=True).container
+    url, token = site(c, user_id="teacher-plans", roles=("teacher",))
+    page = visit(url, f"{TEACHER}#/plan", token)
+    part(page, "lessons").wait_for()
+    assert page.get_by_test_id("plan-name").inner_text() == "Free"
+    assert page.get_by_test_id("usage-empty").is_visible()
+    language.assert_switching_is_like_opening(page, f"{url}{TEACHER}", ["#/plan", "#/plans"])
+    table = page.get_by_test_id("plan-table")
+    shown = table.locator("[data-feature]").evaluate_all("els => els.map((e) => e.dataset.feature)")
+    catalog = c.plans.catalog
+    assert set(shown) == {f for p in catalog.available() for f in catalog.plans[p].features}
+    assert page.evaluate("""keys => keys.filter((k) => !I18N.has(`feature.${k}`) || !I18N.has(`feature_note.${k}`))""", shown) == []
+    for key in shown:  # never a tick on what the application does not have
+        ticks = table.locator(f"[data-feature={key}] .tick").count()
+        assert (ticks > 0) == (catalog.features[key] == "available"), key
+    c.plans.set_plan("teacher-plans", "pro", source="admin")
+    page.goto(f"{url}{TEACHER}#/plan")
+    page.reload()
+    expect(page.get_by_test_id("plan-name")).to_have_text("专业版")
+    expect(page.get_by_test_id("usage-month")).to_have_count(1)  # the account exists from now on
+    assert page.problems == []
+
+
+def test_a_learner_without_lessons_left_is_told_so_by_the_real_api(cycle_env_at, site, visit, tmp_path) -> None:
+    env = cycle_env_at("base", plans_enabled=True, plans_file=plans_file(tmp_path, free={"lessons": 0, "tutoring_actions": 0}))
+    url, token = site(env.container, LEARNER)
+    page = visit(url, "/app/", token)
+    page.get_by_test_id("plan").click()
+    page.get_by_test_id("start").click()
+    refusal = page.get_by_test_id("plan-refusal")
+    refusal.wait_for()
+    assert "used up" in refusal.inner_text() and "Allowances start again on" in refusal.inner_text()
+    page.goto(f"{url}/app/#/progress")
+    parts = page.get_by_test_id("usage-allowance")
+    parts.first.wait_for()
+    assert parts.evaluate_all("els => els.map((e) => e.dataset.allowance)") == ["lessons", "tutoring_actions"]
+    assert page.problems == []
+
+
+def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit) -> None:
+    url, token, routes = done
+    page = visit(url, "/app/", token)
+    language.ready(page)
+    cycle = next(r for r in routes if r.startswith("#/cycle/"))
+
+    def paused(route) -> None:
+        body = {**route.fetch().json(), "status": "BLOCKED", "failure": {
+            "kind": "WORKFLOW", "retryable": True, "message": "x", "category": "PlanAllowanceExhausted", "at": PERIOD["start"]}}
+        route.fulfill(json=body)
+
+    page.route(re.compile(r"/learning-cycles/[^/]+$"), paused)
+    page.goto(f"{url}/app/{cycle}")
+    assert "This month's allowance is used up." in page.get_by_test_id("blocked").inner_text()

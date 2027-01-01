@@ -126,6 +126,7 @@ function planRefusal(body) {
 function errorBox(err) {
   const refused = planRefusal(err && err.body);
   if (refused) return refused;
+  if (err && err.body && err.body.error === "AccountDisabled") return h("div", { class: "error", role: "alert", "data-testid": "error" }, tr("error.disabled"));
   const status = err && err.status;
   const text = KNOWN_ERRORS.has(status) ? tr(`error.${status}`)
     : status ? tr("error.unexpected", { status: String(status) }) : tr("error.unreachable");
@@ -1274,6 +1275,7 @@ async function cycleBody(cycle, lessonLink) {
       },
     }, tr(teacher ? "cycle.check_again" : "cycle.try_again"));
     const message = teacher ? tr("cycle.teacher_text")
+      : cycle.failure && cycle.failure.category === "PlanAllowanceExhausted" ? tr("plans.paused")
       : cycle.failure && cycle.failure.message ? server(cycle.failure.message) : tr("cycle.problem");
     return h("div", { class: "card state-card", "data-testid": teacher ? "awaiting-teacher" : "blocked" },
       h("span", { class: "state-icon" }, icon(teacher ? "clock" : "alert")),
@@ -1548,10 +1550,12 @@ async function renderProgress() {
     h("section", { "aria-labelledby": "data-title" }, sectionHead(tr("data.title"), "data-title"), dataCard()));
 }
 
-// What is left of this month's allowances (GET /me/plan), and when they start again.
+// What is left of this month's allowances (GET /me/plan), and when they start again. Lessons are read, not heard, in
+// this app: the audio allowance is left out. Web searches are behind the scenes, and shown once they stop new lessons.
 function usageCard(plan) {
-  return h("div", { class: "card", "data-testid": "usage" }, h("ul", { class: "item-list" }, plan.allowances.map((a) => {
-    const taken = a.limit === null ? a.used : Math.max(0, a.limit - a.remaining);
+  const shown = plan.allowances.filter((a) => a.key !== "speech_characters" && (a.key !== "searches" || (a.limit !== null && a.remaining <= 0)));
+  return h("div", { class: "card", "data-testid": "usage" }, h("ul", { class: "item-list" }, shown.map((a) => {
+    const taken = a.used + a.reserved;
     const out = a.limit !== null && a.remaining <= 0;
     return h("li", { "data-testid": "usage-allowance", "data-allowance": a.key },
       h("div", { class: "row spread" }, h("strong", {}, label("allowance", a.key)), out ? h("span", { class: "badge warn" }, tr("plans.out")) : null),

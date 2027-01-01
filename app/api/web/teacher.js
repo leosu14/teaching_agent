@@ -123,6 +123,7 @@ function skeleton(blocks = 3) {
 function errorBox(err) {
   const refused = planRefusal(err && err.body);
   if (refused) return refused;
+  if (err && err.body && err.body.error === "AccountDisabled") return h("div", { class: "error", role: "alert", "data-testid": "error" }, tr("error.disabled"));
   const status = err && err.status;
   const raw = err && err.body && (status === 409 || status === 422) ? err.body.detail : null;
   // the API's reason, when it gives one: a sentence, or the first validation message
@@ -1022,7 +1023,7 @@ function allowanceCard(a) {
       h("h3", {}, label("allowance", a.key)), h("p", { class: "allowance-left" }, h("span", { class: "tile-value" }, tr("plans.unlimited"))),
       h("p", { class: "muted small" }, tr("plans.used_only", { used: a.used })), h("p", { class: "small" }, label("allowance_about", a.key)));
   }
-  const taken = Math.max(0, a.limit - a.remaining);
+  const taken = a.used + a.reserved; // more than the limit after a move to a smaller plan
   const share = a.limit ? taken / a.limit : 1;
   const state = a.remaining <= 0 ? "out" : a.remaining <= a.limit * LOW ? "low" : "ok";
   const bar = h("span");
@@ -1129,7 +1130,7 @@ async function renderPlans(opts) {
   const open = plans.filter((p) => p.status === "available"); // a plan that is only planned (School) is not offered
   const keys = (pick) => [...new Set(open.flatMap(pick))];
   const allowances = keys((p) => Object.keys(p.limits));
-  const features = keys((p) => p.features.map((f) => f.key));
+  const features = keys((p) => p.features.filter((f) => f.included).map((f) => f.key)); // the API lists School's too
   const group = (title) => h("tr", { class: "plan-group" }, h("th", { scope: "colgroup", colspan: open.length + 1 }, title));
   if (show(
     crumbs([[tr("nav.plan"), "#/plan"]], tr("plans.title")),
