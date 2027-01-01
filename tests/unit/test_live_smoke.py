@@ -134,7 +134,7 @@ LIVE_ENV = {"LLM_MODEL": "gpt-x", "LLM_INPUT_PRICE_PER_MTOK": "2.5", "LLM_OUTPUT
             "TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.04", "SEARCH_PRICE_PER_REQUEST": "0.008",
             "TA_VENDOR_CAPS": "openai=50,tavily=10", "TTS_MODEL": "tts-1", "IMAGE_MODEL": "gpt-image-1",
             "IMAGE_QUALITY": "low", "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "5",
-            "IMAGE_OUTPUT_PRICE_PER_MTOK": "40"}
+            "IMAGE_OUTPUT_PRICE_PER_MTOK": "40", "AI_IMAGE_GENERATION_ENABLED": "true"}
 
 
 def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
@@ -167,6 +167,15 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
 def test_a_missing_or_invalid_price_model_or_vendor_cap_fails_closed(change: dict, problem: str) -> None:
     with pytest.raises(live.ConfigProblem, match=problem):
         live.stack_environment(mock=False, max_cost=1.0, environ={**LIVE_ENV, **change})
+
+
+def test_a_live_run_generates_no_image_unless_it_is_asked_to() -> None:
+    environ = {k: v for k, v in LIVE_ENV.items() if not k.startswith(("IMAGE_", "AI_"))}  # no IMAGE_* needed
+    env = live.stack_environment(mock=False, max_cost=2.0, environ=environ)
+    assert env["AI_IMAGE_GENERATION_ENABLED"] == "false" and env["IMAGE_PROVIDER"] == "mock"
+    leftover = live.stack_environment(mock=False, max_cost=2.0, environ={**LIVE_ENV, "AI_IMAGE_GENERATION_ENABLED": ""})
+    assert (leftover["IMAGE_PROVIDER"], leftover["IMAGE_MODEL"], leftover["IMAGE_PRICE_PER_IMAGE"]) == ("mock", "", "")
+    assert live.images_enabled(mock=True, environ={}) and not live.images_enabled(mock=False, environ={})
 
 
 def test_the_rehearsal_is_offline_and_prices_every_paid_capability() -> None:
@@ -361,6 +370,11 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
     with pytest.raises(AssertionError, match="no image reported its output tokens"):
         live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=False)
     live.assert_ledger({**good, "images": {**good["images"], "with_output_tokens": 0}}, mock=True)
+    none = {"by_capability": {c: v for c, v in good["by_capability"].items() if c != "image"},
+            "images": {**good["images"], "attempts": 0, "with_output_tokens": 0}}
+    live.assert_ledger({**good, **none}, mock=False, pictures=False)
+    with pytest.raises(AssertionError):
+        live.assert_ledger(good, mock=False, pictures=False)  # an image was generated although they are off
     unreconciled = {**good["by_capability"], "llm": {"cost_usd": 0.1, "sources": {"estimate": 3, "priced": 1}}}
     images = good["images"]
     for change in ({"total_usd": 1.01}, {"entries_still_reserved": 1}, {"attempts_outside_the_cap": 2},
@@ -592,7 +606,7 @@ def long_lesson(isolated, monkeypatch):
     monkeypatch.setattr(live, "video_duration", lambda artifact_id: 100.0)
     monkeypatch.setattr(live, "scan_everything", lambda run, when: None)
     monkeypatch.setattr(live, "ledger", lambda max_cost: {"total_microusd": 1})
-    monkeypatch.setattr(live, "assert_ledger", lambda spend, mock: None)
+    monkeypatch.setattr(live, "assert_ledger", lambda spend, mock, pictures: None)
     return clock, gateway
 
 

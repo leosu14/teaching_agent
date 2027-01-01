@@ -278,7 +278,7 @@ class ProviderInvoker:
                 vendor_request_id=record.vendor_request_id, latency_ms=latency, input_tokens=record.input_tokens,
                 output_tokens=record.output_tokens, characters=record.characters,
                 audio_seconds=record.audio_seconds, image_count=record.image_count,
-                result_count=record.result_count, video_seconds=record.video_seconds,
+                result_count=record.result_count, search_credits=record.search_credits, video_seconds=record.video_seconds,
                 estimated_cost_usd=record.estimated_cost, actual_cost_usd=record.actual_cost,
                 node_id=scope.node_id if scope is not None else None,
                 agent_id=scope.agent_id if scope is not None else None)

@@ -121,6 +121,14 @@ LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "TTS
 # The billing parameters a live run pins rather than leaving to a vendor default (app/config/billing.py checks the
 # combination at startup and refuses one the prices cannot bound).
 LIVE_BILLING_VARS = ("TTS_MODEL", "IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
+# AI images are off in a live run unless this variable is "true": no image is generated, no IMAGE_* variable is needed,
+# and the run has no charge that can pass its reservation. The rehearsal turns them on, on the mock provider, so the
+# image checks below always run in CI.
+IMAGES_VAR = "AI_IMAGE_GENERATION_ENABLED"
+
+
+def images_enabled(*, mock: bool, environ: dict[str, str]) -> bool:
+    return mock or environ.get(IMAGES_VAR, "").strip().lower() == "true"
 # The rehearsal prices its mock TTS, images and search too (the mock LLM models are priced in config/routing.toml),
 # so every paid capability is charged to the run-wide cap exactly as in a live run. Arbitrary test values, not any
 # vendor's rates: the live run's prices come from the `staging` environment (docs/deployment.md).
@@ -188,7 +196,7 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
            "TA_BUDGET_LEARNER_DAILY_MAX_LLM_REQUESTS": "300", "TA_BUDGET_LEARNER_DAILY_MAX_LLM_TOKENS": "1500000",
            "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS": "5000", "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_TOKENS": "20000000"}
     if mock:
-        return {**env, "TEACHING_AGENT_MODE": "offline", "TA_VENDOR_CAPS": "",
+        return {**env, IMAGES_VAR: "true", "TEACHING_AGENT_MODE": "offline", "TA_VENDOR_CAPS": "",
                 "TA_COURSES": LIVE_COURSE if language else "",
                 "TA_CORPUS_DIR": f"/opt/teaching-agent/{SPANISH_MOCK_CORPUS if language else 'fixtures/demo'}",
                 "LLM_PROVIDER": "", "LLM_MODEL": "", "LLM_INPUT_PRICE_PER_MTOK": "", "LLM_OUTPUT_PRICE_PER_MTOK": "",
@@ -196,13 +204,15 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                 "IMAGE_MODEL": "", "IMAGE_QUALITY": "", "IMAGE_SIZE": "", "IMAGE_INPUT_PRICE_PER_MTOK": "",
                 "IMAGE_OUTPUT_PRICE_PER_MTOK": "",
                 **MOCK_PRICES}
-    problems = [p for p in (positive_price(environ, v) for v in LIVE_PRICE_VARS) if p]
+    images = images_enabled(mock=mock, environ=environ)
+    needed = [v for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS) if images or not v.startswith("IMAGE_")]
+    problems = [p for p in (positive_price(environ, v) for v in LIVE_PRICE_VARS if v in needed) if p]
     if not environ.get("LLM_MODEL", "").strip():
         problems.append("LLM_MODEL is not set (the OpenAI model the prices are for)")
     for var in LIVE_BILLING_VARS:
-        if not environ.get(var, "").strip():
+        if var in needed and not environ.get(var, "").strip():
             problems.append(f"{var} is not set (it fixes what a request is billed; the prices are for it)")
-    if environ.get("IMAGE_MODEL", "").strip().startswith("gpt-image"):
+    if images and environ.get("IMAGE_MODEL", "").strip().startswith("gpt-image"):
         image_input = positive_price(environ, "IMAGE_INPUT_PRICE_PER_MTOK")
         if image_input:
             problems.append(image_input + " (a GPT image model bills the prompt's input tokens too)")
@@ -219,10 +229,11 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
         raise ConfigProblem("the live run is not configured:\n  - " + "\n  - ".join(problems))
     return {**env, "TEACHING_AGENT_MODE": "production", "TA_COURSES": LIVE_COURSE, "TA_VENDOR_CAPS": caps,
             "LLM_PROVIDER": "openai", "LLM_MODEL": environ["LLM_MODEL"].strip(),
-            "TTS_PROVIDER": "openai", "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
-            "IMAGE_INPUT_PRICE_PER_MTOK": environ.get("IMAGE_INPUT_PRICE_PER_MTOK", "").strip(),
-            "IMAGE_OUTPUT_PRICE_PER_MTOK": environ.get("IMAGE_OUTPUT_PRICE_PER_MTOK", "").strip(),
-            **{v: environ[v].strip() for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS)}}
+            "TTS_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
+            IMAGES_VAR: "true" if images else "false", "IMAGE_PROVIDER": "openai" if images else "mock",
+            **{v: environ.get(v, "").strip() if images else ""
+               for v in ("IMAGE_INPUT_PRICE_PER_MTOK", "IMAGE_OUTPUT_PRICE_PER_MTOK")},
+            **{v: environ[v].strip() if v in needed else "" for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS)}}
 
 
 def review_recipient(*, mock: bool, environ: dict[str, str]):
@@ -295,6 +306,7 @@ class Run:
     mock: bool
     max_cost: float
     fail_after: str | None = None
+    pictures: bool = True  # the run generates images (AI_IMAGE_GENERATION_ENABLED)
     language: str | None = None  # the assignment's teaching language (--assignment-language); None: the lesson run
     build: bool = True  # build the image from the checkout (--no-build: use teaching-agent:local as it is)
     keys: Keys | None = None
@@ -500,13 +512,14 @@ def image_accounting(counters: dict[str, tuple[int, int]]) -> dict:
             "usage_missing": sum(1 for s in settled if s["cost_source"] == "estimate")}
 
 
-def assert_ledger(spend: dict, *, mock: bool) -> None:
+def assert_ledger(spend: dict, *, mock: bool, pictures: bool = True) -> None:
+    """`pictures`: the run generates images. When it does not, its ledger must hold none."""
     assert spend["entries_still_reserved"] == 0, spend
     assert spend["attempts_outside_the_cap"] == 0, spend
     assert spend["unpriced_attempts"] == 0, spend
     assert spend["total_usd"] <= spend["ceiling_usd"] + 1e-9, spend
     assert spend["total_usd"] > 0, spend  # paid work was charged to the cap
-    expected = {"llm", "tts", "image", "search"}
+    expected = {"llm", "tts", "search"} | ({"image"} if pictures else set())
     assert expected <= set(spend["by_capability"]), spend
     # LLM usage is reconciled from the reported tokens (priced as the configured model, also when the reply names a
     # dated snapshot of it): an attempt left at its upper-bound reservation is only one whose usage never came back.
@@ -516,8 +529,8 @@ def assert_ledger(spend: dict, *, mock: bool) -> None:
     assert images["overruns"] == 0, f"an image cost more than its reservation (raise IMAGE_PRICE_PER_IMAGE): {images}"
     assert images["usage_missing"] == 0, f"an image was settled without usable usage: {images}"
     assert images["unknown"] == 0, f"an image was sent but never answered, its real cost unknown: {images}"
-    assert images["attempts"] <= images["run_cap"], images
-    if not mock:  # the reservation is checked against at least one image's reported output tokens
+    assert images["attempts"] <= (images["run_cap"] if pictures else 0), images
+    if pictures and not mock:  # the reservation is checked against at least one image's reported output tokens
         assert images["with_output_tokens"] >= 1, f"no image reported its output tokens: {images}"
     llm = spend["by_capability"]["llm"]["sources"]
     assert llm.get("priced", 0) > 0 and llm.get("priced", 0) >= llm.get("estimate", 0), spend
@@ -1065,9 +1078,10 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         assert videos, {a["type"] for a in artifacts}
         video_id = videos[-1]["artifact_id"]
         images = [a["artifact_id"] for a in artifacts if a["type"] == "IMAGE_ASSET"]
-        assert images, {a["type"] for a in artifacts}
+        assert bool(images) == run.pictures, {a["type"] for a in artifacts}
         assert c.get(f"/lessons/{task_id}/reading", headers=me).status_code == 409
-        assert c.get(f"/artifacts/{images[0]}/content", headers=me).status_code == 409
+        if images:
+            assert c.get(f"/artifacts/{images[0]}/content", headers=me).status_code == 409
         assert c.post(f"/lessons/{task_id}/teaching-session", json={}, headers=me).status_code == 409
         stop_if(run, "lesson")
 
@@ -1094,7 +1108,7 @@ def flow(run: Run, environment: dict[str, str]) -> None:
                 assert fetched.status_code == 200, f"the teacher's image fetch answered {fetched.status_code}"
                 kind = fetched.headers.get("content-type", "").split(";")[0].strip()
                 pictures[f"images/{artifact_id}.{IMAGE_SUFFIXES.get(kind, 'bin')}"] = fetched.content
-            assert pictures, "the teacher could fetch none of the lesson's images"
+            assert pictures or not run.pictures, "the teacher could fetch none of the lesson's images"
             approved = c.post(f"/classes/{class_id}/lessons/{task_id}/approve",
                               json={"note": "Approved by the live smoke run; human review follows"}, headers=teacher)
             assert approved.status_code == 200, run.keys.redact(approved.text)
@@ -1131,11 +1145,12 @@ def flow(run: Run, environment: dict[str, str]) -> None:
         # learner (app/services/artifact_content.py, BLOCKED): its content route answers 404 as for any blocked type.
         assert c.get(f"/artifacts/{video_id}/content", headers=me).status_code == 404
         served = [i for i in images if c.get(f"/artifacts/{i}/content", headers=me).status_code == 200]
-        assert served, "no servable artifact content came back through the API"
+        assert served or not run.pictures, "no servable artifact content came back through the API"
         duration = video_duration(video_id)
         assert duration > 0, duration
         assert c.get(f"/tasks/{task_id}", headers=other).status_code == 404
-        assert c.get(f"/artifacts/{served[0]}/content", headers=other).status_code == 404
+        if served:
+            assert c.get(f"/artifacts/{served[0]}/content", headers=other).status_code == 404
         run.report["lesson"]["video_seconds"] = duration
         stop_if(run, "review")
 
@@ -1202,7 +1217,7 @@ def flow(run: Run, environment: dict[str, str]) -> None:
                        "review_bundle": run.bundle})
     if run.mock:  # the evidence that a rehearsal paid nobody: every attempt went to a mock provider
         assert spend["providers"] and all("mock" in p for p in spend["providers"]), spend["providers"]
-    assert_ledger(spend, mock=run.mock)
+    assert_ledger(spend, mock=run.mock, pictures=run.pictures)
     scan_everything(run, "after the deletion")
 
 
@@ -1256,6 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run.max_cost = ceiling(args.max_cost, run.language)
             check_approval(mock=args.mock, language=run.language, phrase=args.approve_paid_run)
+            run.pictures = images_enabled(mock=args.mock, environ=dict(os.environ))
             environment = stack_environment(mock=args.mock, max_cost=run.max_cost, environ=dict(os.environ),
                                             language=run.language)
             run.review_key, run.review_private_key = review_recipient(mock=args.mock, environ=dict(os.environ))

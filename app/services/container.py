@@ -52,6 +52,7 @@ from app.providers.image.base import ImageGenerationProvider
 from app.providers.image.mock import MockImageGenerationProvider
 from app.providers.image.openai import OpenAIImageGenerationProvider
 from app.providers.image_search.base import ImageSearchProvider
+from app.providers.image_search.library import LibraryError, LibraryImageSearchProvider
 from app.providers.image_search.mock import MockImageSearchProvider
 from app.providers.llm.anthropic import AnthropicLLMProvider
 from app.providers.llm.base import LLMProvider
@@ -99,7 +100,7 @@ from app.runtime.workflow.engine import WorkflowEngine
 from app.runtime.workflows.curriculum_planning import curriculum_template
 from app.runtime.workflows.lesson_evaluation import evaluation_template
 from app.runtime.workflows.lesson_generation import LessonWorkflowOptions, lesson_template
-from app.schemas.common import utcnow
+from app.schemas.common import RetryPolicy, utcnow
 from app.schemas.presentation import PresentationConfig
 from app.schemas.providers import Capability
 from app.schemas.workflow import RevisionPolicy
@@ -186,6 +187,7 @@ from app.tools.research.rank import RankSourcesTool
 from app.tools.assessment.tools import AssessmentGradeTool
 from app.tools.teaching.grounding import TeachingGroundingTool
 from app.tools.visual.assets import ImageAssetTool
+from app.tools.visual.downloads import ImageDownloadCache
 from app.tools.visual.generate import ImageGenerationTool
 from app.tools.visual.search import ImageFetchTool, ImageSearchTool
 from app.tools.visual.selection import ImageSelectionTool
@@ -284,6 +286,19 @@ def _tavily_search(settings: Settings) -> SearchProvider:
     return TavilySearchProvider(http, search_depth=p.search_depth, include_raw_content=p.search_include_raw_content)
 
 
+def _image_library(settings: Settings) -> ImageSearchProvider:
+    p = settings.providers
+    if p.image_library_dir is None:
+        raise ConfigError("IMAGE_SEARCH_PROVIDER='library' needs IMAGE_LIBRARY_DIR")
+    hosts = p.library_hosts()
+    try:
+        http = (_http(settings, Capability.IMAGE_SEARCH, "library", f"https://{hosts[0]}", {}, "", "")
+                if hosts else None)
+        return LibraryImageSearchProvider(p.image_library_dir, http=http, hosts=hosts)
+    except LibraryError as exc:
+        raise ConfigError(f"IMAGE_LIBRARY_DIR: {exc}") from None
+
+
 VIDEO_CONNECT_TIMEOUT_SECONDS = 10.0
 
 
@@ -308,7 +323,8 @@ PROVIDER_FACTORIES = {
     Capability.TTS: {"mock": lambda settings: MockTTSProvider(), "openai": _openai_tts},
     Capability.IMAGE: {"mock": lambda settings: MockImageGenerationProvider(), "openai": _openai_image},
     Capability.IMAGE_SEARCH: {
-        "mock": lambda settings: MockImageSearchProvider(settings.corpus_dir / "image_catalog.json")},
+        "mock": lambda settings: MockImageSearchProvider(settings.corpus_dir / "image_catalog.json"),
+        "library": _image_library},
     Capability.SEARCH: {
         "mock": lambda settings: MockSearchProvider(settings.corpus_dir / "web_corpus.json"), "tavily": _tavily_search},
     Capability.VIDEO_GENERATION: {"mock": lambda settings: MockVideoGenerationProvider(), "minimax": _minimax_video},
@@ -523,7 +539,8 @@ def build_container(
     # The research cache is always in the database, SQLite included: the worker (which searches) and the API (which
     # deletes a learner's data) are separate processes there too.
     cache_store = SqlResearchCacheStore(sessions, clock)
-    research_cache = SharedResearchCache(cache_store) if settings.research_cache else None
+    research_cache = (SharedResearchCache(cache_store, ttl=timedelta(hours=settings.research_cache_ttl_hours))
+                      if settings.research_cache else None)
     task_repo = SqlTaskRepository(sessions, clock)
     spend = SqlSpendRepository(sessions, clock)  # the durable spend ledger and budget counters
     budgets = settings.budget_defaults()
@@ -591,7 +608,9 @@ def build_container(
     for tool in (
         SearchTool(search, cache=research_cache,
                    include_domains=settings.providers.include_domains(),
-                   exclude_domains=settings.providers.exclude_domains()),
+                   exclude_domains=settings.providers.exclude_domains(), retry=RetryPolicy(max_attempts=1),
+                   timeout_seconds=sum(providers.invoker.policy(Capability.SEARCH).deadline_seconds()
+                                       for _ in search.providers) + 5.0),
         RankSourcesTool(HeuristicRanker()),
         RetrievalTool(retriever),
         ConceptMapTool(retriever),
@@ -616,9 +635,10 @@ def build_container(
         StoreArtifactsTool(artifacts),
         ReadArtifactsTool(artifacts),
         ImageSearchTool(image_search),
-        ImageFetchTool(image_search, artifacts),
+        ImageFetchTool(image_search, artifacts, ImageDownloadCache(object_store)),
         ImageSelectionTool(),
-        ImageGenerationTool(image_generation, artifacts),
+        ImageGenerationTool(image_generation, artifacts,
+                            enabled=settings.providers.ai_image_generation_enabled),
         ImageValidationTool(artifacts),
         ImageAssetTool(artifacts),
         SlidePlanValidationTool(),

@@ -100,6 +100,7 @@ class ProviderRequestRecord(Schema):
     audio_seconds: float | None = None
     image_count: int | None = None
     result_count: int | None = None
+    search_credits: float | None = None
     video_seconds: float | None = None  # generated video seconds
     estimated_cost_usd: float | None = None  # from configured pricing
     actual_cost_usd: float | None = None  # reported by the provider

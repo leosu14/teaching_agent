@@ -26,6 +26,8 @@ from app.schemas.visual import (
     aspect_value,
 )
 from app.tools.base import Tool, ToolError, ToolTransientError
+from app.tools.visual.downloads import CachedDownload, ImageDownloadCache, download_key
+from app.utils.flights import Flights
 
 
 def image_id_for(provider: str, provider_image_id: str) -> str:
@@ -105,22 +107,38 @@ class ImageFetchTool(Tool[ImageFetchRequest, FetchedImage]):
     timeout_seconds = 30.0
     retry = RetryPolicy(max_attempts=3, backoff_seconds=0.2)
 
-    def __init__(self, provider: ImageSearchProvider, artifacts: ArtifactService) -> None:
+    def __init__(self, provider: ImageSearchProvider, artifacts: ArtifactService,
+                 cache: ImageDownloadCache | None = None) -> None:
         self._provider = provider
         self._artifacts = artifacts
+        self._cache = cache
+        self._flights = Flights()
 
     async def run(self, data: ImageFetchRequest, scope: ExecutionScope) -> FetchedImage:
         result = data.result
         if result.provider != self._provider.name:
             raise ToolError(f"image {result.image_id} comes from provider '{result.provider}', "
                             f"not '{self._provider.name}'")
-        try:
+        key = download_key(result)
+
+        async def answer() -> CachedDownload:
+            kept = self._cache.get(key) if self._cache is not None else None
+            if kept is not None:
+                return CachedDownload(image=kept, hit=True)
             image = await self._provider.download(result.provider_image_id, result.url)
+            if self._cache is not None and image.content and image.cacheable:
+                self._cache.put(key, image, result)
+            return CachedDownload(image=image, hit=False)
+
+        try:
+            fetched, waited = await self._flights.once(key, answer)
         except (ProviderError, ConnectionError, OSError) as exc:
             raise _provider_error(self._provider.name, exc) from exc
+        image = fetched.image
         if not image.content:
             raise ToolError(f"image {result.image_id} downloaded empty")
         obj = self._artifacts.put_object(image.content, image.media_type)
         scope.usage.record_service(service=f"image_fetch:{self._provider.name}", results=1,
+                                   cache_hit=fetched.hit or waited,
                                    units={"bytes": obj.size_bytes})
         return FetchedImage(image_id=result.image_id, object=obj)

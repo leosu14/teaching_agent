@@ -45,6 +45,7 @@ class BudgetDefaults(Schema):
     estimate charged) `reservation_grace_seconds` after its attempt's timeout."""
 
     task: TaskBudget = Field(default_factory=TaskBudget)
+    generated_images: bool = True  # False (AI images off): no task may generate one, whatever its own budget says
     session: TaskBudget = Field(default_factory=TaskBudget)
     attempt: TaskBudget = Field(default_factory=TaskBudget)
     learner_daily: TaskBudget | None = None
@@ -57,7 +58,8 @@ class BudgetDefaults(Schema):
     def for_task(self, metadata: dict) -> TaskBudget:
         """A task's effective budget: its own (production runs keep it in the metadata), else the default task budget.
         The one budget both the spend ledger enforces and the workflow's planners plan within."""
-        return TaskBudget.of(metadata) or self.task
+        budget = TaskBudget.of(metadata) or self.task
+        return budget if self.generated_images else budget.model_copy(update={"max_generated_images": 0})
 
 
 class TaskUsage(Schema):
@@ -71,6 +73,7 @@ class TaskUsage(Schema):
     input_tokens: int = 0
     output_tokens: int = 0
     search_requests: int = 0
+    search_credits: float = 0.0  # as the vendor reported them (Tavily); a search served from the cache uses none
     image_generations: int = 0
     image_searches: int = 0
     tts_requests: int = 0
@@ -105,6 +108,7 @@ class TaskUsage(Schema):
                 continue
             usage.input_tokens += r.input_tokens or 0
             usage.output_tokens += r.output_tokens or 0
+            usage.search_credits = round(usage.search_credits + (r.search_credits or 0.0), 3)
             if capability == Capability.TTS:
                 usage.tts_characters += r.characters or 0
                 usage.tts_seconds = round(usage.tts_seconds + (r.audio_seconds or 0.0), 3)

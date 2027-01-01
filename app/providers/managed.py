@@ -412,15 +412,20 @@ class ManagedSearchProvider(_Delegating, SearchProvider):
         return list(self._chain.providers)
 
     async def search(self, request: ProviderSearchRequest) -> SearchPage:
+        price = priced(1, self.price_per_request)
+
         def usage(p: SearchProvider, page: SearchPage, request_id: str) -> ProviderUsage:
+            # A request that used more credits than it is priced at is charged for all of them (`spend.overrun`).
+            units = max(1.0, (page.usage.credits or 0.0) / p.credits_per_request)
+            cost = priced(units, self.price_per_request)
             return ProviderUsage(provider=p.name, capability=Capability.SEARCH, operation="search",
                                  request_id=request_id, result_count=len(page.hits),
-                                 actual_cost=at_least_priced(page.usage.cost_usd, priced(1, self.price_per_request)),
-                                 estimated_cost=priced(1, self.price_per_request),
+                                 search_credits=page.usage.credits,
+                                 actual_cost=at_least_priced(page.usage.cost_usd, cost), estimated_cost=cost,
                                  currency=_currency(page.usage.cost_usd, self.price_per_request))
 
         provider, page = await self._chain.run("search", lambda p: p.search(request), usage,
-                                               estimate=Estimate(cost_usd=priced(1, self.price_per_request)))
+                                               estimate=Estimate(cost_usd=price))
         return page.model_copy(update={"provider": provider.name})
 
 

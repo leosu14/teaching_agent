@@ -100,7 +100,7 @@ def test_required_capabilities_follow_the_workflow_and_the_image_budget() -> Non
     assert required_capabilities(PROVIDER_CAPABILITIES, no_images) == {
         Capability.LLM, Capability.SEARCH, Capability.IMAGE_SEARCH, Capability.TTS}
     _, warnings = production_readiness(real(), {Capability.IMAGE_SEARCH})
-    assert any("no real image search adapter" in w for w in warnings)
+    assert any("mock image catalog" in w for w in warnings)
 
 
 def test_budget_is_read_back_from_task_metadata() -> None:

@@ -73,7 +73,8 @@ They are validated when the container is built; errors say what to fix.
 | `TA_RESEARCH_MAX_RESULTS` | `5` | Results requested per search query |
 | `TA_RESEARCH_MAX_SOURCES` | `6` | Sources kept after ranking |
 | `TA_RESEARCH_MIN_RELIABILITY` | `0.5` | Sources rated below this are rejected (the reason is kept in the bundle) |
-| `TA_RESEARCH_CACHE` | `true` | Cache of search results, per learner, 7 days (shared by every process on PostgreSQL) |
+| `TA_RESEARCH_CACHE` | `true` | Cache of search results, per learner (shared by every process on PostgreSQL) |
+| `TA_RESEARCH_CACHE_TTL_HOURS` | `168` | How long a search result is reused, at most 168 (7 days, what docs/privacy.md promises). A shorter value applies to results stored from then on |
 | `TA_VISUAL_FAILURE_POLICY` | `fail` | When a required visual cannot be produced: `fail` the lesson task, or `continue` with a warning. Optional visuals never stop a lesson |
 | `TA_VISUAL_MAX_PER_LESSON` | `6` | Most visuals the visual planner may propose (`0` disables visuals) |
 | `TA_VISUAL_MAX_CANDIDATES` | `3` | Searched candidates fetched and validated per visual before falling back or giving up |
@@ -135,13 +136,15 @@ are no longer read (they only ever accepted the mocks).
 | `TTS_API_KEY` / `TTS_MODEL` / `TTS_BASE_URL` | `OPENAI_API_KEY` / `gpt-4o-mini-tts` / OpenAI | Speech credentials, model and endpoint |
 | `TTS_LANGUAGES` | `en-US,en-GB,es-ES,es-MX,fr-FR,de-DE,zh-CN` | Languages the real TTS voices are offered in |
 | `TTS_PRICE_PER_MCHAR` | none | USD per million characters synthesized (any provider of the chain); reserved before each request from its characters. Under the run-wide cap only a model billed per character is accepted (OpenAI `tts-1`, `tts-1-hd`). Without it the cost is unknown |
+| `AI_IMAGE_GENERATION_ENABLED` | `false` | AI-generated images. While `false`, `IMAGE_PROVIDER` and its fallback are ignored (no adapter is built, no key is needed), `image.generate` refuses, `MAX_GENERATED_IMAGES` counts as 0 for every task, a stored budget included, and a picture that cannot be found never fails a lesson |
 | `IMAGE_PROVIDER` / `IMAGE_FALLBACK_PROVIDER` | `mock` / none | `mock` or `openai` (`/images/generations`). Only generated visuals use it: the VisualAgent policy keeps photos and maps searched |
 | `IMAGE_API_KEY` / `IMAGE_MODEL` / `IMAGE_BASE_URL` | `OPENAI_API_KEY` / `gpt-image-1` / OpenAI | Image generation credentials, model and endpoint. The default `gpt-image-1` was shut down by OpenAI on 2026-10-23 (and `gpt-image-1-mini` on 2026-12-01; https://developers.openai.com/api/docs/deprecations): set `IMAGE_MODEL` explicitly to a current `gpt-image*` model, e.g. `gpt-image-2.6-sunburst` |
 | `IMAGE_QUALITY` / `IMAGE_SIZE` | none | The quality (`low`/`medium`/`high` for GPT image models, `standard`/`hd` for DALL·E 3) and size (`WxH`, one the model generates) every OpenAI image is generated at, then cropped and resized; unset: the vendor's default quality and the size closest to each image's aspect ratio. Both required under the run-wide cap |
 | `IMAGE_PRICE_PER_IMAGE` | none | USD per generated image at `IMAGE_QUALITY` and `IMAGE_SIZE` (any provider of the chain); reserved before each generation. Without it the cost is unknown. With `IMAGE_OUTPUT_PRICE_PER_MTOK` (GPT image models) it is only the pre-call reservation of one image's output, an estimate |
 | `IMAGE_INPUT_PRICE_PER_MTOK` | none | USD per million prompt text input tokens (GPT image models bill the prompt too; required for them under the run-wide cap), reserved at the prompt's UTF-8 bytes |
 | `IMAGE_OUTPUT_PRICE_PER_MTOK` | none | USD per million image output tokens (GPT image models; required for them under the run-wide cap). Each image is charged the greater of its reservation and its reported output and input tokens at these prices; usage without a valid `output_tokens` is charged the whole reservation (`spend.usage_missing`), a cost above the reservation in full (`spend.overrun`) |
-| `IMAGE_SEARCH_PROVIDER` | `mock` | Image search (only the mock catalogue in this release) |
+| `IMAGE_SEARCH_PROVIDER` | `mock` | `mock` or `library` (your own licensed images: [production](production.md#image-library)) |
+| `IMAGE_LIBRARY_DIR` / `IMAGE_LIBRARY_HOSTS` | none | The library's directory (required for `library`), and the only hosts its `url` entries may be downloaded from (comma-separated exact names, https) |
 | `SEARCH_PROVIDER` / `SEARCH_FALLBACK_PROVIDER` | `mock` / none | `mock` or `tavily` |
 | `SEARCH_API_KEY` / `SEARCH_BASE_URL` | `TAVILY_API_KEY` / `https://api.tavily.com` | Web search credentials and endpoint |
 | `SEARCH_DEPTH` / `SEARCH_INCLUDE_RAW_CONTENT` | `basic` / `true` | Tavily search depth; fetch page text so evidence quotes can be checked against it |

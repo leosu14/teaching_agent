@@ -44,6 +44,7 @@ from app.schemas.visual import (
     VisualRequirement,
     VisualResult,
     VisualType,
+    aspect_matches,
     aspect_value,
 )
 from app.tools.base import ToolError, ToolNotFound, ToolPermissionError
@@ -96,7 +97,8 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
 
     async def plan(self, data: VisualRequest, ctx: AgentContext, brief: VisualBrief | None = None) -> VisualPlan:
         brief = brief or build_brief(data)
-        if data.max_visuals == 0:
+        no_source = data.max_searched_images == 0 and data.max_generated_images == 0
+        if data.max_visuals == 0 or no_source:  # nothing to plan: no model call either
             proposal = VisualPlanProposal(rationale="Visuals are disabled for this lesson.")
         else:
             proposal = await self.generate(brief.planning, ctx, source=brief, output_model=VisualPlanProposal)
@@ -108,7 +110,10 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
             base = f"v{r.lesson_section_id.removeprefix('s')}_{r.visual_type.value}"
             taken = {q.visual_id for q in requirements}
             visual_id = next(v for v in (base, *(f"{base}_{n}" for n in range(2, 100))) if v not in taken)
-            requirements.append(VisualRequirement(**r.model_dump(exclude={"lesson_section_id"}), visual_id=visual_id,
+            # Without generation a picture exists only if the library holds one: its absence never fails a lesson.
+            required = r.required and data.max_generated_images != 0
+            requirements.append(VisualRequirement(**r.model_dump(exclude={"lesson_section_id", "required"}),
+                                                  required=required, visual_id=visual_id,
                                                   lesson_section_id=brief.sections[r.lesson_section_id]))
         return VisualPlan(plan_id=plan_id_for(data.lesson, proposal), lesson_title=brief.planning.lesson_title or "",
                           requirements=requirements, rationale=proposal.rationale)
@@ -269,9 +274,12 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
                 continue
             assert isinstance(fetched, FetchedImage)
             attribution = c.attribution()
+            # A found image keeps its own shape (slides fit it without cropping or stretching); one that claims the
+            # requested shape must really have it.
+            aspect = req.aspect_ratio if aspect_matches(c.width, c.height, req.aspect_ratio) else None
             report = await self._validate(req, ImageValidationRequest(
                 object=fetched.object, declared_width=c.width, declared_height=c.height, declared_format=c.format,
-                expected_aspect_ratio=req.aspect_ratio, attribution=attribution,
+                expected_aspect_ratio=aspect, attribution=attribution,
                 attribution_required=req.attribution_required, origin="search",
             ), ctx, attempts, source="search", image_id=c.image_id)
             if report is None:
@@ -288,7 +296,7 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
                                           rejected=list(rejected)),
                 validation=report,
             )
-            ref = await self._create(req, asset, plan_artifact_id, ctx, attempts, isolation)
+            ref = await self._create(req, asset, plan_artifact_id, ctx, attempts, isolation, aspect)
             if ref is not None:
                 return ref
             rejected.append({"image_id": c.image_id, "stage": "store", "reason": attempts[-1].message})
@@ -329,7 +337,7 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
             width=report.measured.width, height=report.measured.height, format=report.measured.media_type,
             attribution=generated.metadata, validation=report,
         )
-        return await self._create(req, asset, plan_artifact_id, ctx, attempts, isolation)
+        return await self._create(req, asset, plan_artifact_id, ctx, attempts, isolation, req.aspect_ratio)
 
     async def _validate(self, req: VisualRequirement, payload: ImageValidationRequest, ctx: AgentContext,
                         attempts: list[VisualAttempt], *, source: str, image_id: str) -> ImageValidationReport | None:
@@ -349,7 +357,8 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
 
     async def _create(self, req: VisualRequirement, asset: ImageAsset, plan_artifact_id: str, ctx: AgentContext,
                       attempts: list[VisualAttempt],
-                      isolation: VisualBrief | None) -> tuple[VisualAssetRef, Artifact] | None:
+                      isolation: VisualBrief | None,
+                      aspect_ratio: str | None) -> tuple[VisualAssetRef, Artifact] | None:
         source = "search" if asset.origin == "search" else "generate"
         name = f"image_{req.visual_id}"
         if isolation is not None:  # marked only if its whole learner-visible record, marker included, is answer-free
@@ -358,7 +367,7 @@ class VisualAgent(Agent[VisualRequest, VisualResult]):
                 asset = marked
         artifact = await self._tool("image.create_asset", ImageAssetRequest(
             name=name, asset=asset, attribution_required=req.attribution_required,
-            expected_aspect_ratio=req.aspect_ratio, parent_ids=[plan_artifact_id],
+            expected_aspect_ratio=aspect_ratio, parent_ids=[plan_artifact_id],
         ), ctx, attempts, source=source, stage="store", image_id=asset.asset_id)
         if artifact is None:
             if attempts[-1].errors:

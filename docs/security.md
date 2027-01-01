@@ -345,8 +345,12 @@ and `tests/e2e/test_learner_deletion_api.py` checks each case leaves the learner
 - **The research cache is per learner** (issue #66, decision A2). Search queries can come from a learner's own
   lesson request, so an entry is stored and found under that learner only, never served to another learner; a search
   made for no learner's lesson task is not cached. Its rows are erased with the learner (a write for a lesson task
-  that is gone is refused inside its transaction, as every learner write is), and expire after 7 days anyway
+  that is gone is refused inside its transaction, as every learner write is), and expire after at most 7 days anyway
   (`tests/unit/test_shared_state.py`, `tests/postgres/test_shared_state_postgres.py`).
+
+- **Downloaded library images are shared by every lesson**, because nothing in an entry comes from a lesson: it holds a
+  public image's bytes, source and licence, and is found only by that exact image, never by a query
+  (`app/tools/visual/downloads.py`). A generated image, whose prompt comes from a lesson, is never kept there.
 
 ## Learner-facing responses
 

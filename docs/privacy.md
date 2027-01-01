@@ -43,9 +43,10 @@ Everything below is keyed by the learner id the gateway asserts (`X-Auth-Learner
 | Class assignments given to the learner: which assignment, their goal for it, when and how they got it (their goal itself is with the goals) | `assignment_learners` | |
 | Events outside a task that name the learner (goal created or changed, an assignment given to them) | `events` | |
 | Spend ledger: ids and amounts of paid provider calls | `spend_entries`, `spend_counters` | |
-| Research cache: web search results found for the learner's lessons, kept 7 days (the key is a hash of the query) | `research_cache` | |
+| Research cache: web search results found for the learner's lessons, kept at most 7 days (the key is a hash of the query) | `research_cache` | |
 
-Not learner data: `classes` and `class_assignments` (a teacher's: an assignment names no learner),
+Not learner data: the downloaded library images under `image-downloads/` (a public image with its source and licence;
+nothing says which lesson used it), `classes` and `class_assignments` (a teacher's: an assignment names no learner),
 `assessment_rubrics` (an author's), and the shared state's bookkeeping: `rate_limit_starts` and `rate_limit_slots`
 (a provider's request counts), `stream_slots` (an open stream's slot: a SHA-256 of the principal and an expiry,
 deleted when the stream closes or the slot expires). Nor are the six account tables (`users`, `user_identities`,

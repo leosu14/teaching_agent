@@ -276,8 +276,8 @@ after the job.
 
 **The ceiling.** `TA_BUDGET_TOTAL_MAX_COST_USD=max_cost_usd` (see [production](production.md#the-run-wide-cap)): every
 paid call of the run is reserved against that one cap before it is sent, and refused when it would pass it; the task,
-session, grading and daily USD budgets are set to the same amount, and the unit limits are small (one generated image,
-no image search, no generated video). Afterwards the script reads the ledger in PostgreSQL directly and fails unless
+session, grading and daily USD budgets are set to the same amount, and the unit limits are small (no generated
+image, or one with `AI_IMAGE_GENERATION_ENABLED=true`, no image search, no generated video). Afterwards the script reads the ledger in PostgreSQL directly and fails unless
 the run's total is at or under the ceiling, nothing is left reserved, every paid attempt was charged to the cap and
 none was unpriced. The report (`live-smoke-report.json`, a workflow artifact) gives the total and the cost by
 capability and source.
@@ -394,7 +394,10 @@ assumption, not a verified billed rate:
 Compare the run's report with the OpenAI usage dashboard after a run; if the dashboard shows a higher rate than
 the one configured, raise the configured price to it.
 
-The run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
+Images are generated only when the `staging` variable `AI_IMAGE_GENERATION_ENABLED` is `true`. By default none is: the
+`IMAGE_*` variables are then not needed, the lesson has no pictures, and the run fails if the ledger holds an image.
+
+With images on, the run also caps its image-generation attempts at 6 (`TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES`, set by the script),
 reserved before each like the dollar ceiling. The report's `spend.images` lists each settled image's reservation,
 charge, reported output tokens and cost source; the run fails when an image cost more than its reservation
 (`overruns`), came back without usable usage (`usage_missing`), or was sent and never answered (`unknown`: charged
@@ -506,7 +509,7 @@ database's (above, "Time and leases"). No Redis or other service is needed.
 |---|---|---|
 | Rate limiter: `<CAP>_REQUESTS_PER_MINUTE` (a 60 s window of admitted starts) and `<CAP>_MAX_CONCURRENCY` (slots held as leases of `TA_RATE_LIMIT_SLOT_TTL_SECONDS`, 30 s, renewed every third of it while the request runs) per capability and provider | `rate_limit_starts`, `rate_limit_slots` | **Fails closed** (D3): the request is not sent and nothing is reserved; it fails as `RateLimiterUnavailable` (retryable, so the task retries or goes `BLOCKED` like any provider outage), with `provider.request_failed` (`reason: rate_limiter_unavailable`) and the log line "provider rate limiter unavailable: no rate-limit decision could be made; the request is not sent". An admission waits at most 5 s on a lock or a statement. |
 | Stream caps (`TA_STREAM_MAX_PER_PRINCIPAL`, `TA_STREAM_MAX_STREAMS`) | `stream_slots` (a hash of the principal and an expiry) | A stream that cannot get a decision is refused with `503`; a stream whose renew fails, or finds its slot gone, stops as on access loss (the client reconnects). |
-| Research cache (`TA_RESEARCH_CACHE`): web search results per learner for 7 days | `research_cache` | A failed read is a miss (the search runs, rate-limited and budgeted); a failed write is not cached. |
+| Research cache (`TA_RESEARCH_CACHE`): web search results per learner for at most 7 days | `research_cache` | A failed read is a miss (the search runs, rate-limited and budgeted); a failed write is not cached. |
 
 A process that dies keeps its rate-limit slots and stream slots only until their TTL: the next admission deletes
 expired rows before it counts, and the sweeper (`python -m app.services.worker --sweep`, and every

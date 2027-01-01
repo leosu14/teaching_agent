@@ -12,7 +12,7 @@ from __future__ import annotations
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.config.providers import KNOWN_PROVIDERS, MOCK, ProviderSettings
+from app.config.providers import KNOWN_PROVIDERS, LIBRARY, MOCK, ProviderSettings
 from app.schemas.providers import Capability
 from app.schemas.usage import TaskBudget
 
@@ -32,8 +32,8 @@ class ProductionSettings(BaseSettings):
     max_llm_tokens: int = Field(default=600_000, ge=1)
     max_search_requests: int = Field(default=20, ge=0)
     max_generated_images: int = Field(default=4, ge=0)
-    # No real image search adapter exists yet (searched images come from the local catalog), so production visual
-    # plans use generated visuals only unless this is raised explicitly.
+    # Images a production lesson may take from the image search. 0 on the mock catalogue; with
+    # IMAGE_SEARCH_PROVIDER=library and no explicit value, TA_VISUAL_MAX_PER_LESSON (Settings.task_budget).
     max_searched_images: int = Field(default=0, ge=0)
     max_tts_characters: int = Field(default=30_000, ge=1)
     max_tts_seconds: float = Field(default=1800.0, gt=0)
@@ -92,10 +92,10 @@ def production_readiness(providers: ProviderSettings, required: set[Capability])
         real = sorted(p for p in KNOWN_PROVIDERS[capability] if p != MOCK)
         provider = providers.primary(capability)
         if capability == Capability.IMAGE_SEARCH:
-            # No real image search adapter exists yet: the local catalog is the only source, said out loud.
-            warnings.append("searched images come from the local image catalog (TA_CORPUS_DIR/image_catalog.json): "
-                            "there is no real image search adapter yet; set MAX_SEARCHED_IMAGES=0 to plan generated "
-                            "visuals only")
+            if provider != LIBRARY:
+                warnings.append("searched images come from the mock image catalog (TA_CORPUS_DIR/image_catalog.json), "
+                                "which draws placeholders: set IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR, or "
+                                "MAX_SEARCHED_IMAGES=0")
             continue
         if not provider or (provider == MOCK and var.lower() not in providers.model_fields_set):
             problems.append(f"the workflow needs a provider for {capability.value}: set {var} (one of {real})"

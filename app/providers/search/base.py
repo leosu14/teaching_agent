@@ -45,6 +45,7 @@ class SearchUsage(Schema):
 
     requests: int = Field(default=1, ge=0)
     results: int = Field(default=0, ge=0)
+    credits: float | None = Field(default=None, ge=0)  # vendor credits, when the provider reports them
     cost_usd: float | None = None
 
 
@@ -57,6 +58,8 @@ class SearchPage(Schema):
 class SearchProvider(Provider, ABC):
     capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.SEARCH})
     supports_domain_filter: ClassVar[bool] = False  # when False, the search tool filters results by host itself
+
+    credits_per_request: float = 1.0  # the credits one request is priced at (SEARCH_PRICE_PER_REQUEST)
 
     @abstractmethod
     async def search(self, request: ProviderSearchRequest) -> SearchPage: ...

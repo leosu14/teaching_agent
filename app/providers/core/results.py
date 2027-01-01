@@ -25,13 +25,11 @@ because no provider used here offers idempotent requests.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Generic, Protocol, TypeVar
 
@@ -43,6 +41,7 @@ from app.schemas.common import ProviderRequestRecord
 from app.schemas.events import EventType
 from app.schemas.lease import LearnerDataGone, LeaseLost
 from app.schemas.providers import Capability
+from app.utils.flights import Flights
 from app.utils.object_uri import SCHEME, object_uri
 
 logger = logging.getLogger(__name__)
@@ -72,43 +71,6 @@ class ResultObjects(Protocol):
     def get_key(self, key: str) -> bytes | None: ...
 
     def delete(self, uri: str) -> None: ...
-
-
-@dataclass
-class _Flight:
-    """A request being answered, and how many callers are at it. `answer` serves the ones that waited even when it
-    could not be stored."""
-
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    callers: int = 0
-    answer: BaseModel | None = None
-
-
-class Flights:
-    """Lets one caller at a time make a request, in this process."""
-
-    def __init__(self) -> None:
-        self._flights: dict[tuple[asyncio.AbstractEventLoop, str], _Flight] = {}
-
-    def __len__(self) -> int:
-        return len(self._flights)
-
-    async def once(self, key: str, send: Callable[[], Awaitable[R]]) -> tuple[R, bool]:
-        """The answer `send` gets, and whether another caller got it: while one is sending, the others with the same
-        key wait for its answer; if it fails, the next of them sends."""
-        entry = (asyncio.get_running_loop(), key)
-        flight = self._flights.setdefault(entry, _Flight())
-        flight.callers += 1
-        try:
-            async with flight.lock:
-                if flight.answer is not None:
-                    return flight.answer, True
-                flight.answer = answer = await send()
-                return answer, False
-        finally:
-            flight.callers -= 1
-            if not flight.callers:
-                self._flights.pop(entry, None)
 
 
 class ProviderResults:
