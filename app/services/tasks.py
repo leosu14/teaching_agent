@@ -220,13 +220,15 @@ class TaskService:
 
     def _counted(self, kind: UsageKind, task_id: str, user_id: str):
         """Takes a place for the lesson or evaluation created in the block. It stays held until the task ends."""
-        return counted(self.plans, user_id, kind, task_id, task_id=task_id, settle=False)
+        return counted(self.plans, user_id, kind, task_id, task_id=task_id, settle=False,
+                       gone=lambda: not self._exists(task_id))
 
     def _recounted(self, task: Task):
-        """A failed lesson or evaluation gave its place back: resuming it takes one again (PlanAllowanceExhausted)."""
+        """A failed lesson or evaluation gave its place back, and so may one that was never run: running it takes one
+        again (PlanAllowanceExhausted). One that still has its place keeps it."""
         workflow = task.plan.workflow_id if task.plan is not None else LESSON_WORKFLOW  # failed before it was planned
         kind = {LESSON_WORKFLOW: UsageKind.LESSON, EVALUATION_WORKFLOW: UsageKind.EVALUATION}.get(workflow)
-        if task.status != TaskStatus.FAILED or kind is None or self.plans is None:
+        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None:
             return nullcontext()
         return self._counted(kind, task.task_id, self.plans.payer(task))
 
@@ -302,7 +304,8 @@ class TaskService:
 
     async def run(self, task_id: str) -> Task:
         """Execute a created task until it completes, waits, pauses or fails."""
-        return self._settled(await self._orchestrator.run(task_id))
+        with self._recounted(self._tasks.get(task_id)):
+            return self._settled(await self._orchestrator.run(task_id))
 
     async def submit_assessment_for(self, learner_id: str, task_id: str, answers: DiagnosticAnswers) -> Task:
         task = self._tasks.get(task_id)

@@ -20,7 +20,7 @@ from app.services.budgets import PlanAllowanceExhausted
 from app.services.container import build_container
 from app.services.learning_cycles import PLAN_FAILURE_MESSAGE
 from app.services.teaching import TeacherUnavailable
-from tests.conftest import LEARNER, add_demo_learner, evaluation_answers_for, run_lesson
+from tests.conftest import LEARNER, add_demo_learner, answers_for, evaluation_answers_for, run_lesson
 from tests.integration.test_resume import SimulatedCrash, crash_after
 from tests.learning_cycle_fixtures import LEARNER as CYCLE_LEARNER
 from tests.learning_cycle_fixtures import ScriptedLearner, answer
@@ -160,8 +160,10 @@ async def test_a_lesson_stopped_by_the_search_allowance_says_so_and_can_be_resum
     [error] = TaskView.of(lesson).errors
     assert error.category == "PlanAllowanceExhausted" and "this month's allowance of the plan" in error.message
     assert usage(c)["lessons"] == (0, 0) and usage(c)["searches"] == (2, 0)
+    lesson = await c.task_service.resume(lesson.task_id)  # it may not need a search any more; this one does
+    assert TaskView.of(lesson).errors[-1].category == "PlanAllowanceExhausted" and usage(c)["lessons"] == (0, 0)
     with pytest.raises(PlanAllowanceExhausted) as full:
-        await c.task_service.resume(lesson.task_id)
+        await run_lesson(c)
     assert full.value.allowance == Allowance.SEARCHES
     c.plans.set_plan(USER, "pro", source="admin")
     assert (await c.task_service.resume(lesson.task_id)).status == TaskStatus.COMPLETED
@@ -191,6 +193,58 @@ async def test_an_interrupted_lesson_holds_one_place_and_ends_with_one(make) -> 
     [task] = d.task_service.list_for_learner(LEARNER["learner_id"])
     assert (await d.task_service.resume(task.task_id)).status == TaskStatus.COMPLETED
     assert usage(d)["lessons"] == (1, 0) and states(d) == [("lesson", "used")]
+
+
+async def test_the_same_request_after_its_lesson_was_deleted_is_counted_again(make) -> None:
+    c = make(free={"lessons": 2})
+    ask = dict(request=LEARNER["request"], learner_id=LEARNER["learner_id"], user_id=USER, idempotency_key="k")
+    for used in (1, 2):
+        add_demo_learner(c)
+        task, _ = c.task_service.enqueue_task(**ask)
+        await c.task_worker.drain()
+        task = c.task_service.get(task.task_id)
+        while task.status == TaskStatus.WAITING:
+            task = await c.task_service.submit_assessment(task.task_id, answers_for(task))
+        assert task.status == TaskStatus.COMPLETED and usage(c)["lessons"] == (used, 0)
+        c.learner_deletion.delete(LEARNER["learner_id"])
+    add_demo_learner(c)
+    with pytest.raises(PlanAllowanceExhausted):
+        c.task_service.enqueue_task(**ask)
+
+
+async def test_cancelling_a_failed_lesson_does_not_take_its_place_again(make) -> None:
+    def broken(*args):
+        raise RuntimeError("the teacher model is broken")
+
+    c = make(llm=MockLLMProvider({**default_responders(), "teacher": broken}))
+    task = await run_lesson(c)
+    assert task.status == TaskStatus.FAILED and c.spend.entries(task_id=task.task_id)
+    assert c.task_service.cancel(task.task_id).status == TaskStatus.CANCELLED
+    assert usage(c)["lessons"] == (0, 0)
+
+
+async def test_a_lesson_that_was_never_queued_gives_its_place_back_and_running_it_takes_one(make, monkeypatch) -> None:
+    from app.schemas.common import utcnow
+
+    c = make(free={"lessons": 1})
+    add_demo_learner(c)
+    with monkeypatch.context() as m:
+        m.setattr(c.task_service, "_enqueue", lambda *a: (_ for _ in ()).throw(OSError("db")))
+        with pytest.raises(OSError):
+            c.task_service.enqueue_task(request=LEARNER["request"], learner_id=LEARNER["learner_id"], user_id=USER)
+    assert usage(c)["lessons"] == (0, 1)
+    later = make(free={"lessons": 1}, clock=lambda: utcnow() + timedelta(minutes=11))
+    later.task_worker.sweep()
+    assert usage(later)["lessons"] == (0, 0)
+    [stale] = later.task_service.list_for_learner(LEARNER["learner_id"])
+    other, _ = later.task_service.enqueue_task(request=LEARNER["request"], learner_id=LEARNER["learner_id"],
+                                               user_id=USER)
+    for again in (later.task_service.run, later.task_service.resume):
+        with pytest.raises(PlanAllowanceExhausted):
+            await again(stale.task_id)
+    later.task_service.cancel(other.task_id)
+    assert (await later.task_service.run(stale.task_id)).status == TaskStatus.WAITING
+    assert usage(later)["lessons"] == (0, 1)
 
 
 async def test_deleting_a_learners_data_keeps_the_usage_without_naming_them(make) -> None:
@@ -267,16 +321,41 @@ async def test_grading_that_fails_gives_the_action_back(teaching, monkeypatch) -
 async def test_a_graded_attempt_is_one_evaluation_of_the_account_that_asked_for_the_lesson(teaching) -> None:
     env = teaching(free={"tutoring_actions": 1})
     c = env.container
-    task = c.task_service.get(env.lesson_task)
-    c.assessment_service.register(RegisterAssessmentItem.model_validate({"item": {
-        "assessment_item_id": "i1", "lesson_id": env.lesson_task, "concept_id": "es.past_contrast", "prompt": "Ayer ...",
-        "expected_answer": "hablé", "response_type": "SHORT_TEXT", "language": "es"}}))
-    attempt = AttemptSubmission(learner_id=task.learner_id, answer="hablé", attempt_id="att-1")
+    attempt = register_item(env)
     await c.assessment_service.submit_attempt("i1", attempt)
     assert (await c.assessment_service.submit_attempt("i1", attempt)).replayed
     assert states(c, env.user) == [("evaluation", "used")]
     with pytest.raises(PlanAllowanceExhausted):
         await c.assessment_service.submit_attempt("i1", attempt.model_copy(update={"attempt_id": "att-2"}))
+
+
+def register_item(env) -> AttemptSubmission:
+    c = env.container
+    c.assessment_service.register(RegisterAssessmentItem.model_validate({"item": {
+        "assessment_item_id": "i1", "lesson_id": env.lesson_task, "concept_id": "es.past_contrast",
+        "prompt": "Ayer ...", "expected_answer": "hablé", "response_type": "SHORT_TEXT", "language": "es"}}))
+    return AttemptSubmission(learner_id=c.task_service.get(env.lesson_task).learner_id, answer="hablé",
+                             attempt_id="att-1")
+
+
+async def test_an_attempt_named_like_an_evaluation_is_counted_on_its_own(teaching) -> None:
+    env = teaching()
+    c, attempt = env.container, register_item(env)
+    evaluation = await c.task_service.start_evaluation(env.lesson_task, user_id=env.user)
+    await c.assessment_service.submit_attempt("i1", attempt.model_copy(update={"attempt_id": evaluation.task_id}))
+    assert usage(c, env.user)["tutoring_actions"] == (1, 1)
+
+
+async def test_an_answer_graded_before_a_failure_is_counted(teaching, monkeypatch) -> None:
+    env = teaching()
+    c, attempt = env.container, register_item(env)
+    with monkeypatch.context() as m:
+        m.setattr(c.assessment_service, "_publish", lambda *a: (_ for _ in ()).throw(OSError("store down")))
+        with pytest.raises(OSError):
+            await c.assessment_service.submit_attempt("i1", attempt)
+    assert usage(c, env.user)["tutoring_actions"] == (1, 0)
+    assert (await c.assessment_service.submit_attempt("i1", attempt)).replayed
+    assert usage(c, env.user)["tutoring_actions"] == (1, 0)
 
 
 @pytest.fixture

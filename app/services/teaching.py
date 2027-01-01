@@ -258,8 +258,8 @@ class TeachingSessionService:
         if data.kind == "answer":
             engine.require_answerable(session)
         ref = f"{session_id}:{data.client_turn_id or engine.answer_turn_id(session)}"
-        with (counted(self._plans, self._payer(session), UsageKind.TUTORING, ref) if data.kind != "stop"
-              else nullcontext()):  # stopping asks for no new work
+        with (counted(self._plans, self._payer(session), UsageKind.TUTORING, ref)
+              if self._plans is not None and data.kind != "stop" else nullcontext()):  # stopping asks for no new work
             change, stored = await self._record_input(session, data, digest)
         if stored is not None:
             return await self._replay(stored, digest)  # the same input, sent twice at once: applied once

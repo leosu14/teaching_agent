@@ -43,13 +43,14 @@ class PlanAllowanceExhausted(BudgetExhausted):
              Allowance.SPEECH: "speech characters", Allowance.SEARCHES: "web searches"}
 
     def __init__(self, allowance: Allowance, plan: PlanId, limit: int, resets_at: datetime, *,
-                 upgrade_available: bool) -> None:
+                 upgrade_available: bool, payer: str) -> None:
         super().__init__()
         self.allowance = allowance
         self.plan = plan
         self.limit = limit
         self.resets_at = resets_at
         self.upgrade_available = upgrade_available
+        self.payer = payer  # whose allowance it is: not always the caller's (a learner on a lesson someone asked for)
 
     def __str__(self) -> str:
         return (f"This month's {self.NAMES[self.allowance]} are used up ({self.limit} on the {self.plan.value.title()} "

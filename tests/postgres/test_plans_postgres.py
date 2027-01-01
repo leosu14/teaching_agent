@@ -63,7 +63,7 @@ def test_concurrent_first_requests_settlements_and_plan_changes(sessions, tmp_pa
     each(lambda i: plans.account("ana").user_id)  # one person, one account, one plan
     assert len(set(out)) == 1 and len(plans._repo.changes(out[0])) == 1
     event, _ = plans.hold("ana", UsageKind.LESSON, "t")
-    each(lambda i: plans._repo.finish(UsageState.USED if i % 2 else UsageState.RELEASED, event_id=event))
+    each(lambda i: plans._repo.finish(UsageState.USED if i % 2 else UsageState.RELEASED, event))
     lessons = plans.my_plan("ana").allowances[0]
     assert (lessons.used, lessons.reserved) == (1, 0)  # a release never undoes a use, in whatever order they come
     each(lambda i: plans.set_plan("ana", "pro" if i % 2 else "free", source="admin"))
