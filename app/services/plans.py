@@ -164,12 +164,15 @@ class PlanService:
         whether the work that an event already counted no longer exists (deleted with its learner's data): then doing
         it again is new work, and is counted again."""
         account = self.account(user_id)
-        event_id = stable_id("uevt", account.user_id, kind.value, ref)
-        state, n = self._repo.state(event_id), 1
-        while state == UsageState.USED and gone():
+        event_id, n = stable_id("uevt", account.user_id, kind.value, ref), 1
+        state = self._repo.state(event_id)
+        while state == UsageState.USED:  # the work's latest event; a further one only once the work is gone
             n += 1
-            event_id = stable_id("uevt", account.user_id, kind.value, ref, str(n))
-            state = self._repo.state(event_id)
+            later = stable_id("uevt", account.user_id, kind.value, ref, str(n))
+            found = self._repo.state(later)
+            if found is None and not gone():
+                break
+            event_id, state = later, found
         if state in (UsageState.HELD, UsageState.USED):
             return event_id, False
         if kind == UsageKind.LESSON and state is None:
