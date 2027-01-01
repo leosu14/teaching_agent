@@ -19,7 +19,7 @@ from app.storage.db import create_db, dispose
 from app.storage.identity import SqlIdentityRepository
 from app.storage.inventory import read_only, take_inventory
 from app.storage.migrate import StepBackRefused, alembic_config, current_revision, step_back, upgrade
-from tests.identity_fixtures import ACCOUNT_TABLES, NOW, T, add_existing_people, contents
+from tests.identity_fixtures import NEW_TABLES, NOW, T, add_existing_people, contents
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TA_TEST_POSTGRES_URL"),
                                 reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL identity tests")
@@ -111,7 +111,7 @@ def test_upgrade_step_back_and_drop_leave_the_existing_rows_as_they_were(fresh_d
         before = contents(conn)
     upgrade(fresh_db)
     after = read(fresh_db)[1]
-    assert {t: after.pop(t) for t in ACCOUNT_TABLES} == dict.fromkeys(ACCOUNT_TABLES, []) and after == before
+    assert {t: after.pop(t) for t in NEW_TABLES} == dict.fromkeys(NEW_TABLES, []) and after == before
     with engine.begin() as conn:
         conn.execute(insert(T["users"]).values(user_id="usr_1", status="active", created_at=NOW, updated_at=NOW))
     step_back(fresh_db, BEFORE_ACCOUNTS)

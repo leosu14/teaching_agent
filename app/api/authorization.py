@@ -1,8 +1,11 @@
 """The authorization boundary: every protected route depends on one of these before it calls a service.
 
-- `principal`: the request's authenticated principal (401 without one).
+- `principal`: the request's authenticated principal (401 without one), with the learner ids of its sign-in replaced
+  by the learner records of its own school (app/schemas/learner_record.py). So nothing below ever sees a record of
+  another school in the caller's scope, whatever ids the sign-in or the request names.
 - `access`: what the principal may do with a learner's data in this request (`Access.check`):
-  - a learner in the principal's own scope (the gateway's `X-Auth-Learners`): read and change;
+  - a learner in the principal's own scope (from the gateway's `X-Auth-Learners`): read and change. The first change
+    makes a new record the caller's school's for good;
   - a learner on the roster of a class the principal teaches (the `teacher` role, from stored rosters): read only.
     A read is a GET or HEAD request; anything else is a change, so a new non-GET route is closed to teachers by
     default. A teacher's change is 403 (they can already see the resource, so nothing is disclosed);
@@ -14,14 +17,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import Depends, Request
 
 from app.api.auth import TEACHER, AuthenticationFailed, Authenticator, Principal
 from app.api.deps import container
+from app.schemas.learner_record import RecordUnavailable
 from app.services.classes import ClassNotFound, ClassService
 from app.services.container import Container
+from app.services.learner_schools import LearnerRecordService
 
 READ_METHODS = frozenset({"GET", "HEAD"})
 
@@ -37,11 +42,14 @@ class Forbidden(Exception):
     """Authenticated, but missing a role the action needs, or a teacher trying to change a learner's data (403)."""
 
 
-def principal(request: Request) -> Principal:
+def principal(request: Request, c: Container = Depends(container)) -> Principal:
     authenticator: Authenticator | None = getattr(request.app.state, "authenticator", None)
     if authenticator is None:  # never anonymous: an app without an authenticator rejects everything
         raise AuthenticationFailed("no authenticator configured")
     found = authenticator.authenticate(request)
+    if found.learner_ids:
+        records = c.learner_records.resolve(found.learner_ids, found.tenant_id)
+        found = replace(found, learner_ids=frozenset(records), external_ids=records)
     request.state.principal = found
     return found
 
@@ -54,6 +62,7 @@ class Access:
     principal: Principal
     reading: bool
     classes: ClassService
+    records: LearnerRecordService | None = None  # set when the request may store something for the learner
 
     def teaches(self, learner_id: str) -> bool:
         p = self.principal
@@ -65,6 +74,11 @@ class Access:
         if owner is None:
             raise ResourceNotFound()
         if self.principal.may_access(owner):
+            if self.records is not None:
+                try:
+                    self.records.claim(owner, self.principal.external_ids[owner], self.principal.tenant_id)
+                except RecordUnavailable:
+                    raise ResourceNotFound() from None
             return owner
         if self.teaches(owner):
             if self.reading:
@@ -74,7 +88,10 @@ class Access:
 
 
 def access(request: Request, p: Principal = Depends(principal), c: Container = Depends(container)) -> Access:
-    return Access(principal=p, reading=request.method.upper() in READ_METHODS, classes=c.classes)
+    method = request.method.upper()
+    stores = method not in READ_METHODS and method != "DELETE"
+    return Access(principal=p, reading=method in READ_METHODS, classes=c.classes,
+                  records=c.learner_records if stores else None)
 
 
 def authorize(p: Principal, owner: str | None) -> str:

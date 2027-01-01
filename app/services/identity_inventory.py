@@ -65,7 +65,7 @@ def lines(inv: IdentityInventory) -> list[str]:
     ]
     if shared := learners.several_tenants + learners.tenant_and_no_tenant:
         out += ["", f"WARNING: {shared} learners are in classes of more than one tenant, or of a tenant and of an "
-                    "independent teacher. Each of those teachers can read all of the learner's work."]
+                    "independent teacher. Decide the school of each by hand (python -m app.services.learner_schools)."]
     if inv.ids is not None:
         out += ["", "Ids (may be personal data: do not share this output)"]
         out += [f"  {name.replace('_', ' ')}: {', '.join(ids) or 'none'}" for name, ids in inv.ids.model_dump().items()]

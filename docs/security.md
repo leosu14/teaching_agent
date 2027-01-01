@@ -22,7 +22,7 @@ Every protected route receives a `Principal` (`app/api/auth.py`):
 | `user_id` | Who is calling. Recorded as the `user_id` of the tasks, curricula and learning cycles they start. Request bodies can no longer choose it (`user_id` in a body is accepted for compatibility and ignored). |
 | `learner_ids` | The learner scope: the learners whose data this caller may read and change. A learner has their own id; a guardian may have several. A teacher does not need their class's learners here: rosters give read access (see Teachers, classes and rosters). |
 | `roles` | Capabilities beyond the scope. `author`: may register assessment items (with their answer keys and rubrics) on lessons in scope. `teacher`: may create classes and read (never change) the data of the learners on their rosters. |
-| `tenant_id` | Scopes classes: a class belongs to its creator's tenant, and rosters and join codes are matched within the caller's tenant only (no tenant matches only classes without one). Other data is not tenant-scoped yet. |
+| `tenant_id` | Scopes classes: a class belongs to its creator's tenant, and rosters and join codes are matched within the caller's tenant only (no tenant matches only classes without one). It also decides which learner records the caller's learner ids name (see Schools are isolated by learner record). |
 
 ## Authentication
 
@@ -210,14 +210,35 @@ session view: PR17 M1) do so for a teacher's read too; they never drive a child 
 bearer secrets: anyone with a learner's credentials and the code can join that learner, and a leaked code should
 be rotated. There is no rate limit on joins at the API (gateway limits apply).
 
-### Open, high priority: learning data is not isolated between schools
+### Schools are isolated by learner record
 
-A teacher may read all of a rostered learner's work, whichever school (tenant) it was done for. When a learner is in
-classes of two schools, teachers of each can read the work done in the other. Classes, rosters and join codes are
-tenant-scoped; learners, tasks, sessions and grades are not. **Do not onboard a second real school** until
-organization-level isolation (PR 4 of the multi-user identity milestone, with one learning record per school) is
-implemented, tested and enabled. The account tables below do not change this. The identity inventory
-([deployment](deployment.md#identity-inventory)) counts the learners it concerns.
+A learner record (a learner id and everything stored under it) belongs to exactly one school, or to none
+(`learner_records`, `app/schemas/learner_record.py`). A school is the sign-in's tenant. A person in two schools has two
+records with two ids, and neither school can reach the other's:
+
+- **The caller's own scope.** The authorization boundary replaces the learner ids a sign-in lists with the records of
+  the caller's school, before any check. The same learner id signed in at another school, or at none, names a different
+  record. `GET /me` returns the resolved ids, and clients must use those. A second school's record has an id of the
+  form `lrn_…`, and a sign-in that lists such an id gets nothing for it.
+- **Teachers.** A roster entry counts only when the learner record belongs to the class's school. This is checked in
+  the database on every roster read (`of_class_school`, `app/storage/learner_records.py`), so it covers the learner
+  routes, the class routes, the dashboard, lesson approval and assignments alike, and open progress streams before
+  each send.
+- **Joining.** A record joins classes of its own school only, checked in the join's own transaction.
+- **First change.** A new record gets its school with the first change made for it, for good. When two schools claim
+  one id at once, the primary key lets one win and the other gets a record of its own. Reads store nothing.
+- **Data from before.** A learner stored before this rule has no school. With a sign-in that has a school it is open to
+  nobody (`404`, and missing from `/me`) until the operator assigns it
+  ([deployment](deployment.md#assigning-existing-learners-to-schools)). Without schools it stays a personal record.
+
+Deliberate limits: progress does not carry over between schools. Independent teachers (no tenant) share the learner's
+personal record, which the learner agrees to by joining, so two of them see the same work. An `lrn_…` id tells a
+teacher that the person also has a record elsewhere, not where. Daily spending caps count per record, so a person with
+two records has two. Roles and the tenant come from the signed-in token, so the gateway must only assert a tenant the
+identity provider vouches for.
+
+**Before a second real school is onboarded**, this change must be released, existing learners assigned, and the School
+plan enabled by an explicit decision.
 
 ### Accounts (not used for access yet)
 

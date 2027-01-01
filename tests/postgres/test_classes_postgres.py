@@ -19,6 +19,7 @@ from app.schemas.classroom import Classroom
 from app.schemas.common import new_id, utcnow
 from app.services.classes import ClassNotFound, hash_join_code, new_join_code
 from app.storage.db import create_db, dispose
+from app.storage.learner_records import SqlLearnerRecordRepository
 from app.storage.repositories import SqlClassRepository
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
@@ -120,6 +121,8 @@ def test_tenant_scoping_holds_with_null_tenants(repo) -> None:
     learner = new_id("l")
     assert repo.join(hash_join_code(school_code), learner, utcnow(), None) is None  # NULL is not any tenant
     assert repo.join(hash_join_code(plain_code), learner, utcnow(), "school-a") is None
+    assert repo.join(hash_join_code(school_code), learner, utcnow(), "school-a") is None  # not this school's record
+    SqlLearnerRecordRepository(repo._sessions).claim(learner, learner, "school-a")
     repo.join(hash_join_code(school_code), learner, utcnow(), "school-a")
     assert repo.teaches(teacher, "school-a", learner)
     assert not repo.teaches(teacher, None, learner)

@@ -154,6 +154,10 @@ def step_back(url: str, to: str, *, drop_empty_tables: bool = False) -> str:
             if fixed := [r.revision for r in undone if not getattr(r.module, "additive", False)]:
                 raise StepBackRefused(f"{', '.join(fixed)} changed what the version before relies on: restore a "
                                       "backup or fix forward")
+            for rev in undone:
+                refusal = getattr(rev.module, "step_back_refusal", None)
+                if refusal is not None and (reason := refusal(conn)):
+                    raise StepBackRefused(f"{rev.revision} cannot be undone: {reason}")
             cfg = alembic_config(url)
             cfg.attributes["connection"] = conn
             try:

@@ -589,3 +589,15 @@ class UserPreferencesRow(Base):
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
+class LearnerRecordRow(Base):
+    """The one school each learner record belongs to (app/schemas/learner_record.py). `tenant_id` is "" for none, so
+    that the unique constraint counts it; `external_id` is the learner id the sign-in lists."""
+
+    __tablename__ = "learner_records"
+    __table_args__ = (UniqueConstraint("external_id", "tenant_id", name="uq_learner_records_external_tenant"),)
+    learner_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    tenant_id: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
