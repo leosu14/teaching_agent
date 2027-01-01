@@ -1,0 +1,255 @@
+"""Plan and usage, and the plans side by side, in a real browser.
+
+The teacher dashboard shows the account's plan, what is left of each monthly allowance, the past months and what Free
+and Pro each have; the student app shows a learner what is left. A used-up allowance says what still works and when it
+starts again. No page shows a price or a way to pay, a feature that is not built yet is marked as planned and never as
+included, a plan that is not available (School) is not offered, and where plans are switched off nothing changes.
+
+The plan routes are stubbed in the browser with the API's own shapes, so that every state (used up,
+running low, no limit, Pro) is one line; everything else is the real API."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+
+import pytest
+
+from tests.browser import test_language as language
+from tests.browser import test_student_app as student
+from tests.browser import test_teacher_dashboard as dashboard
+
+world, open_page, site = dashboard.world, dashboard.open_page, student.site
+visit, done = language.visit, language.done
+no_horizontal_scroll = dashboard.no_horizontal_scroll
+expect = pytest.importorskip("playwright.sync_api").expect
+
+TEACHER = "/app/teacher.html"
+PERIOD = {"start": "2031-01-01T00:00:00Z", "end": "2031-02-01T00:00:00Z"}
+
+
+def allowance(key: str, used: int, limit: int | None, reserved: int = 0) -> dict:
+    return {"key": key, "used": used, "reserved": reserved, "limit": limit,
+            "remaining": None if limit is None else max(0, limit - used - reserved)}
+
+
+FREE = {"plan": "free", "period": PERIOD, "features": {}, "allowances": [
+    allowance("lessons", 2, 5, 1), allowance("tutoring_actions", 17, 20), allowance("speech_characters", 4200, 10_000),
+    allowance("searches", 3, 30)]}
+OUT = {**FREE, "allowances": [allowance("lessons", 5, 5), *FREE["allowances"][1:]]}
+PRO = {"plan": "pro", "period": PERIOD, "features": {}, "allowances": [
+    allowance("lessons", 12, 40), allowance("tutoring_actions", 80, 300), allowance("speech_characters", 31_000, 100_000),
+    allowance("searches", 9, None)]}
+
+
+def feature(key: str, included: bool, status: str = "available") -> dict:
+    return {"key": key, "included": included, "status": status}
+
+
+PLANS = [
+    {"plan": "free", "status": "available", "limits": {"lessons": 5, "tutoring_actions": 20, "speech_characters": 10_000, "searches": 30},
+     "features": [feature("lesson_history", True), feature("licensed_images", True), feature("voice_choice", False),
+                  feature("batch_generation", False, "planned")]},
+    {"plan": "pro", "status": "available", "limits": {"lessons": 40, "tutoring_actions": 300, "speech_characters": 100_000, "searches": None},
+     "features": [feature("lesson_history", True), feature("licensed_images", True), feature("voice_choice", True),
+                  feature("batch_generation", True, "planned")]},
+    {"plan": "school", "status": "planned", "limits": {}, "features": []},
+]
+
+
+def month(start: str, end: str, plan: str, *counts: int) -> dict:
+    kinds = ("lessons", "tutoring", "evaluations", "speech_characters", "searches")
+    return {"period": {"start": start, "end": end}, "plan": plan, "usage": dict(zip(kinds, counts, strict=True))}
+
+
+MONTHS = [month(PERIOD["start"], PERIOD["end"], "free", 2, 11, 6, 4200, 3),
+          month("2030-12-01T00:00:00Z", PERIOD["start"], "free", 5, 14, 6, 9800, 12)]
+
+
+def stub(target, plan=FREE, plans=PLANS, months=MONTHS) -> None:
+    """Serve the plan routes on a page or a context; None is a 404 (plans switched off), an int that status."""
+    def serve(pattern: str, body) -> None:
+        def answer(route) -> None:
+            if body is None or isinstance(body, int):
+                return route.fulfill(status=body or 404, content_type="application/json", body='{"error": "NotFound", "detail": "not found"}')
+            return route.fulfill(content_type="application/json", body=json.dumps(body))
+        target.route(re.compile(pattern), answer)
+    serve(r"/me/plan$", plan)
+    serve(r"/plans$", plans)
+    serve(r"/me/usage/history\?months=\d+$", months)
+
+
+def open_plan(world, visit, view: str = "#/plan", *, code=None, width=1280, before=None, **stubs):
+    def first(page) -> None:
+        stub(page, **stubs)
+        if before:
+            before(page)
+    page = visit(world.url, f"{TEACHER}{view}", world.teacher, width=width, language=code, before=first)
+    language.ready(page)
+    return page
+
+
+def part(page, key: str):
+    return page.locator(f'[data-testid=allowance][data-allowance="{key}"]')
+
+
+def test_a_teacher_sees_their_plan_and_what_is_left(world, visit) -> None:
+    page = open_plan(world, visit)
+    assert page.locator("main h1").inner_text() == "Plan and usage"
+    assert page.get_by_test_id("nav-plan").get_attribute("aria-current") == "page"
+    assert page.get_by_test_id("plan-name").inner_text() == "Free"
+    assert "2031" in page.get_by_test_id("renews").inner_text()
+    lessons = part(page, "lessons")  # a lesson still being made counts as used
+    assert lessons.get_by_test_id("remaining").inner_text() == "2"
+    assert "3 of 5 used" in lessons.inner_text() and lessons.get_by_test_id("reserved").inner_text() == "1 in progress"
+    bar = lessons.get_by_role("progressbar")
+    assert (bar.get_attribute("aria-valuenow"), bar.get_attribute("aria-valuemax")) == ("3", "5")
+    assert lessons.get_attribute("data-state") == "ok"
+    assert part(page, "tutoring_actions").get_attribute("data-state") == "low"
+    assert page.get_by_test_id("used-up").count() == 0
+
+    # what Pro has is explained; what nobody has yet is marked as planned, and is not in "In your plan"
+    locked = page.get_by_test_id("locked")
+    assert locked.evaluate_all("els => els.map((e) => e.dataset.feature)") == ["voice_choice", "batch_generation"]
+    assert "Planned" in locked.nth(1).inner_text() and "Planned" not in locked.nth(0).inner_text()
+    assert page.get_by_test_id("included").count() == 2
+
+    rows = page.get_by_test_id("usage-month")  # a month is the plan's own (UTC), wherever the browser is
+    assert rows.count() == 2
+    assert rows.nth(0).locator("td").all_inner_texts() == ["January 2031 so far", "Free", "2", "11", "6", "4,200", "3"]
+    assert rows.nth(1).locator("td").first.inner_text() == "December 2030"
+    assert page.problems == []
+
+
+def test_a_used_up_allowance_says_what_still_works_and_is_on_the_overview(world, visit) -> None:
+    page = open_plan(world, visit, "", plan=OUT)
+    notice = page.get_by_test_id("used-up")
+    text = notice.inner_text()
+    assert "This month's lessons are used up. The lessons you already have stay open." in text
+    assert "Allowances start again on" in text and "Pro" not in text  # the Overview tells, it does not sell
+    page.get_by_test_id("see-usage").click()
+    part(page, "lessons").wait_for()
+    assert part(page, "lessons").get_attribute("data-state") == "out"
+    assert page.get_by_test_id("used-up").get_by_test_id("see-plans").get_attribute("href") == "#/plans"
+    assert page.problems == []
+
+
+def test_an_account_on_pro_is_offered_nothing_more(world, visit) -> None:
+    out = copy.deepcopy(PRO)
+    out["allowances"][0] = allowance("lessons", 40, 40)
+    page = open_plan(world, visit, plan=out)
+    assert page.get_by_test_id("plan-name").inner_text() == "Pro"
+    assert page.get_by_test_id("used-up").is_visible() and page.get_by_test_id("see-plans").count() == 0
+    assert page.get_by_test_id("locked-features").count() == 0
+    assert "No limit" in part(page, "searches").inner_text() and "9 used" in part(page, "searches").inner_text()
+    page.goto(f"{world.url}{TEACHER}#/plans")
+    page.get_by_test_id("plan-table").wait_for()
+    assert page.locator("th[data-plan=pro]").get_by_test_id("your-plan").count() == 1
+    assert page.get_by_test_id("pro-status").count() == 0
+
+
+def test_the_plans_side_by_side(world, visit) -> None:
+    page = open_plan(world, visit, "#/plans")
+    table = page.get_by_test_id("plan-table")
+    assert table.locator("thead th").evaluate_all("els => els.map((e) => e.dataset.plan)") == ["free", "pro"]  # no School
+    assert page.get_by_test_id("nav-plan").get_attribute("aria-current") == "true"
+    assert table.locator("[data-allowance=lessons] td").all_inner_texts() == ["5", "40"]
+    assert table.locator("[data-allowance=searches] td").all_inner_texts() == ["30", "No limit"]
+    assert table.locator("[data-feature=voice_choice] td .visually-hidden").all_text_contents() == ["Not included", "Included"]
+    assert table.locator("[data-feature=batch_generation] td").nth(1).inner_text() == "Planned"
+    assert "not on sale yet" in page.get_by_test_id("pro-status").inner_text()
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("code", ["en", "es", "zh"])
+@pytest.mark.parametrize("view", ["#/plan", "#/plans"])
+def test_no_page_shows_a_price_or_a_way_to_pay(world, visit, view, code) -> None:
+    page = open_plan(world, visit, view, code=code, plan=OUT)
+    main = page.locator("main")
+    assert not re.search(r"[$€£¥￥]|\b(EUR|USD|CNY|RMB)\b|[欧美]元|\d\s*元", main.inner_text())
+    assert main.locator("button").count() == 0  # nothing on these pages changes anything
+    assert all(h.startswith("#/") for h in main.locator("a").evaluate_all("els => els.map((e) => e.getAttribute('href'))"))
+
+
+@pytest.mark.parametrize("width", [320, 375, 768, 1024, 1440])
+@pytest.mark.parametrize("code", ["en", "es", "zh"])
+def test_the_pages_fit_every_width(world, visit, width, code) -> None:
+    page = open_plan(world, visit, code=code, width=width, plan=OUT)
+    assert no_horizontal_scroll(page)
+    page.goto(f"{world.url}{TEACHER}#/plans")
+    table = page.get_by_test_id("plan-table")
+    table.wait_for()
+    assert no_horizontal_scroll(page)
+    assert table.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert table.evaluate("""el => [...el.querySelectorAll("th, td")].every((c) => c.scrollWidth <= c.clientWidth + 1)""")
+
+
+def test_the_pages_are_in_every_language(world, visit) -> None:
+    page = open_plan(world, visit, code="zh", plan=OUT, before=language.bracketed)
+    assert language.untranslated(page) == []
+    page.goto(f"{world.url}{TEACHER}#/plans")
+    page.get_by_test_id("plan-table").wait_for()
+    assert language.untranslated(page) == []
+    page = open_plan(world, visit, plan=OUT)
+    language.assert_switching_is_like_opening(page, f"{world.url}{TEACHER}", ["#/plan", "#/plans"])
+
+
+def test_where_plans_are_off_nothing_changes(world, visit) -> None:
+    page = open_plan(world, visit, "", plan=None)
+    assert page.get_by_test_id("nav-plan").count() == 1 and page.get_by_test_id("nav-plan").is_hidden()
+    assert page.get_by_test_id("used-up").count() == 0
+    page.goto(f"{world.url}{TEACHER}#/plan")  # an old link still gets an answer
+    page.get_by_test_id("plans-off").wait_for()
+    assert page.problems == []
+
+
+def test_a_part_that_cannot_be_read_leaves_the_rest(world, visit) -> None:
+    page = open_plan(world, visit, plans=500, months=500)
+    assert part(page, "lessons").is_visible() and page.get_by_test_id("error").count() == 2
+    page = open_plan(world, visit, "", plan=500)  # the Overview only misses its notice
+    assert page.locator("main h1").inner_text() == "Overview" and page.get_by_test_id("error").count() == 0
+
+
+REFUSED = {"error": "PlanAllowanceExhausted", "detail": "x", "allowance": "lessons", "plan": "free", "limit": 5,
+           "resets_at": PERIOD["end"], "upgrade_available": True}
+
+
+def refuse(body: dict, status: int):
+    return lambda r: (r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+                      if r.request.method == "POST" else r.fallback())
+
+
+@pytest.mark.parametrize("upgrade", [True, False])
+def test_a_refusal_offers_pro_only_when_the_server_says_it_would_help(world, visit, upgrade) -> None:
+    page = open_plan(world, visit, "#/classes")
+    page.route("**/classes", refuse({"error": "PlanFeatureUnavailable", "detail": "x", "feature": "batch_generation",
+                                     "required_plan": "pro", "upgrade_available": upgrade}, 403))
+    page.get_by_test_id("class-name").fill("Spanish")
+    page.get_by_test_id("create-class").click()
+    refusal = page.get_by_test_id("plan-refusal")
+    assert "Not part of this plan: Several lessons at once." in refusal.inner_text()
+    assert refusal.get_by_test_id("see-plans").count() == (1 if upgrade else 0)
+
+
+def test_a_learner_sees_what_is_left_and_is_never_sold_a_plan(done, visit) -> None:
+    url, token, _ = done
+    page = visit(url, "/app/#/progress", token, before=lambda p: stub(p, plan=OUT))
+    usage = page.get_by_test_id("usage")
+    usage.wait_for()
+    assert "5 of 5 used" in usage.inner_text() and "You can still read the lessons you have." in usage.inner_text()
+    assert "Pro" not in usage.inner_text() and no_horizontal_scroll(page)
+    # a refused request says the same, not the spending limit's text, with no link to a plan
+    page.route("**/learners/*/goals", refuse(REFUSED, 429))
+    page.goto(f"{url}/app/#/goal/new")
+    page.get_by_test_id("save-goal").click()
+    refusal = page.get_by_test_id("plan-refusal")
+    assert "This month's lessons are used up." in refusal.inner_text() and refusal.locator("a").count() == 0
+    assert page.problems == []
+
+
+def test_a_learner_where_plans_are_off_sees_no_usage(done, visit) -> None:
+    url, token, _ = done
+    page = visit(url, "/app/#/progress", token, before=lambda p: stub(p, plan=None))
+    language.ready(page)
+    assert page.get_by_test_id("usage").count() == 0 and page.problems == []

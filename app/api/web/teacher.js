@@ -11,6 +11,10 @@ deciding an answer the grader could not (an override of an UNCERTAIN grade). Cla
 the teacher's too: a goal or course topics with a deadline for the whole class, its deadline changed or the assignment
 cancelled, and each learner's progress on it read.
 
+Plan and usage (`#/plan`) shows the account's plan, what is left of its monthly allowances and the past months
+(GET /me/plan, /me/usage/history); `#/plans` compares the plans (GET /plans). The server alone decides the plan and its
+limits: these pages only show them and change nothing. Where plans are switched off (404) they have no link.
+
 Pages (design system v2, PR 2, issue #90). The Overview (`#/`, PR #83) is the landing page. Classes, Assignments,
 Lessons and Review (`#/classes`, `#/assignments`, `#/lessons`, `#/review`) cover every class of the teacher: they make
 the Overview's own per-class reads (at most four classes at a time) and act through the same class routes. Inside a
@@ -35,6 +39,7 @@ const KNOWN_ERRORS = new Set([401, 403, 404, 422]); // the statuses with a sente
 const app = {
   me: null, view: 0, painted: null, classNames: {}, lessonsOn: {}, counts: null, joinCode: null, routes: 0,
   focusNewClass: false, roster: { sort: "name", attention: false },
+  plans: { off: false, reading: null }, // plans switched off here (404), and the read of GET /me/plan in flight
   undecided: new Map(), // by lesson, kept across repaints: its decision in flight, last failure and rejection note
 };
 
@@ -43,6 +48,7 @@ const SECTIONS = { assignments: "assignments", lessons: "lessons", review: "revi
 const isSection = (name) => typeof name === "string" && Object.hasOwn(SECTIONS, name);
 // The pages over every class: `#/{page}`.
 const ALL_PAGES = new Set(["classes", "assignments", "lessons", "review"]);
+const PLAN_PAGES = new Set(["plan", "plans"]); // the account's plan and usage, and the plans side by side
 const DESKTOP = "(min-width: 1024px)"; // the sidebar is always shown from here up (app.css, "Teacher shell")
 
 // --- small DOM helpers ---------------------------------------------------------------------------------------------
@@ -115,6 +121,8 @@ function skeleton(blocks = 3) {
 }
 
 function errorBox(err) {
+  const refused = planRefusal(err && err.body);
+  if (refused) return refused;
   const status = err && err.status;
   const raw = err && err.body && (status === 409 || status === 422) ? err.body.detail : null;
   // the API's reason, when it gives one: a sentence, or the first validation message
@@ -281,6 +289,7 @@ async function boot() {
   document.getElementById("nav").hidden = false;
   document.getElementById("menu-toggle").hidden = false;
   route();
+  readPlan().catch(() => null); // the sidebar's link; the pages that show the plan say what went wrong themselves
 }
 
 function renderSignIn(expired) {
@@ -406,9 +415,10 @@ function staleCounts() {
 // `aria-current` ("page" for that view, "true" for its parent).
 function renderNav({ page, classId, sub, section }) {
   const inClass = page === "class" && Boolean(classId);
-  const top = !page ? "overview" : inClass ? "classes" : ALL_PAGES.has(page) ? page : "overview";
+  const top = !page ? "overview" : inClass ? "classes" : PLAN_PAGES.has(page) ? "plan" : ALL_PAGES.has(page) ? page : "overview";
+  const parent = inClass || page === "plans";
   for (const a of document.querySelectorAll("#nav a[data-nav]")) {
-    mark(a, a.dataset.nav === top ? (inClass ? "true" : "page") : null);
+    mark(a, a.dataset.nav === top ? (parent ? "true" : "page") : null);
   }
   const group = document.getElementById("nav-class");
   if (!inClass) {
@@ -479,6 +489,8 @@ function route() {
   if (page === "assignments") return renderAllAssignments(opts);
   if (page === "lessons") return renderAllLessons(opts);
   if (page === "review") return renderAllReview(opts);
+  if (page === "plan") return renderPlan(opts);
+  if (page === "plans") return renderPlans(opts);
   return renderOverview(opts);
 }
 
@@ -752,6 +764,7 @@ async function renderOverview(opts) {
   const show = painter();
   const gen = app.view;
   show(busy(tr("common.loading")), skeleton(3));
+  const reading = readPlan().catch(() => null); // without it the Overview only misses its notice
   let all;
   try {
     all = await readEveryClass(gen);
@@ -760,13 +773,15 @@ async function renderOverview(opts) {
     return show(h("h1", { text: tr("nav.overview") }), errorBox(err));
   }
   if (!all) return;
+  const plan = await reading;
   if (!all.classes.length) {
-    if (show(pageHeader(null, tr("nav.overview")), welcome(), newClassForm())) painted(opts);
+    if (show(pageHeader(null, tr("nav.overview")), usedUpNotice(plan, true), welcome(), newClassForm())) painted(opts);
     return;
   }
   const { loaded, totals, failed } = all;
   if (!show(
     pageHeader(tr("overview.eyebrow"), tr("nav.overview"), null, quickActions(loaded)),
+    usedUpNotice(plan, true),
     overviewTiles(totals, failed.length),
     needsAttention(loaded),
     recentLearners(loaded),
@@ -950,6 +965,188 @@ async function renderAllReview(opts) {
     uncertainList(items, settled, true, r.c.class_id, () => again({}), (u) => (where.get(u.attempt_id) || []).filter((n) => n !== r.c.name))))
     : uncertainList([], settled, true, null, null);
   if (show(header, reviewIntro(), partialNote(all.failed, "review-partial"), body)) painted(opts);
+}
+
+// --- Plan and usage (#/plan) and the plans side by side (#/plans) ---------------------------------------------------
+
+const USAGE_MONTHS = 6;
+const LOW = 0.2; // an allowance with at most this share left is running low
+
+// The account's plan, or null where plans are switched off. Reads at the same time share one request.
+function readPlan() {
+  if (app.plans.off) return Promise.resolve(null);
+  if (!app.plans.reading) {
+    app.plans.reading = api("GET", "/me/plan", undefined, { allow: [404] }).then(({ status, data }) => {
+      app.plans.off = status === 404;
+      document.getElementById("nav-plan").hidden = app.plans.off;
+      return app.plans.off ? null : data;
+    }).finally(() => { app.plans.reading = null; });
+  }
+  return app.plans.reading;
+}
+
+// A date of the plan's calendar: its months start and end in UTC, wherever the teacher is.
+const planMonth = (iso) => I18N.date(iso, { month: "long", year: "numeric", timeZone: "UTC" });
+
+// What an API refusal because of the plan says: what is used up or locked, until when, and where to read more.
+// Null for any other error.
+function planRefusal(body) {
+  const kind = body && body.error;
+  if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
+  const used = kind === "PlanAllowanceExhausted";
+  return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
+    h("strong", {}, used ? label("allowance_out", body.allowance) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    h("p", {}, used ? [label("allowance_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })]
+      : label("feature_note", body.feature)),
+    h("p", {}, h("a", { href: "#/plan" }, tr("plans.see_usage")),
+      body.upgrade_available ? [" · ", h("a", { href: "#/plans", "data-testid": "see-plans" }, tr("plans.see_pro"))] : null));
+}
+
+// The allowances that are used up, what still works without them and when they start again. On the Overview it links
+// to the plan's page; there it offers the comparison, to an account on Free only.
+function usedUpNotice(plan, onOverview) {
+  const out = plan ? plan.allowances.filter((a) => a.limit !== null && a.remaining <= 0) : [];
+  if (!out.length) return null;
+  return h("div", { class: "notice plan-notice", role: "status", "data-testid": "used-up" },
+    out.map((a) => h("p", { "data-allowance": a.key }, h("strong", {}, label("allowance_out", a.key)), " ", label("allowance_still", a.key))),
+    h("p", {}, tr("plans.again", { date: fmtDate(plan.period.end) }), " ",
+      onOverview ? h("a", { href: "#/plan", "data-testid": "see-usage" }, tr("plans.see_usage"))
+        : plan.plan === "free" ? h("a", { href: "#/plans", "data-testid": "see-plans" }, tr("plans.see_pro")) : null));
+}
+
+// One allowance: how much is left, the bar of what is used, and the numbers. Work in progress counts as used. Without
+// a limit (null) there is only what was used.
+function allowanceCard(a) {
+  if (a.limit === null) {
+    return h("li", { class: "card allowance", "data-testid": "allowance", "data-allowance": a.key, "data-state": "ok" },
+      h("h3", {}, label("allowance", a.key)), h("p", { class: "allowance-left" }, h("span", { class: "tile-value" }, tr("plans.unlimited"))),
+      h("p", { class: "muted small" }, tr("plans.used_only", { used: a.used })), h("p", { class: "small" }, label("allowance_about", a.key)));
+  }
+  const taken = Math.max(0, a.limit - a.remaining);
+  const share = a.limit ? taken / a.limit : 1;
+  const state = a.remaining <= 0 ? "out" : a.remaining <= a.limit * LOW ? "low" : "ok";
+  const bar = h("span");
+  bar.style.width = `${Math.min(100, Math.round(share * 100))}%`;
+  return h("li", { class: "card allowance", "data-testid": "allowance", "data-allowance": a.key, "data-state": state },
+    h("div", { class: "row spread" }, h("h3", {}, label("allowance", a.key)),
+      state === "ok" ? null : h("span", { class: "badge warn" }, state === "out" ? tr("plans.out") : tr("plans.low"))),
+    h("p", { class: "allowance-left" }, h("span", { class: "tile-value", "data-testid": "remaining" }, I18N.number(a.remaining)),
+      " ", h("span", { class: "muted small" }, tr("plans.left"))),
+    h("div", { class: state === "ok" ? "meter" : "meter warn", role: "progressbar", "aria-label": label("allowance", a.key),
+      "aria-valuemin": 0, "aria-valuemax": a.limit, "aria-valuenow": Math.min(taken, a.limit),
+      "aria-valuetext": tr("plans.used", { used: taken, limit: a.limit }) }, bar),
+    h("p", { class: "muted small" }, tr("plans.used", { used: taken, limit: a.limit }),
+      a.reserved > 0 ? [" · ", h("span", { "data-testid": "reserved" }, tr("plans.reserved", { n: a.reserved }))] : null),
+    h("p", { class: "small" }, label("allowance_about", a.key)));
+}
+
+// The features as two lists: what this plan has now, and what only Pro has, each with a line that says what it is for.
+function featureLists(plan, plans) {
+  const mine = plans.find((p) => p.plan === plan.plan);
+  const pro = plans.find((p) => p.plan === "pro");
+  if (!mine) return null;
+  const has = mine.features.filter((f) => f.included && f.status === "available");
+  const locked = plan.plan === "free" && pro ? pro.features.filter((f) => f.included && !(mine.features.find((m) => m.key === f.key) || {}).included) : [];
+  const item = (f, included) => h("li", { "data-testid": included ? "included" : "locked", "data-feature": f.key },
+    included ? icon("check") : null,
+    h("div", {}, h("strong", {}, label("feature", f.key)), f.status === "planned" ? [" ", h("span", { class: "badge neutral" }, tr("plans.planned"))] : null,
+      h("p", { class: "muted small" }, label("feature_note", f.key))));
+  return h("div", { class: "plan-features" },
+    h("section", { class: "card", "aria-labelledby": "included-title" }, h("h3", { id: "included-title" }, tr("plans.included")),
+      h("ul", { class: "feature-list" }, has.map((f) => item(f, true)))),
+    locked.length ? h("section", { class: "card", "aria-labelledby": "locked-title", "data-testid": "locked-features" },
+      h("h3", { id: "locked-title" }, tr("plans.only_pro")), h("p", { class: "muted small" }, tr("plans.only_pro_text")),
+      h("ul", { class: "feature-list" }, locked.map((f) => item(f, false))),
+      h("a", { class: "button secondary", href: "#/plans" }, tr("plans.compare"))) : null);
+}
+
+function usageHistory(months) {
+  if (!months.length) return emptyState(tr("usage.none"), tr("usage.none_text"), null, "usage-empty");
+  const kinds = Object.keys(months[0].usage);
+  const head = [tr("usage.month"), tr("usage.plan"), ...kinds.map((k) => label("usage_kind", k))];
+  return h("div", { class: "card", "data-testid": "usage-history" }, h("div", { class: "table-wrap" }, h("table", { class: "stack" },
+    h("caption", { class: "visually-hidden" }, tr("usage.caption")),
+    h("thead", {}, h("tr", {}, head.map((t, i) => h("th", { class: i > 1 ? "small num" : "small", scope: "col" }, t)))),
+    h("tbody", {}, months.map((m, i) => h("tr", { "data-testid": "usage-month" },
+      h("td", { "data-label": head[0] }, planMonth(m.period.start), i === 0 && new Date(m.period.end) > new Date() ? h("span", { class: "muted small" }, " ", tr("usage.so_far")) : null),
+      h("td", { "data-label": head[1] }, label("plan_name", m.plan)),
+      kinds.map((k, j) => h("td", { class: "num", "data-label": head[j + 2] }, I18N.number(m.usage[k] || 0)))))))));
+}
+
+const plansOff = (title) => [pageHeader(null, title), emptyState(tr("plans.off"), tr("plans.off_text"), null, "plans-off")];
+
+async function renderPlan(opts) {
+  const show = painter();
+  show(busy(tr("common.loading")), skeleton(3));
+  let plan, plans, months;
+  try {
+    plan = await readPlan();
+    if (plan) {
+      // a part that cannot be read leaves the rest of the page: the allowances are what the teacher came for
+      [plans, months] = await Promise.all([get("/plans").catch((err) => ({ error: err })),
+        get(`/me/usage/history?months=${USAGE_MONTHS}`).catch((err) => ({ error: err }))]);
+    }
+  } catch (err) {
+    if (err.status === 401) return;
+    return show(h("h1", { text: tr("nav.plan") }), errorBox(err));
+  }
+  if (!plan) return show(plansOff(tr("nav.plan"))) && painted(opts);
+  if (show(
+    pageHeader(tr("plans.account"), tr("nav.plan"), null, h("a", { class: "button secondary", href: "#/plans", "data-testid": "compare" }, tr("plans.compare"))),
+    usedUpNotice(plan, false),
+    h("div", { class: "card plan-current", "data-testid": "current-plan" },
+      h("div", {}, h("span", { class: "kpi-label" }, tr("plans.current")), h("h2", { "data-testid": "plan-name" }, label("plan_name", plan.plan)),
+        h("p", { class: "muted" }, label("plan_text", plan.plan))),
+      h("div", {}, h("span", { class: "kpi-label" }, tr("plans.renews")), h("p", { "data-testid": "renews" }, fmtDate(plan.period.end)),
+        h("p", { class: "muted small" }, tr("plans.renews_text")))),
+    h("h2", {}, tr("plans.this_month")),
+    h("ul", { class: "allowances", "data-testid": "allowances" }, plan.allowances.map(allowanceCard)),
+    h("h2", {}, tr("plans.features")),
+    plans.error ? errorBox(plans.error) : featureLists(plan, plans),
+    h("h2", {}, tr("usage.title")),
+    months.error ? errorBox(months.error) : usageHistory(months))) painted(opts);
+}
+
+// A plan's cell: a tick, a dash or "planned", each with words for a screen reader.
+function featureCell(f) {
+  if (!f || !f.included) return [h("span", { class: "muted", "aria-hidden": "true" }, "–"), h("span", { class: "visually-hidden" }, tr("plans.no"))];
+  if (f.status === "planned") return h("span", { class: "badge neutral" }, tr("plans.planned"));
+  return [h("span", { class: "tick" }, icon("check")), h("span", { class: "visually-hidden" }, tr("plans.yes"))];
+}
+
+async function renderPlans(opts) {
+  const show = painter();
+  show(busy(tr("common.loading")), skeleton(2));
+  let plan, plans;
+  try {
+    plan = await readPlan();
+    plans = plan ? await get("/plans") : null;
+  } catch (err) {
+    if (err.status === 401) return;
+    return show(h("h1", { text: tr("plans.title") }), errorBox(err));
+  }
+  if (!plan) return show(plansOff(tr("plans.title"))) && painted(opts);
+  const open = plans.filter((p) => p.status === "available"); // a plan that is only planned (School) is not offered
+  const keys = (pick) => [...new Set(open.flatMap(pick))];
+  const allowances = keys((p) => Object.keys(p.limits));
+  const features = keys((p) => p.features.map((f) => f.key));
+  const group = (title) => h("tr", { class: "plan-group" }, h("th", { scope: "colgroup", colspan: open.length + 1 }, title));
+  if (show(
+    crumbs([[tr("nav.plan"), "#/plan"]], tr("plans.title")),
+    pageHeader(null, tr("plans.title"), tr("plans.text")),
+    h("div", { class: "card plan-table", "data-testid": "plan-table" }, h("table", {},
+      h("caption", { class: "visually-hidden" }, tr("plans.title")),
+      h("thead", {}, h("tr", {}, h("td", {}), open.map((p) => h("th", { scope: "col", "data-plan": p.plan },
+        h("span", { class: "plan-name" }, label("plan_name", p.plan)),
+        p.plan === plan.plan ? h("span", { class: "badge", "data-testid": "your-plan" }, tr("plans.yours")) : null)))),
+      h("tbody", {}, group(tr("plans.each_month")), allowances.map((k) => h("tr", { "data-allowance": k },
+        h("th", { scope: "row" }, label("allowance", k)),
+        open.map((p) => h("td", { class: "plan-limit" }, p.limits[k] === null ? tr("plans.unlimited") : I18N.number(p.limits[k] || 0)))))),
+      h("tbody", {}, group(tr("plans.features")), features.map((k) => h("tr", { "data-feature": k },
+        h("th", { scope: "row" }, label("feature", k), h("span", { class: "muted small" }, label("feature_note", k))),
+        open.map((p) => h("td", {}, featureCell(p.features.find((f) => f.key === k))))))))),
+    plan.plan === "free" ? h("div", { class: "card", "data-testid": "pro-status" }, h("h2", {}, tr("plans.get_pro")), h("p", {}, tr("plans.get_pro_text"))) : null,
+    h("p", { class: "muted small" }, tr("plans.keep")))) painted(opts);
 }
 
 function reviewIntro() {

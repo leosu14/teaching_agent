@@ -112,7 +112,20 @@ function loading(text) {
     h("div", { class: "skeleton-row" }, [1, 2, 3].map(() => h("span", { class: "skeleton block" }))))];
 }
 
+// What the API says when this month's allowance is used up, or the plan lacks something: what still works, and when it
+// starts again. A learner is never sent to buy a plan. Null for any other error.
+function planRefusal(body) {
+  const kind = body && body.error;
+  if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
+  const used = kind === "PlanAllowanceExhausted";
+  return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
+    h("strong", {}, used ? label("allowance_out", body.allowance) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    used ? h("p", {}, label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })) : null);
+}
+
 function errorBox(err) {
+  const refused = planRefusal(err && err.body);
+  if (refused) return refused;
   const status = err && err.status;
   const text = KNOWN_ERRORS.has(status) ? tr(`error.${status}`)
     : status ? tr("error.unexpected", { status: String(status) }) : tr("error.unreachable");
@@ -1498,9 +1511,10 @@ async function renderLesson(lessonId) {
 async function renderProgress() {
   const show = painter();
   show(loading());
-  let progress, profile, goals;
+  let progress, profile, goals, plan;
   try {
-    [progress, profile, goals] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`)]);
+    [progress, profile, goals, plan] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`),
+      get("/me/plan", { allow: [404] }).then((r) => (r.status === 404 ? null : r.data)).catch(() => null)]); // 404: no plans here
   } catch (err) {
     return show(pageHeader(null, tr("nav.progress")), errorBox(err));
   }
@@ -1530,7 +1544,21 @@ async function renderProgress() {
       concepts(tr("progress.due"), progress.due_for_review, "due", tr("progress.due_none"), "review")),
     curricula.filter(([, c]) => c).map(([g, cur]) => h("section", { "aria-label": g.title }, sectionHead(g.title, null), pathCard(cur))),
     h("section", { "aria-labelledby": "feedback-title" }, sectionHead(tr("progress.checks_title"), "feedback-title"), checksCard(profile)),
+    plan ? h("section", { "aria-labelledby": "usage-title" }, sectionHead(tr("plans.this_month"), "usage-title"), usageCard(plan)) : null,
     h("section", { "aria-labelledby": "data-title" }, sectionHead(tr("data.title"), "data-title"), dataCard()));
+}
+
+// What is left of this month's allowances (GET /me/plan), and when they start again.
+function usageCard(plan) {
+  return h("div", { class: "card", "data-testid": "usage" }, h("ul", { class: "item-list" }, plan.allowances.map((a) => {
+    const taken = a.limit === null ? a.used : Math.max(0, a.limit - a.remaining);
+    const out = a.limit !== null && a.remaining <= 0;
+    return h("li", { "data-testid": "usage-allowance", "data-allowance": a.key },
+      h("div", { class: "row spread" }, h("strong", {}, label("allowance", a.key)), out ? h("span", { class: "badge warn" }, tr("plans.out")) : null),
+      a.limit ? meter(taken / a.limit, false, label("allowance", a.key)) : null,
+      h("span", { class: "muted small" }, a.limit === null ? tr("plans.used_only", { used: taken }) : tr("plans.used", { used: taken, limit: a.limit })),
+      out ? h("p", { class: "small" }, label("learner_still", a.key)) : null);
+  })), h("p", { class: "muted small" }, tr("plans.again", { date: fmtDate(plan.period.end) })));
 }
 
 // A goal's path: its objectives in order, as steps done, current and still to come.

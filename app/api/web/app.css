@@ -977,6 +977,41 @@ body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher b
   opacity: 1; cursor: not-allowed; filter: none; box-shadow: none;
   background: var(--bg-subtle); border-color: var(--line); color: var(--muted);
 }
+/* Plan and usage (#/plan) and the plans side by side (#/plans). */
+.plan-notice { margin: 0 0 var(--space-6); }
+.plan-notice p:first-child { margin-top: 0; }
+.plan-current { display: grid; gap: var(--space-5) var(--space-8); }
+.plan-current h2 { margin: 0; font-size: var(--text-2xl); }
+.plan-current p { margin: var(--space-1) 0 0; }
+.allowances { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+.allowances > .card { margin: 0; min-width: 0; }
+.allowance h3 { margin: 0; }
+.allowance p { margin: var(--space-2) 0 0; }
+.meter.warn > span { background: var(--warning); }
+.plan-features { display: grid; gap: var(--space-4); align-items: start; }
+.plan-features > .card { margin: 0; }
+.feature-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; }
+.feature-list > li { display: flex; gap: var(--space-3); padding: var(--space-2) 0; }
+.feature-list .icon, .tick .icon { color: var(--teal-text); }
+.feature-list p { margin: 0; }
+.feature-list + .button { margin-top: var(--space-4); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.card.plan-table > table:only-child { table-layout: fixed; margin: 0; }
+.plan-table tbody:last-child tr:last-child th { border-bottom: none; }
+.plan-table tbody tr:last-child td { border-bottom: 1px solid var(--line); }
+.plan-table tbody:last-child tr:last-child td { border-bottom: none; }
+.plan-table thead td, .plan-table tbody th { width: 52%; }
+.plan-table :is(thead th, tbody td) { text-align: center; vertical-align: middle; }
+.plan-table thead th { text-transform: none; letter-spacing: 0; }
+.plan-table tbody th { text-align: left; text-transform: none; letter-spacing: 0; font-size: var(--text-md); font-weight: 600; color: var(--text-strong); background: none; white-space: normal; overflow-wrap: anywhere; }
+.plan-table tbody th .small { display: block; font-weight: 400; }
+.plan-table .plan-group th { padding-top: var(--space-5); font-size: var(--text-sm); color: var(--muted); }
+.plan-name { display: block; font-size: var(--text-xl); font-weight: 700; color: var(--text-strong); }
+.plan-limit { font-weight: 650; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+@media (min-width: 768px) {
+  .plan-current { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .plan-features:has(> :nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* Tables marked .stack become one card per row on a phone: each cell with its column's name. */
 @media (max-width: 599.98px) {
   .table-wrap table.stack { min-width: 0; }
@@ -990,6 +1025,11 @@ body.teacher button:disabled, body.teacher button:disabled:hover, body.teacher b
   table.stack td:first-child { display: block; padding-bottom: var(--space-2); font-size: var(--text-md); }
   table.stack td:first-child::before { content: none; }
   table.stack .goal-cell { min-width: 0; }
+  table.stack .num { text-align: left; }
+  .card.plan-table > table:only-child { margin: 0; }
+  .plan-table :is(th, td) { padding: var(--space-3) 2px; }
+  .plan-table thead td, .plan-table tbody th { width: 44%; }
+  .plan-table .badge { padding: 1px 4px; white-space: normal; }
   .page-header { align-items: flex-start; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi { padding: var(--space-3); }
@@ -1375,6 +1415,7 @@ h2.day-label { margin: 0 0 var(--space-3); font-size: var(--text-sm); font-weigh
   .sidebar a.active::before { background: Highlight; }
   .badge, .notice, .error, .steps li, .empty-state { border: 1px solid CanvasText; }
   .meter > span { background: Highlight; }
+  .meter.warn > span { background: Mark; }
   .skeleton { background: GrayText; }
   :is(input, select, textarea)[aria-invalid="true"] { border-color: Mark; }
   .nav-count, .kpi, .dialog, .lesson-pane, .segmented { border: 1px solid CanvasText; }

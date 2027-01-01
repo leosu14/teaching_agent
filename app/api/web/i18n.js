@@ -62,6 +62,8 @@ const I18N = (() => {
 
   const shown = (value) => (typeof value === "number" ? new Intl.NumberFormat(locale()).format(value) : String(value));
 
+  const number = (n) => live(() => shown(Number(n)));
+
   // In one pass, so that braces inside a value (a title, an answer) are left alone.
   const fill = (text, params) => text.replace(/\{(\w+)\}/g, (all, name) => (own(params, name) ? shown(params[name]) : all));
 
@@ -296,6 +298,6 @@ const I18N = (() => {
     window.addEventListener("pageshow", (e) => { if (e.persisted) apply(preferred()); });
   });
 
-  return { Live, live, register, has, tr, content, label, subjectLabel, languageName, join, list, percent, date, dateTime, relative, server, bind, textNode, text,
+  return { Live, live, register, has, tr, content, label, subjectLabel, languageName, join, list, number, percent, date, dateTime, relative, server, bind, textNode, text,
     attribute, rich, painted, choose, language: () => current, languages: () => [...languages.keys()] };
 })();
