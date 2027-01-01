@@ -96,6 +96,18 @@ def test_reasoning_effort_is_configurable_and_checked() -> None:
     assert "LLM_REASONING_EFFORT applies to" in other
 
 
+def test_a_temperature_is_refused_for_any_routed_model_that_reasons() -> None:
+    base = load_routing(ROUTING)
+    with_temperature = base.model_copy(update={"temperature": 0.2})
+    assert apply_llm_overrides(with_temperature, providers()).temperature == 0.2  # effort none accepts it
+    with pytest.raises(ConfigError, match="reasoning effort 'low'"):
+        apply_llm_overrides(with_temperature, providers(llm_reasoning_effort="low"))
+    base.models[LUNA].request_params["reasoning_effort"] = "high"
+    with pytest.raises(ConfigError, match="reasoning effort 'high'"):
+        apply_llm_overrides(base, providers(llm_model="gpt-x", llm_fallback_provider="openai", llm_fallback_model=LUNA,
+                                            llm_temperature=0.3))
+
+
 def test_a_profile_cannot_replace_what_the_application_sends() -> None:
     with pytest.raises(ValueError, match="max_completion_tokens"):
         ModelProfile(provider="openai", request_params={"max_completion_tokens": 128000})
@@ -123,6 +135,8 @@ def test_luna_is_priced_by_the_routing_file_and_the_environment_overrides_it() -
     assert override.cost(LUNA, usage) == pytest.approx(1.0)
     assert override.cost(LUNA, TokenUsage(input_tokens=1_000_000, cached_input_tokens=1_000_000)) == pytest.approx(
         3.0 * listed.long_context_input_factor)  # the long-context factors survive the override
+    dated = routed(llm_model=f"{LUNA}-2027-03-01", llm_input_price_per_mtok=3.0, llm_output_price_per_mtok=7.0)
+    assert dated.pricing[f"{LUNA}-2027-03-01"].long_context_above_tokens == listed.long_context_above_tokens
 
 
 def test_a_long_prompt_is_priced_in_full_at_the_long_context_rate() -> None:
@@ -162,9 +176,8 @@ def test_every_routed_model_is_checked_but_not_other_endpoints_offline_or_luna()
 
 def test_startup_refuses_a_shut_down_model_and_logs_a_leaving_one(monkeypatch, caplog) -> None:
     settings = Settings(providers=providers(llm_model="gpt-4.1-mini"))
-    monkeypatch.setattr(Settings, "model_shutdowns", lambda self: (["gone"], []))
-    with pytest.raises(ConfigError, match="no longer exists"):
-        settings.validate_runtime()
+    with pytest.raises(ConfigError, match="'gpt-5-mini' .openai. was shut down"):  # 2026-12-11
+        Settings(providers=providers(llm_model="gpt-5-mini")).validate_runtime()
     monkeypatch.setattr(Settings, "model_shutdowns", lambda self: ([], ["leaves soon"]))
     with caplog.at_level(logging.WARNING):
         settings.validate_runtime()

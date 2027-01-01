@@ -126,7 +126,7 @@ are no longer read (they only ever accepted the mocks).
 | `LLM_FALLBACK_PROVIDER` / `LLM_FALLBACK_MODEL` | none | Explicit fallback target, tried only after a transient failure (timeout, 429, 5xx, connection) |
 | `LLM_<ROLE>_PROVIDER` / `LLM_<ROLE>_MODEL` | none | Per-role route without touching the agent. `<ROLE>` is an agent id (`TEACHER`, `SLIDE_PLANNER`, ...) or an alias (`REVIEWER` = content_reviewer, `PLANNER` = curriculum_planner, `EVALUATOR`, ...); `DEFAULT` is `LLM_PROVIDER`/`LLM_MODEL` |
 | `LLM_TEMPERATURE` | provider default | Sent only when set |
-| `LLM_REASONING_EFFORT` | the model's profile | `none` to `max`, for `LLM_MODEL` on `LLM_PROVIDER=openai`. Above `none`, `LLM_TEMPERATURE` is refused, and the hidden reasoning is billed as output and counts toward `[max_output_tokens]` |
+| `LLM_REASONING_EFFORT` | the model's profile | `none` to `max`, for `LLM_MODEL` on `LLM_PROVIDER=openai`; use a value the model supports (Luna has no `minimal`). The live smoke run does not read it. Above `none`, `LLM_TEMPERATURE` is refused, and the hidden reasoning is billed as output and counts toward `[max_output_tokens]` |
 | `LLM_INPUT_PRICE_PER_MTOK` / `LLM_OUTPUT_PRICE_PER_MTOK` | none | USD per million tokens for `LLM_MODEL` (set both, and only with `LLM_MODEL`); cached input is charged at the input price. They override the model's `[pricing]` entry in the routing file; without either, the cost is reported as unknown (`null`), never guessed. A reply naming a dated snapshot of `LLM_MODEL` (e.g. `-2024-07-18`) is priced as it. A fallback or per-role model is priced in the routing file's `[pricing]` |
 | `LLM_NATIVE_STRUCTURED_OUTPUT` | `true` | Use the vendor's JSON-schema mode when the schema fits it; output is validated either way |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_ORGANIZATION` | — / `https://api.openai.com/v1` / — | OpenAI or a compatible server (https required except on localhost) |
@@ -231,7 +231,8 @@ function calling together with reasoning.
 ([deprecations](https://developers.openai.com/api/docs/deprecations)). Startup and the deployment check log a warning
 before the date, and refuse to start from that day (UTC) on, because every request would fail. `gpt-4.1-mini` shuts
 down on 2027-01-14; the named replacement is `gpt-6-luna`. Nothing switches model by itself. If OpenAI moves a date,
-change it in the routing file. Only requests to OpenAI itself are checked, not other compatible endpoints.
+change it in the routing file. A model the file does not list is not checked, and a `TA_ROUTING_FILE` of your own needs
+these `[models]` and `[pricing]` entries copied into it: without them Luna runs at `medium` effort. Only requests to OpenAI itself are checked, not other compatible endpoints.
 
 **Before moving a deployment to Luna**, compare it with the current model on real lessons. The tests use fakes: they
 show that requests, parsing and accounting work, not that the Spanish is as good. Generate the same lessons, tutoring

@@ -375,7 +375,8 @@ class Settings(BaseSettings):
         if p.offline:
             return [], []
         today = today or datetime.now(timezone.utc).date()
-        openai_itself = (urlsplit(p.openai_base_url).hostname or "").endswith("api.openai.com")
+        host = urlsplit(p.openai_base_url).hostname or ""
+        openai_itself = host == "api.openai.com" or host.endswith(".api.openai.com")  # eu.api.openai.com
         problems, warnings = [], []
         routing = apply_llm_overrides(load_routing(self.routing_file), p)
         for target in routing.all_targets():

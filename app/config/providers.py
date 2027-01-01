@@ -21,7 +21,15 @@ from typing import Literal
 from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.config.routing import ConfigError, ModelPricing, ModelProfile, ReasoningEffort, RoutingConfig, RoutingTarget
+from app.config.routing import (
+    SNAPSHOT,
+    ConfigError,
+    ModelPricing,
+    ModelProfile,
+    ReasoningEffort,
+    RoutingConfig,
+    RoutingTarget,
+)
 from app.schemas.common import ModelTier
 from app.schemas.providers import Capability, ProviderPolicy
 
@@ -398,7 +406,8 @@ def apply_llm_overrides(routing: RoutingConfig, settings: ProviderSettings) -> R
         prices = {"input_per_mtok": settings.llm_input_price_per_mtok,
                   "output_per_mtok": settings.llm_output_price_per_mtok or 0.0,
                   "cached_input_per_mtok": settings.llm_input_price_per_mtok}
-        listed = config.pricing.get(settings.llm_model)  # its long-context factors apply to the new prices too
+        # its long-context factors apply to the new prices too, also for a dated snapshot of it
+        listed = config.pricing.get(settings.llm_model) or config.pricing.get(SNAPSHOT.sub("", settings.llm_model))
         config.pricing[settings.llm_model] = (listed.model_copy(update=prices) if listed is not None
                                               else ModelPricing(**prices))
     if settings.llm_reasoning_effort is not None and settings.llm_provider and settings.llm_model:
@@ -406,5 +415,11 @@ def apply_llm_overrides(routing: RoutingConfig, settings: ProviderSettings) -> R
         profile = config.profile(target) or ModelProfile(provider=target.provider)
         config.models[target.model] = profile.model_copy(update={"request_params": {
             **profile.request_params, "reasoning_effort": settings.llm_reasoning_effort}})
+    if config.temperature is not None:
+        for model, params in config.request_params("openai").items():
+            if params.get("reasoning_effort", "none") != "none":
+                raise ConfigError(f"a temperature is configured (LLM_TEMPERATURE or the routing file), but '{model}' "
+                                  f"runs at reasoning effort '{params['reasoning_effort']}', which accepts none: unset "
+                                  "the temperature or set the effort to 'none'")
     config.unpriced_models = sorted({*config.unpriced_models, *(m for m in env_models if m not in config.pricing)})
     return config
