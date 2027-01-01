@@ -12,7 +12,7 @@ from __future__ import annotations
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.config.providers import KNOWN_PROVIDERS, MOCK, ProviderSettings
+from app.config.providers import KNOWN_PROVIDERS, LIBRARY, MOCK, ProviderSettings
 from app.schemas.providers import Capability
 from app.schemas.usage import TaskBudget
 
@@ -32,8 +32,8 @@ class ProductionSettings(BaseSettings):
     max_llm_tokens: int = Field(default=600_000, ge=1)
     max_search_requests: int = Field(default=20, ge=0)
     max_generated_images: int = Field(default=4, ge=0)
-    # No real image search adapter exists yet (searched images come from the local catalog), so production visual
-    # plans use generated visuals only unless this is raised explicitly.
+    # Images a production lesson may take from the image search. 0 on the mock catalogue; with
+    # IMAGE_SEARCH_PROVIDER=library and no explicit value, TA_VISUAL_MAX_PER_LESSON (Settings.task_budget).
     max_searched_images: int = Field(default=0, ge=0)
     max_tts_characters: int = Field(default=30_000, ge=1)
     max_tts_seconds: float = Field(default=1800.0, gt=0)
@@ -79,11 +79,27 @@ def required_capabilities(workflow_capabilities: frozenset[Capability], budget: 
     return needed
 
 
+def picture_warnings(providers: ProviderSettings) -> list[str]:
+    """What this configuration does to the pictures of lessons that its operator may not expect."""
+    if providers.mode != "production" or providers.ai_image_generation_enabled:
+        return []
+    warnings = []
+    ignored = [f"{var}={value}" for var, value in (("IMAGE_PROVIDER", providers.image_provider),
+                                                   ("IMAGE_FALLBACK_PROVIDER", providers.image_fallback_provider))
+               if value and value != MOCK]
+    if ignored:
+        warnings.append(f"{', '.join(ignored)} is not used: AI_IMAGE_GENERATION_ENABLED is false")
+    if providers.image_search_provider != LIBRARY:
+        warnings.append("lessons have no pictures (only placeholders, if MAX_SEARCHED_IMAGES is above 0): AI images are off and "
+                        "there is no image library (IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR)")
+    return warnings
+
+
 def production_readiness(providers: ProviderSettings, required: set[Capability]) -> tuple[list[str], list[str]]:
     """(problems, warnings) of running a production task that needs `required`. Problems name the variable to set;
     secret values never appear."""
     problems = list(providers.problems())
-    warnings: list[str] = []
+    warnings = picture_warnings(providers)
     if providers.mode != "production":
         problems.insert(0, "production mode is not configured: set TEACHING_AGENT_MODE=production (the mode is "
                            f"'{providers.mode}', which runs mock providers only)")
@@ -92,10 +108,10 @@ def production_readiness(providers: ProviderSettings, required: set[Capability])
         real = sorted(p for p in KNOWN_PROVIDERS[capability] if p != MOCK)
         provider = providers.primary(capability)
         if capability == Capability.IMAGE_SEARCH:
-            # No real image search adapter exists yet: the local catalog is the only source, said out loud.
-            warnings.append("searched images come from the local image catalog (TA_CORPUS_DIR/image_catalog.json): "
-                            "there is no real image search adapter yet; set MAX_SEARCHED_IMAGES=0 to plan generated "
-                            "visuals only")
+            if provider != LIBRARY:
+                warnings.append("searched images come from the mock image catalog (TA_CORPUS_DIR/image_catalog.json), "
+                                "which draws placeholders: set IMAGE_SEARCH_PROVIDER=library and IMAGE_LIBRARY_DIR, or "
+                                "MAX_SEARCHED_IMAGES=0")
             continue
         if not provider or (provider == MOCK and var.lower() not in providers.model_fields_set):
             problems.append(f"the workflow needs a provider for {capability.value}: set {var} (one of {real})"

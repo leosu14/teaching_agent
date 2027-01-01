@@ -60,4 +60,5 @@ class MockImageSearchProvider(ImageSearchProvider):
             raise ProviderError(f"no image {provider_image_id} at {url}", transient=False)
         width, height = entry.get("mock_actual_size") or (entry["width"], entry["height"])
         digest = hashlib.sha256(f"{self.name}:{provider_image_id}".encode()).digest()
-        return DownloadedImage(content=encode_png(width, height, colors_from(digest, 3)), media_type="image/png")
+        return DownloadedImage(content=encode_png(width, height, colors_from(digest, 3)), media_type="image/png",
+                               cacheable=False)  # drawn here, not downloaded

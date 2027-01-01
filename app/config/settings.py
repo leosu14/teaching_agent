@@ -9,7 +9,7 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config.production import ProductionSettings
-from app.config.providers import ProviderSettings
+from app.config.providers import LIBRARY, LOCAL_PROVIDERS, ProviderSettings
 from app.config.routing import ConfigError
 from app.config.storage import S3Settings
 from app.schemas.curriculum import CurriculumConfig, FeasibilityConfig
@@ -106,6 +106,8 @@ class Settings(BaseSettings):
     research_max_sources: int = Field(default=6, ge=1, le=50)
     research_min_reliability: float = Field(default=0.5, ge=0, le=1)
     research_cache: bool = True
+    # How long a search result is reused. At most 7 days: what docs/privacy.md says is kept (issue #66, D4).
+    research_cache_ttl_hours: float = Field(default=168.0, gt=0, le=168)
     visual_failure_policy: Literal["fail", "continue"] = "fail"
     visual_max_per_lesson: int = Field(default=6, ge=0, le=20)
     visual_max_candidates: int = Field(default=3, ge=1, le=10)
@@ -267,17 +269,30 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = True
 
+    def task_budget(self) -> TaskBudget:
+        """The limits of one production task as this configuration can use them: no generated image while AI images are
+        off, and the image library available without also having to raise MAX_SEARCHED_IMAGES."""
+        budget = self.production.budget()
+        if not self.providers.ai_image_generation_enabled:
+            budget.max_generated_images = 0
+        if self.providers.image_search_provider == LIBRARY and "max_searched_images" not in self.production.model_fields_set:
+            budget.max_searched_images = self.visual_max_per_lesson
+        return budget
+
     def budget_defaults(self) -> BudgetDefaults:
         def budget(prefix: str) -> TaskBudget | None:
             limits = {f: getattr(self, f"budget_{prefix}_{f}") for f in ("max_llm_requests", "max_llm_tokens",
                                                                        "max_cost_usd")}
             return TaskBudget(**limits) if any(v is not None for v in limits.values()) else None
 
-        # Tasks without a budget of their own get the production limits, except MAX_SEARCHED_IMAGES: it is 0 for
-        # production runs only because no real image search adapter exists yet, it is not a spending limit (searched
-        # images are charged by cost, there is no counter for them), and off-production the mock search works.
-        task = self.production.budget().model_copy(update={"max_searched_images": None})
-        return BudgetDefaults(task=task, session=budget("session") or TaskBudget(),
+        # Tasks without a budget of their own get the production limits. Off production MAX_SEARCHED_IMAGES does not
+        # apply, so that mock lessons have pictures; in production mode it does, because the mock catalogue's pictures
+        # are placeholders no learner should be given.
+        task = self.task_budget()
+        if self.providers.mode != "production":
+            task = task.model_copy(update={"max_searched_images": None})
+        return BudgetDefaults(task=task, generated_images=self.providers.ai_image_generation_enabled,
+                              session=budget("session") or TaskBudget(),
                               attempt=budget("attempt") or TaskBudget(), learner_daily=budget("learner_daily"),
                               global_daily=budget("global_daily"),
                               total=(TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
@@ -329,7 +344,7 @@ class Settings(BaseSettings):
 
         used = {p for c in Capability for p in self.providers.chain(c)}
         used |= {provider for provider, _model in (self.providers.llm_routes or {}).values() if provider}
-        return sorted(p.lower() for p in used if p and p.lower() != "mock")
+        return sorted(p.lower() for p in used if p and p.lower() not in LOCAL_PROVIDERS)
 
     def pricing_gaps(self) -> list[str]:
         """Every paid capability in use that has no price, naming the variable that sets it. Mock providers are not
@@ -350,7 +365,7 @@ class Settings(BaseSettings):
                    p.video_generation_price_per_second),
                   (Capability.IMAGE_SEARCH, "an image search price (none can be configured)", None))
         for capability, variable, price in prices:
-            real = [x for x in p.chain(capability) if x != MOCK]
+            real = [x for x in p.chain(capability) if x not in LOCAL_PROVIDERS]
             if real and price is None:
                 gaps.append(f"{variable} (the {capability.value} provider {', '.join(real)} has no price)")
         routing = apply_llm_overrides(load_routing(self.routing_file), p)

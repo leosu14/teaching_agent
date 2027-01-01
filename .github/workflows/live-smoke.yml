@@ -19,6 +19,7 @@
 #              IMAGE_INPUT_PRICE_PER_MTOK and IMAGE_OUTPUT_PRICE_PER_MTOK (GPT image models: IMAGE_PRICE_PER_IMAGE
 #              is then only the pre-call reservation, and each image is settled from its reported output tokens),
 #              SEARCH_PRICE_PER_REQUEST;
+#              the IMAGE_* variables are needed only with AI_IMAGE_GENERATION_ENABLED=true (off by default);
 #              TA_VENDOR_CAPS (e.g. openai=20,tavily=10: the hard caps set in each vendor's console);
 #              REVIEW_PUBLIC_KEY (the human reviewer's RSA public key, PEM, at least 3072 bits: the review bundle is
 #              sealed to it; deploy/review_bundle.py says how to make one and how to open the bundle)
@@ -104,6 +105,7 @@ jobs:
           LLM_INPUT_PRICE_PER_MTOK: ${{ vars.LLM_INPUT_PRICE_PER_MTOK }}
           LLM_OUTPUT_PRICE_PER_MTOK: ${{ vars.LLM_OUTPUT_PRICE_PER_MTOK }}
           TTS_PRICE_PER_MCHAR: ${{ vars.TTS_PRICE_PER_MCHAR }}
+          AI_IMAGE_GENERATION_ENABLED: ${{ vars.AI_IMAGE_GENERATION_ENABLED }}  # unset: no generated images
           IMAGE_PRICE_PER_IMAGE: ${{ vars.IMAGE_PRICE_PER_IMAGE }}
           IMAGE_INPUT_PRICE_PER_MTOK: ${{ vars.IMAGE_INPUT_PRICE_PER_MTOK }}
           IMAGE_OUTPUT_PRICE_PER_MTOK: ${{ vars.IMAGE_OUTPUT_PRICE_PER_MTOK }}

@@ -30,12 +30,15 @@ class ImageGenerationTool(Tool[ImageGenerationRequest, ImageGenerationResult]):
     retry = RetryPolicy(max_attempts=2, backoff_seconds=0.1)
 
     def __init__(self, provider: ImageGenerationProvider, artifacts: ArtifactService,
-                 clock: Callable[[], datetime] = utcnow) -> None:
+                 clock: Callable[[], datetime] = utcnow, *, enabled: bool = True) -> None:
+        self._enabled = enabled
         self._provider = provider
         self._artifacts = artifacts
         self._clock = clock
 
     async def run(self, data: ImageGenerationRequest, scope: ExecutionScope) -> ImageGenerationResult:
+        if not self._enabled:  # before any provider, paid or not, is touched
+            raise ToolError("AI image generation is disabled (AI_IMAGE_GENERATION_ENABLED=false)")
         p = self._provider
         ignored = [name for name, given, supported in (
             ("negative_prompt", data.negative_prompt, p.supports_negative_prompt),

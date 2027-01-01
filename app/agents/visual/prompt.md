@@ -19,5 +19,7 @@ describe what each visual must show. You get a brief of the lesson's teaching se
 - Respect the image budget when it is given: at most `max_searched_images` visuals may search (have a
   `search_query`) and at most `max_generated_images` may generate (have a `generation_prompt`); a visual
   with both counts against both. With a budget of 0 for searching, propose only generated visuals.
+  With a budget of 0 for generating, propose only searched visuals, never write a `generation_prompt`, and use
+  short, concrete queries (the things shown, in two to four common words).
 
 Output JSON only.

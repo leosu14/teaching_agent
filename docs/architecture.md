@@ -345,12 +345,16 @@ through the ToolManager:
   `MockSearchProvider` is deterministic over `fixtures/demo/web_corpus.json`. An optional `ResearchCache`
   (`get` / `set` / `invalidate`) stores complete results, so a cache hit keeps the original sources and retrieval
   times. It is per learner (decision A2 of issue #66: an entry is found only under the learner whose lesson task
-  searched; a search for no learner is not cached), entries live 7 days, and the key is a SHA-256 of the normalised
+  searched; a search for no learner is not cached), entries live `TA_RESEARCH_CACHE_TTL_HOURS` (7 days), and the key is a SHA-256 of the normalised
   query (NFKC, case and whitespace folded; language, subject, domain, result count) and of the configuration that
   shapes the results (the search providers in order with each one's non-secret settings from `configuration()`, the
   include and exclude domain lists, a format version). `SharedResearchCache` keeps it in the database
   (`research_cache`, erased with the learner), on SQLite too, where the API and the worker are separate processes as
-  well; `InMemoryResearchCache` is for unit tests.
+  well; `InMemoryResearchCache` is for unit tests. Identical searches of one learner made at the same time in one
+  process send one request and share its answer. Only a request that is sent reserves spend, so a limit on searches
+  (`max_search_requests` of any budget scope, which is where a per-user or per-plan limit belongs) counts neither a
+  cached nor a shared answer. Retries are the provider layer's alone (`SEARCH_MAX_ATTEMPTS`), each one reserved. The
+  credits Tavily reports are kept per request (`search_credits`) and in the task's usage.
 - `rag.retrieve`: knowledge-base passages as the same `SearchResult` shape.
 - `research.rank`: deduplicates (same source id or canonical URL, identical content, same title and
   publisher; the queries that found a source are merged) and ranks with a pluggable `Ranker`.
@@ -396,17 +400,20 @@ or map is never replaced by a generated image). All of it goes through tools on 
   title, source page, publisher, creator, size, format, licence and credit line exactly as the provider reported
   them (unknown fields stay None; provider-only fields go to `metadata`). `ImageSearchProvider` is the adapter
   interface (Unsplash, Wikimedia Commons, Pexels, ... later); `MockImageSearchProvider` is deterministic over
-  `fixtures/demo/image_catalog.json` and renders its downloads locally.
+  `fixtures/demo/image_catalog.json` and renders its downloads locally. `LibraryImageSearchProvider` searches the
+  operator's own licensed images ([production](production.md#image-library)).
 - `image.select` (`ImageSelector`): a deterministic score over relevance, aspect ratio, visual type, licence and
   credit availability, source quality and resolution; unlicensed candidates are ineligible when attribution is
   required. Candidates are passed through untouched, so the selected image keeps all its source metadata.
-- `image.fetch`: downloads a candidate through its provider into the object store.
+- `image.fetch`: downloads a candidate through its provider into the object store. A downloaded image is kept under
+  `image-downloads/` and never downloaded again, by any lesson (`app/tools/visual/downloads.py`).
 - `image.generate` (`ImageGenerationTool`): `ImageGenerationRequest` (prompt, negative prompt, aspect ratio, size,
   style, seed) → `ImageGenerationResult` (asset id, provider, model, generation metadata with timestamp and prompt
   hash, storage reference, usage). Parameters the provider does not support are recorded as ignored.
+  It refuses while `AI_IMAGE_GENERATION_ENABLED=false`, the default.
   `ImageGenerationProvider` is the adapter interface; `MockImageGenerationProvider` renders a deterministic PNG.
 - `image.validate` (`ImageValidator`): reads format and size from the bytes, recomputes the checksum, and checks
-  declared vs actual size and format, the expected aspect ratio, a non-empty source, licence and credit when
+  declared vs actual size and format, the expected aspect ratio (of a searched image only when it claims it), a non-empty source, licence and credit when
   attribution is required, and generation metadata (provider, model, timestamp, prompt hash). Failures are
   structured `ImageValidationError`s and an `image.validation_failed` event; the next candidate is tried.
 - `image.create_asset` (`ImageAssetTool`): re-validates the bytes itself and only then stores an `IMAGE_ASSET`
@@ -421,7 +428,8 @@ model), while `citations` and `references` still trace Lesson → Citation → E
 attribution has no source URL: it is never treated as evidence.
 
 Failures are recorded per visual with every attempt (`VisualResult.failures`). An optional visual that fails
-leaves a warning on the task result and the lesson artifact metadata. A required visual that fails follows
+leaves a warning on the task result and the lesson artifact metadata. When images cannot be generated
+(the default) every visual is optional. Otherwise a required visual that fails follows
 `TA_VISUAL_FAILURE_POLICY` in the `visual_policy` node: `fail` (default) fails the task with the visual and reason
 named, `continue` completes with a warning. Events: `visual.started`, `visual.plan_created`,
 `image.search_started`, `image.search_completed`, `image.selected`, `image.generation_started`,
@@ -664,7 +672,8 @@ Agents ──► Tools / ModelRouter ──► provider interfaces (*.base) ─�
   SDKs): `llm/openai_compatible.py` (Chat Completions; any compatible server via `OPENAI_BASE_URL`),
   `llm/anthropic.py` (Messages API), `tts/openai.py` (`/audio/speech`, PCM wrapped as WAV so duration is measured),
   `image/openai.py` (`/images/generations`; the nearest supported size, centre-cropped to the exact request),
-  `search/tavily.py` (`/search` with domain filters and page text). Image search stays on the mock catalogue.
+  `search/tavily.py` (`/search` with domain filters and page text). Images are searched in the
+  mock catalogue or the operator's library.
 - **Registry and selector.** `ProviderRegistry` holds every provider by capability, the default per capability
   and the last health status; it refuses network providers in offline mode. `ProviderSelector` resolves the
   provider (and model, for LLMs: tier chain or per-agent route) for a capability or agent from configuration;
@@ -1480,7 +1489,7 @@ student app's Progress page has the "Delete my data" card; `/app/privacy.html` i
 ## Not in this release
 
 Learned mastery models (BKT / IRT) and FSRS-style scheduling (the updater and scheduler are replaceable), courses
-beyond the Spanish A1 to B1 pilot and a course authoring UI, real image-search providers, video generation providers other than MiniMax, AI avatars, web scraping, vector retrieval and embeddings, advanced slide
+beyond the Spanish A1 to B1 pilot and a course authoring UI, image search on a public API, video generation providers other than MiniMax, AI avatars, web scraping, vector retrieval and embeddings, advanced slide
 design, animations, cloud rendering, coding exercises and VS Code integration, overrides of grades that already counted
 (only UNCERTAIN grades can be overridden), deployment. The provider and
 tool interfaces they plug into already exist.

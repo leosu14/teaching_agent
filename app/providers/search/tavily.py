@@ -15,6 +15,14 @@ from app.providers.core.http import HttpClient
 from app.providers.search.base import ProviderSearchRequest, SearchHit, SearchPage, SearchProvider, SearchUsage
 
 MAX_RESULTS = 20  # the API's limit per request
+CREDITS = {"basic": 1.0, "advanced": 2.0}  # https://docs.tavily.com/documentation/api-credits
+
+
+def _credits(data: dict) -> float | None:
+    """`usage.credits` of the response (`include_usage`); None when missing or malformed, never guessed."""
+    usage = data.get("usage")
+    value = usage.get("credits") if isinstance(usage, dict) else None
+    return float(value) if type(value) in (int, float) and 0 <= value < float("inf") else None
 
 
 def _date(value: object) -> date | None:
@@ -37,6 +45,7 @@ class TavilySearchProvider(SearchProvider):
     def __init__(self, http: HttpClient, *, search_depth: str = "basic", include_raw_content: bool = True) -> None:
         self._http = http
         self._depth = search_depth
+        self.credits_per_request = CREDITS[search_depth]
         self._raw = include_raw_content
 
     def configuration(self) -> dict:
@@ -48,7 +57,7 @@ class TavilySearchProvider(SearchProvider):
     async def search(self, request: ProviderSearchRequest) -> SearchPage:
         body: dict = {"query": request.query, "max_results": min(request.max_results, MAX_RESULTS),
                       "search_depth": self._depth, "include_raw_content": self._raw, "include_answer": False,
-                      "include_images": False}
+                      "include_images": False, "include_usage": True}
         if request.include_domains:
             body["include_domains"] = request.include_domains
         if request.exclude_domains:
@@ -69,4 +78,4 @@ class TavilySearchProvider(SearchProvider):
                 url=r["url"], title=r["title"], snippet=r.get("content") or "", content=r.get("raw_content") or None,
                 published_at=_date(r.get("published_date")), score=r.get("score"), metadata=metadata,
             ))
-        return SearchPage(hits=hits, usage=SearchUsage(requests=1, results=len(hits)))
+        return SearchPage(hits=hits, usage=SearchUsage(requests=1, results=len(hits), credits=_credits(data)))

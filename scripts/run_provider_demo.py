@@ -228,7 +228,7 @@ async def smoke() -> int:
         print(f"  skipped: offline mode ({reason})")
         return 0
     problems, warnings = production_readiness(p, required_capabilities(LESSON_CAPABILITIES,
-                                                                       settings.production.budget()))
+                                                                       settings.task_budget()))
     print("  production lesson run: " + ("ready" if not problems else "not ready"))
     for line in [*problems, *warnings]:
         print(f"    - {line}")

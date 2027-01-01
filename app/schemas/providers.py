@@ -37,6 +37,7 @@ class ProviderUsage(Schema):
     audio_seconds: float | None = None
     image_count: int | None = None
     result_count: int | None = None
+    search_credits: float | None = None  # vendor credits a web search used, when it reports them
     video_seconds: float | None = None  # generated video seconds
     estimated_cost: float | None = None
     actual_cost: float | None = None

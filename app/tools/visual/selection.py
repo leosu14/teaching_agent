@@ -9,7 +9,6 @@ Ties break on the provider's rank, then the image id, so the same input always g
 from __future__ import annotations
 
 import math
-import re
 
 from app.observability.scope import ExecutionScope
 from app.schemas.visual import (
@@ -23,8 +22,8 @@ from app.schemas.visual import (
     aspect_value,
 )
 from app.tools.base import Tool
+from app.utils.text import picture_words
 
-STOPWORDS = frozenset("a an and the of in on for with to by at is are about from".split())
 SOURCE_QUALITY = {"media_archive": 1.0, "museum": 1.0, "encyclopedia": 0.9, "illustration_library": 0.8,
                   "icon_library": 0.8, "stock": 0.7, "user_upload": 0.3}
 COMPATIBLE = {frozenset(pair) for pair in (
@@ -34,16 +33,12 @@ COMPATIBLE = {frozenset(pair) for pair in (
 GOOD_SHORT_SIDE = 720
 
 
-def _terms(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if w not in STOPWORDS}
-
-
 class ImageSelector:
     name = "deterministic-v1"
 
     def signals(self, req: VisualRequirement, c: ImageSearchResult) -> SelectionSignals:
-        query = _terms(req.search_query or req.description)
-        words = _terms(" ".join([c.title, c.description, *c.tags]))
+        query = picture_words(req.search_query or req.description)
+        words = picture_words(" ".join([c.title, c.description, *c.tags]))
         relevance = len(query & words) / len(query) if query else 0.0
         if req.aspect_ratio:
             off = abs(math.log((c.width / c.height) / aspect_value(req.aspect_ratio)))

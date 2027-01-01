@@ -51,7 +51,10 @@ SEARCH_PROVIDER=tavily
 TAVILY_API_KEY=<your-tavily-key>   # or SEARCH_API_KEY
 
 # Image generation (visuals)
+AI_IMAGE_GENERATION_ENABLED=false  # the default; true also needs the line below
 IMAGE_PROVIDER=openai              # IMAGE_API_KEY, or OPENAI_API_KEY
+IMAGE_SEARCH_PROVIDER=library      # your own licensed images, see "Image library"
+IMAGE_LIBRARY_DIR=/srv/images
 
 # Text to speech (narration)
 TTS_PROVIDER=openai                # TTS_API_KEY, or OPENAI_API_KEY
@@ -69,7 +72,7 @@ Every other provider variable (fallbacks, per-role LLM routes, timeouts, retries
 
 Required capabilities are derived from the workflow and the budget: the lesson workflow uses `llm`, `search`, `image`
 and `tts`. Image search is required only if `MAX_SEARCHED_IMAGES` is above 0, and image generation only if
-`MAX_GENERATED_IMAGES` is above 0. A capability nobody uses is neither required nor health-checked.
+`AI_IMAGE_GENERATION_ENABLED` is `true` and `MAX_GENERATED_IMAGES` is above 0. A capability nobody uses is neither required nor health-checked.
 
 Startup validation names each missing piece by variable, for example:
 
@@ -98,7 +101,7 @@ change" (the documented example) and Spanish A2 "football".
 ## Budgets
 
 Every task carries a budget: the one in its metadata (`task.metadata["budget"]`, set by a production run and visible
-with the task), otherwise these production limits (except `MAX_SEARCHED_IMAGES`, which only production runs apply:
+with the task), otherwise these production limits (except `MAX_SEARCHED_IMAGES`, which only production mode applies:
 it is not a spending limit). The visual and video planners plan within that same effective budget. Each billable
 provider attempt reserves its estimate against the budget before it is sent, and the task stops with `BudgetExceededError` when the attempt does not fit, so a request
 that would exceed a limit is never sent. A budget stop is never retried and never falls back to another provider.
@@ -109,7 +112,7 @@ that would exceed a limit is never sent. A budget stop is never retried and neve
 | `MAX_LLM_TOKENS` | `600000` | before each request, with its estimate (input characters / 3 + the request's output limit); the reported tokens replace the estimate after the response |
 | `MAX_SEARCH_REQUESTS` | `20` | before each search request (failed attempts count) |
 | `MAX_GENERATED_IMAGES` | `4` | in the visual plan (a plan over budget is sent back for revision) and before each generation (failed attempts count; a refused generation fails that visual, and `TA_VISUAL_FAILURE_POLICY` decides) |
-| `MAX_SEARCHED_IMAGES` | `0` | in the visual plan (there is no real image search adapter yet; see limitations) |
+| `MAX_SEARCHED_IMAGES` | `0` | in the visual plan. Unset with `IMAGE_SEARCH_PROVIDER=library`: `TA_VISUAL_MAX_PER_LESSON` |
 | `MAX_TTS_CHARACTERS` | `30000` | before each synthesis, with that segment's characters |
 | `MAX_TTS_SECONDS` | `1800` | before each synthesis, with an estimate (12 characters per second), then the reported seconds |
 | `MAX_COST_USD` | none | before each request with its priced estimate, then the known cost after the response |
@@ -410,10 +413,31 @@ versioned learner profile and curriculum pointer of MVP item 2) and stamping it,
 In development (`create` mode, the default) tables are created on startup, and on SQLite the columns of
 `ADDED_COLUMNS` (`app/storage/db.py`) are added automatically.
 
+## Image library
+
+`IMAGE_SEARCH_PROVIDER=library` takes lesson pictures from a directory you maintain (`IMAGE_LIBRARY_DIR`). The search is
+local and free, and no query leaves the application. The directory holds the images and `library.json`:
+
+```json
+[{"id": "cafe-madrid", "file": "cafe-madrid.jpg", "title": "People ordering in a café in Madrid",
+  "tags": ["café", "restaurante", "pedir", "restaurant", "order"], "kind": "photo",
+  "source_url": "https://example.org/photos/cafe-madrid", "creator": "Name of the photographer",
+  "license_name": "CC BY 4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/"}]
+```
+
+- Each entry needs its licence, its source page and a `creator` or `attribution_text`. Startup fails, naming the entry,
+  when one is missing. NonCommercial licences are refused. The credit is shown with the picture, as for any image.
+- Instead of `file`, an entry may have a `url` with its `width`, `height` and `format`. Its host must be listed in
+  `IMAGE_LIBRARY_HOSTS`. It is downloaded once and then reused by every lesson. `sha256` (optional) pins the bytes.
+- An image is found by the words of its title, description and tags: at least half of the query's words, and at
+  least two, must match (accents are ignored). Tag
+  images in every language your lessons use.
+- The API and the worker read the library at startup: restart them after changing it.
+
 ## Known limitations
 
-- Image search has no real adapter yet: searched images come from the local catalog, so production plans use
-  generated visuals only (`MAX_SEARCHED_IMAGES=0`).
+- The repository ships no image library. Until one is configured, and while AI images are off, production lessons have
+  no pictures.
 - Concept maps come from the local knowledge base (the courses of `TA_COURSES`, or the fixture); topics it does not
   cover are refused at preflight. Courses are files: there is no authoring API or UI, and a changed course takes
   effect when the application restarts.

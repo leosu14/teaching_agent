@@ -28,6 +28,7 @@ if not LIVE:
     for _key in [k for k in os.environ if re.match(r"^LLM_[A-Z0-9_]+_(PROVIDER|MODEL)$", k)]:
         del os.environ[_key]
     os.environ.update({"LLM_PROVIDER": "", "LLM_MODEL": "", "TTS_PROVIDER": "mock", "TTS_FALLBACK_PROVIDER": "",
+                       "AI_IMAGE_GENERATION_ENABLED": "true",  # most visual tests generate; the default is off
                        "IMAGE_PROVIDER": "mock", "IMAGE_FALLBACK_PROVIDER": "", "IMAGE_SEARCH_PROVIDER": "mock",
                        "SEARCH_PROVIDER": "mock", "SEARCH_FALLBACK_PROVIDER": "",
                        "VIDEO_GENERATION_PROVIDER": "mock", "VIDEO_GENERATION_FALLBACK_PROVIDER": ""})

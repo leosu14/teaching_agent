@@ -16,6 +16,18 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Words that say nothing about what a picture shows, in the languages lessons are written in most.
+PICTURE_STOPWORDS = frozenset("a an and the of in on for with to by at is are about from "
+                              "el la los las un una unos unas de del al en con por para y o es sobre se".split())
+
+
+def picture_words(text: str) -> set[str]:
+    """The words a picture is found by. Accents are ignored ("cafe" finds "café"), but ñ is a letter of its own."""
+    folded = "".join(c if c == "ñ" else "".join(p for p in unicodedata.normalize("NFKD", c) if not unicodedata.combining(p))
+                     for c in unicodedata.normalize("NFKC", text).lower())
+    return set(re.findall(r"\w+", folded)) - PICTURE_STOPWORDS
+
+
 def reveals(text: str, answers: Iterable[str], *, language: str | None = None,
             prompts: Mapping[str, Collection[str]] | None = None) -> bool:
     """Does the text state one of the answers, as whole words?

@@ -56,6 +56,7 @@ class ImageSearchPage(Schema):
 class DownloadedImage(Schema):
     content: bytes
     media_type: str
+    cacheable: bool = True  # False: read from a local file, so there is no download to save
 
 
 class ImageSearchProvider(Provider, ABC):

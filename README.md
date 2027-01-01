@@ -150,7 +150,7 @@ per capability and per agent, the fallback configuration, one call per capabilit
 retry after rate limiting and an explicit fallback with their `provider.*` events, and a redaction check.
 
 Real providers are opt-in: install the `providers` extra (`pip install -e ".[providers]"`), set
-`TEACHING_AGENT_MODE=production` and e.g. `LLM_PROVIDER=anthropic LLM_MODEL=... ANTHROPIC_API_KEY=...`, `TTS_PROVIDER=openai`, `IMAGE_PROVIDER=openai`,
+`TEACHING_AGENT_MODE=production` and e.g. `LLM_PROVIDER=anthropic LLM_MODEL=... ANTHROPIC_API_KEY=...`, `TTS_PROVIDER=openai`, `AI_IMAGE_GENERATION_ENABLED=true IMAGE_PROVIDER=openai` (off by default),
 `SEARCH_PROVIDER=tavily`, `VIDEO_GENERATION_PROVIDER=minimax` (see [configuration](docs/configuration.md#providers)). The same agents and workflows then
 run on them; `run_provider_demo.py --smoke` sends each configured real provider one minimal request.
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationInfo, field_validator
@@ -26,6 +27,9 @@ from app.schemas.common import ModelTier
 from app.schemas.providers import Capability, ProviderPolicy
 
 MOCK = "mock"
+LIBRARY = "library"  # the operator's own library of licensed images (app/providers/image_search/library.py)
+# Providers on this machine: no vendor, no credential, no price.
+LOCAL_PROVIDERS = frozenset({MOCK, LIBRARY})
 RunMode = Literal["offline", "production"]
 
 # Provider ids each capability can be configured with, and the environment variables (in order of preference)
@@ -34,7 +38,7 @@ KNOWN_PROVIDERS: dict[Capability, dict[str, tuple[str, ...]]] = {
     Capability.LLM: {MOCK: (), "openai": ("OPENAI_API_KEY",), "anthropic": ("ANTHROPIC_API_KEY",)},
     Capability.TTS: {MOCK: (), "openai": ("TTS_API_KEY", "OPENAI_API_KEY")},
     Capability.IMAGE: {MOCK: (), "openai": ("IMAGE_API_KEY", "OPENAI_API_KEY")},
-    Capability.IMAGE_SEARCH: {MOCK: ()},
+    Capability.IMAGE_SEARCH: {MOCK: (), LIBRARY: ()},
     Capability.SEARCH: {MOCK: (), "tavily": ("SEARCH_API_KEY", "TAVILY_API_KEY")},
     Capability.VIDEO_GENERATION: {MOCK: (), "minimax": ("VIDEO_GENERATION_API_KEY", "MINIMAX_API_KEY")},
 }
@@ -94,12 +98,19 @@ class ProviderSettings(BaseSettings):
     tts_price_per_mchar: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     # --- Image generation and image search -----------------------------------------------------------------
+    # AI-generated images, off by default. Off: IMAGE_PROVIDER and IMAGE_FALLBACK_PROVIDER are ignored (the paid adapter
+    # is never built), the `image.generate` tool refuses, and every lesson plans library images only.
+    ai_image_generation_enabled: bool = False
     image_provider: str = MOCK
     image_fallback_provider: str | None = None
     image_api_key: SecretStr | None = None
     image_model: str | None = None
     image_base_url: str | None = None
     image_search_provider: str = MOCK
+    # IMAGE_SEARCH_PROVIDER=library: the directory with library.json and the image files, and the only hosts (comma-
+    # separated) an entry without a local file may be downloaded from. Empty: no downloads, local files only.
+    image_library_dir: Path | None = None
+    image_library_hosts: str | None = None
     # The quality and size every OpenAI image is generated at (then cropped and resized to the requested size).
     # Unset: the vendor's default quality and the size closest to each image's aspect ratio. They fix the per-image
     # price, so the run-wide cap requires both (app/config/billing.py).
@@ -232,13 +243,15 @@ class ProviderSettings(BaseSettings):
     def primary(self, capability: Capability) -> str | None:
         """The configured provider id of a capability. For the LLM, None means "as config/routing.toml says"."""
         return {Capability.LLM: self.llm_provider, Capability.TTS: self.tts_provider,
-                Capability.IMAGE: self.image_provider, Capability.IMAGE_SEARCH: self.image_search_provider,
+                Capability.IMAGE: self.image_provider if self.ai_image_generation_enabled else MOCK,
+                Capability.IMAGE_SEARCH: self.image_search_provider,
                 Capability.SEARCH: self.search_provider,
                 Capability.VIDEO_GENERATION: self.video_generation_provider}[capability]
 
     def fallback(self, capability: Capability) -> str | None:
         return {Capability.LLM: self.llm_fallback_provider, Capability.TTS: self.tts_fallback_provider,
-                Capability.IMAGE: self.image_fallback_provider, Capability.IMAGE_SEARCH: None,
+                Capability.IMAGE: self.image_fallback_provider if self.ai_image_generation_enabled else None,
+                Capability.IMAGE_SEARCH: None,
                 Capability.SEARCH: self.search_fallback_provider,
                 Capability.VIDEO_GENERATION: self.video_generation_fallback_provider}[capability]
 
@@ -275,6 +288,9 @@ class ProviderSettings(BaseSettings):
     def exclude_domains(self) -> list[str]:
         return _csv(self.search_exclude_domains)
 
+    def library_hosts(self) -> list[str]:
+        return [h.lower() for h in _csv(self.image_library_hosts)]
+
     def languages(self) -> list[str]:
         return _csv(self.tts_languages)
 
@@ -303,7 +319,7 @@ class ProviderSettings(BaseSettings):
             if provider not in known:
                 problems.append(f"{var}='{provider}' is not a known {cap.value} provider (known: {sorted(known)})")
                 continue
-            if provider == MOCK:
+            if provider in LOCAL_PROVIDERS:
                 continue
             if self.offline:
                 problems.append(f"{var}='{provider}' needs the network, but {self._offline_reason()}")
@@ -316,6 +332,8 @@ class ProviderSettings(BaseSettings):
             problems.append("LLM_FALLBACK_PROVIDER and LLM_FALLBACK_MODEL must be set together")
         if self.llm_fallback_provider and not self.llm_provider:
             problems.append("LLM_FALLBACK_PROVIDER needs LLM_PROVIDER (or define fallbacks in config/routing.toml)")
+        if self.image_search_provider == LIBRARY and self.image_library_dir is None:
+            problems.append("IMAGE_SEARCH_PROVIDER='library' needs IMAGE_LIBRARY_DIR (the directory with library.json)")
         if self.image_quality is not None or self.image_size is not None:
             from app.config.billing import image_option_problems
             if any(x != MOCK for x in self.chain(Capability.IMAGE)):
@@ -339,13 +357,14 @@ class ProviderSettings(BaseSettings):
     def describe(self) -> dict:
         """The configuration as safe-to-print data: providers, models, fallbacks and whether each credential is
         set. Never a secret value."""
-        out: dict = {"mode": self.mode, "offline": self.offline, "capabilities": {}}
+        out: dict = {"mode": self.mode, "offline": self.offline,
+                     "ai_image_generation_enabled": self.ai_image_generation_enabled, "capabilities": {}}
         for cap in Capability:
             entry: dict = {"provider": self.primary(cap) or "(config/routing.toml)", "model": self.model(cap),
                            "fallback": self.fallback(cap)}
             creds = {}
             for provider in filter(None, (self.primary(cap), self.fallback(cap))):
-                if provider in KNOWN_PROVIDERS[cap] and provider != MOCK:
+                if provider in KNOWN_PROVIDERS[cap] and provider not in LOCAL_PROVIDERS:
                     _, var = self.credential(cap, provider)
                     creds[provider] = f"set ({var})" if var else "missing"
             if creds:

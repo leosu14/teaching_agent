@@ -138,7 +138,7 @@ class ProductionService:
     # --- preflight (no provider calls) -------------------------------------------------------------------------
 
     def budget(self) -> TaskBudget:
-        return self._settings.production.budget()
+        return self._settings.task_budget()
 
     def lesson_request(self, task: ProductionTask) -> LessonRequest:
         framework_id = self._framework_for(task.level)
