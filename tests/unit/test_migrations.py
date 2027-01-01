@@ -45,8 +45,11 @@ def diffs(u: str) -> list:
         engine.dispose()
 
 
-HEAD = "0009_identity_foundation"  # the newest revision: the account tables
+HEAD = "0011_plans_and_usage"  # the newest revision: plans and usage events
 BEFORE_ACCOUNTS = "0008_spend_idempotency_index"
+BEFORE_PLANS = "0009_identity_foundation"
+PLAN_TABLES = ("subscriptions", "subscription_changes", "usage_events")
+NEW_TABLES = ACCOUNT_TABLES + PLAN_TABLES  # all empty after an upgrade, and both revisions can be stepped back
 
 
 def test_one_head_on_top_of_the_baseline() -> None:
@@ -319,10 +322,10 @@ def _add_account(u: str) -> None:
 def test_0009_adds_empty_tables_and_changes_no_existing_row(tmp_path) -> None:
     u = url(tmp_path)
     before = _at_0008_with_people(u)
-    assert not set(ACCOUNT_TABLES) & set(before)
+    assert not set(NEW_TABLES) & set(before)
     assert upgrade(u).after == HEAD and diffs(u) == []
     after = _contents(u)
-    assert {t: after.pop(t) for t in ACCOUNT_TABLES} == dict.fromkeys(ACCOUNT_TABLES, [])  # no account is made
+    assert {t: after.pop(t) for t in NEW_TABLES} == dict.fromkeys(NEW_TABLES, [])  # no account is made
     assert after == before
 
 
@@ -339,7 +342,7 @@ def test_stepping_back_lets_the_previous_version_start_and_keeps_the_accounts(tm
         dispose(create_db(u, "migrations"))
     assert revision(u) == BEFORE_ACCOUNTS
     after = _contents(u)
-    assert len(after["users"]) == 1 and {t: rows for t, rows in after.items() if t not in ACCOUNT_TABLES} == before
+    assert len(after["users"]) == 1 and {t: rows for t, rows in after.items() if t not in NEW_TABLES} == before
     assert upgrade(u).after == HEAD and diffs(u) == [] and _contents(u) == after
 
 
@@ -383,6 +386,25 @@ def test_a_drop_that_fails_half_way_changes_nothing_and_no_one_writes_meanwhile(
     with pytest.raises(StepBackRefused, match="disk failed"):
         step_back(u, BEFORE_ACCOUNTS, drop_empty_tables=True)
     assert len(dropped) == 3 and revision(u) == HEAD and diffs(u) == []
+
+
+def test_stepping_back_from_plans_keeps_the_subscriptions_and_usage(tmp_path, monkeypatch) -> None:
+    u = url(tmp_path)
+    upgrade(u)
+    _add_account(u)
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(T["subscriptions"].insert().values(user_id="usr_1", plan="pro", source="admin", updated_at=NOW))
+    engine.dispose()
+    before = _contents(u)
+    with pytest.raises(StepBackRefused, match="hold data .subscriptions."):
+        step_back(u, BEFORE_PLANS, drop_empty_tables=True)
+    with monkeypatch.context() as previous:  # the version before: its newest revision is 0009
+        previous.setattr("app.storage.migrate.head_revision", lambda: BEFORE_PLANS)
+        step_back(u, BEFORE_PLANS)
+        dispose(create_db(u, "migrations"))
+    assert revision(u) == BEFORE_PLANS and _contents(u) == before
+    assert upgrade(u).after == HEAD and diffs(u) == [] and _contents(u) == before
 
 
 def test_0009_refuses_a_table_of_another_application(tmp_path) -> None:
