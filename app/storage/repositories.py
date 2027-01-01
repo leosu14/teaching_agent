@@ -86,7 +86,7 @@ from app.schemas.teaching import (
     TurnLease,
     TurnLeaseLost,
 )
-from app.storage.learner_records import keeps_school, of_class_school
+from app.storage.learner_records import deletion_lock_key, keeps_school, of_class_school
 from app.storage.orm import (
     ObjectDeletionRow,
     ObjectHoldRow,
@@ -187,17 +187,13 @@ def _guard(s: Session) -> None:
         raise LearnerDataGone()
 
 
-def _deletion_lock_key(learner_id: str) -> str:
-    return f"learner-data-deletion:{learner_id}"
-
-
 def _guard_lock(s: Session) -> None:
     """The learner's deletion lock, shared, for a write made for them (PostgreSQL; a no-op without a guard). Taken
     again in the same transaction it is simply held twice, until the commit."""
     guard = learner_guard()
     if guard is not None and s.get_bind().dialect.name == "postgresql":
         s.execute(text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
-                  {"key": _deletion_lock_key(guard.learner_id)})
+                  {"key": deletion_lock_key(guard.learner_id)})
 
 
 # The event-order lock's key: the two-key form of PostgreSQL's advisory locks, a key space apart from the one-key
@@ -2384,6 +2380,12 @@ class SqlLearnerDataRepository:
                     row.next_attempt_at = self._clock() + _retry_wait(row.attempts)
             return "pending"
 
+    def keeps_record(self, learner_id: str) -> bool:
+        """Whether a deletion leaves which school the id belongs to (an id the operator assigned)."""
+        with self._sessions() as s:
+            return s.scalar(select(LearnerRecordRow.learner_id).where(LearnerRecordRow.learner_id == learner_id,
+                                                                      keeps_school())) is not None
+
     def holds_data(self, learner_id: str) -> bool:
         """Whether any row of `ERASED_TABLES` is still the learner's (tests and the deletion's own check)."""
         with self._sessions() as s:
@@ -2415,7 +2417,7 @@ class SqlLearnerDataRepository:
             s.execute(update(LearnerRow).where(LearnerRow.learner_id == learner_id).values(version=LearnerRow.version))
         elif dialect == "postgresql":
             s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                      {"key": _deletion_lock_key(learner_id)})
+                      {"key": deletion_lock_key(learner_id)})
         s.execute(select(TaskRow.task_id).where(TaskRow.learner_id == learner_id).order_by(TaskRow.task_id)
                   .with_for_update())
         s.execute(select(LearnerRow.learner_id).where(LearnerRow.learner_id == learner_id).with_for_update())

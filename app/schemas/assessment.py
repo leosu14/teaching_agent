@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime
 from enum import Enum
 from typing import Literal
@@ -190,11 +191,14 @@ class RubricCriterion(Schema):
     indicators: list[str] = Field(default_factory=list)  # reference phrasings that show the criterion is met
 
 
+_RUBRIC_KEY = re.compile(r"rub_[0-9a-f]{64}")
+
+
 def rubric_key(rubric_id: str, school: str) -> str:
     """What a rubric is stored under. Its id is chosen by its author and is the author's school's own: the same id in
     another school (or in none, "") is another rubric. Without a school it is the id itself, as it always was, unless
-    the id could pass for one of these keys."""
-    if not school and not rubric_id.startswith("rub_"):
+    the id has the exact form of these keys."""
+    if not school and not _RUBRIC_KEY.fullmatch(rubric_id):
         return rubric_id
     return f"rub_{hashlib.sha256(json.dumps([school, rubric_id]).encode()).hexdigest()}"
 

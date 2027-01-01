@@ -7,14 +7,18 @@ import os
 import threading
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from app.schemas.classroom import Classroom
 from app.schemas.common import new_id, utcnow
+from app.schemas.learner import LearnerProfile
 from app.schemas.learner_record import RecordUnavailable
 from app.storage.db import create_db, dispose
+from app.storage.inventory import read_only_sessions
 from app.storage.learner_records import SqlLearnerRecordRepository
 from app.storage.migrate import upgrade
-from app.storage.repositories import SqlClassRepository, SqlLearnerDataRepository
+from app.storage.orm import LearnerRecordRow, LearnerRow
+from app.storage.repositories import SqlClassRepository, SqlLearnerDataRepository, SqlLearnerRepository
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TA_TEST_POSTGRES_URL"),
                                 reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL school isolation tests")
@@ -106,3 +110,27 @@ def test_joins_racing_with_claims_never_cross_schools(sessions) -> None:
         for t in SCHOOLS:
             assert [s for s in SCHOOLS if classes.member(f"cls-{s}", ids[t]) is not None] == [t]
             assert [s for s in SCHOOLS if classes.teaches("t", s, ids[t])] == [t]
+
+
+def test_counting_cannot_write(fresh_db) -> None:
+    upgrade(fresh_db)
+    with read_only_sessions(fresh_db, "learner_records") as readers:
+        assert SqlLearnerRecordRepository(readers).counts() == (0, 0, 0)
+        with pytest.raises(DBAPIError, match="read-only"):
+            SqlLearnerRecordRepository(readers).assign({"x": "a"})
+
+
+def test_a_save_racing_with_a_deletion_leaves_data_and_record_together(sessions) -> None:
+    records, data, learners = SqlLearnerRecordRepository(sessions), SqlLearnerDataRepository(sessions), \
+        SqlLearnerRepository(sessions)
+    for round_ in range(25):
+        learner = f"l{round_}"
+
+        def save(learner=learner):
+            records.claim(learner, learner, None)
+            learners.save(LearnerProfile(learner_id=learner, display_name="x"))
+            records.confirm(learner, learner, None)
+
+        assert together([save, lambda: data._erase(learner)])[0] is None
+        with sessions() as s:
+            assert (s.get(LearnerRow, learner) is None) == (s.get(LearnerRecordRow, learner) is None)

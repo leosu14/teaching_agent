@@ -130,3 +130,30 @@ def test_a_learner_with_a_record_in_the_school_is_not_given_another(url, session
     assert service.assign(no_class="school-a", apply=True).assigned_now == 1  # the other one
     assert "alone" in {u.learner_id for u in service.unassigned()}
     assert run(monkeypatch, capsys, url, "--learner", "alone=school-a", "--apply")[0] == 2
+
+
+def test_a_personal_record_cannot_be_claimed_over_a_schools_class(sessions, service) -> None:
+    with sessions.begin() as s:
+        add_existing_people(s.connection())
+    with pytest.raises(RecordUnavailable):
+        service.claim("one", "one", None)
+    service.claim("ind", "ind", None)
+
+
+def test_a_computed_id_without_its_row_belongs_to_nobody(sessions, service) -> None:
+    record = derived_record_id("ana", "a")
+    with sessions.begin() as s:
+        add_existing_people(s.connection())
+        s.execute(T["class_members"].update().where(T["class_members"].c.learner_id == "one").values(learner_id=record))
+    repo = SqlLearnerRecordRepository(sessions)
+    assert repo.school(record) == record and repo.school("nobody") == PERSONAL
+    assert record not in {u.learner_id for u in service.unassigned()}
+
+
+def test_apply_on_an_older_schema_says_what_to_do(tmp_path, monkeypatch, capsys) -> None:
+    url = f"sqlite:///{tmp_path / 'db.sqlite'}"
+    upgrade(url)
+    step_back(url, "0009_identity_foundation")  # the table is there, the revision is not
+    monkeypatch.setenv("TA_DATABASE_SCHEMA", "migrations")
+    code, out = run(monkeypatch, capsys, url, "--apply")
+    assert code == 2 and "UNREACHABLE" not in out and "PROBLEM" in out

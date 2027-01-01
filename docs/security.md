@@ -221,8 +221,8 @@ records with two ids, and neither school can reach the other's:
   record. `GET /me` returns the resolved ids (with `sign_in_ids`, the sign-in's id for each), and clients must use
   those. A school's record has an id of the form `lrn_…`, computed from the school and the sign-in's id. A sign-in that
   lists such an id gets nothing for it. The sign-in's own id names the personal record, or one the operator assigned.
-- **No id moves between schools.** So a check stays true while the request runs, whatever other schools do meanwhile. An
-  id the operator assigned to a school keeps its `learner_records` row when the learner's data is deleted
+- **No id moves between schools** while the API runs. So a check stays true while the request runs, whatever other
+  schools do meanwhile. Only the operator's assignment gives an id to a school, with the API stopped. An id the operator assigned to a school keeps its `learner_records` row when the learner's data is deleted
   ([privacy](privacy.md)).
 - **Teachers.** A roster entry counts only when the learner record belongs to the class's school. This is checked in
   the database on every roster read (`of_class_school`, `app/storage/learner_records.py`), so it covers the learner
@@ -231,7 +231,8 @@ records with two ids, and neither school can reach the other's:
 - **Joining.** A record joins classes of its own school only, checked in the join's own transaction.
 - **First change.** A new record's row is stored with the first change made for it, for good. Reads store nothing.
 - **Rubrics and task keys.** A rubric belongs to the school of the lesson it was registered for (`rubric_key`): another
-  school's author can neither use nor detect it, and may use the same id. `Idempotency-Key`s are per school's record.
+  school's author can neither use nor detect it, and may use the same id. Rubrics from before this rule have no school:
+  the items that use them go on doing so, and authors without a school can still use them if they know the id. `Idempotency-Key`s are per school's record.
 - **Data from before.** A learner stored before this rule has no school. With a sign-in that has a school it is open to
   nobody (`404`, and missing from `/me`) until the operator assigns it
   ([deployment](deployment.md#assigning-existing-learners-to-schools)). Without schools it stays a personal record.

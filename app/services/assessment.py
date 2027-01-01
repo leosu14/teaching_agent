@@ -108,6 +108,10 @@ def grade_id_for(attempt_id: str, item_id: str) -> str:
     return stable_id("agrade", attempt_id, item_id)
 
 
+def _rubric_conflict(rubric: AssessmentRubric) -> ItemConflict:
+    return ItemConflict(f"{rubric.rubric_id} is already stored with different content")
+
+
 class AssessmentService:
     def __init__(self, repository: AssessmentRepository, grader: AgentSemanticGrader | None, *,
                  artifacts: ArtifactService, memory: LearnerMemoryService, knowledge: KnowledgeBase,
@@ -155,13 +159,21 @@ class AssessmentService:
 
     def _register(self, data: RegisterAssessmentItem, item: AssessmentItem, m: LessonMaterial) -> AssessmentItem:
         rubric, school = data.rubric, self._school_of(m.task.learner_id)
-        if rubric is not None:
-            self._save_rubric(rubric, school)
-        elif item.rubric_id is not None:
-            rubric = self._repo.rubric(item.rubric_id, school)
+        item = item.model_copy(update={"lesson_id": m.artifact.artifact_id})
+        if item.rubric_id is not None:
+            # An item of this lesson that is stored already keeps the rubric it has, also one from before.
+            again = self._repo.item(item.assessment_item_id) == item
+            current = self._rubric_of(item, item.rubric_id, school) if again else None
+            if current is not None and rubric is not None and current.content_hash() != rubric.content_hash():
+                raise _rubric_conflict(rubric)
+            rubric = current or rubric
+            if rubric is None:
+                rubric = self._repo.rubric(item.rubric_id, school)
+            elif current is None:
+                self._save_rubric(rubric, school)
             if rubric is None:
                 raise InvalidAssessmentRequest(f"rubric {item.rubric_id} is not registered")
-        self._repo.save_item(item.model_copy(update={"lesson_id": m.artifact.artifact_id}))
+        self._repo.save_item(item)
         stored = self.item(item.assessment_item_id)
         scope = self._scope(m.task.task_id, None)
         self._store_definitions(stored, rubric, m.task.task_id, scope)
@@ -171,7 +183,7 @@ class AssessmentService:
         try:
             self._repo.save_rubric(rubric, school)
         except ItemConflict:  # by the author's id, not the stored key
-            raise ItemConflict(f"{rubric.rubric_id} is already stored with different content") from None
+            raise _rubric_conflict(rubric) from None
 
     def _rubric_of(self, item: AssessmentItem, rubric_id: str, school: str) -> AssessmentRubric | None:
         """The rubric of an item that is already stored. One from before rubrics had schools is stored without one; only
@@ -201,14 +213,16 @@ class AssessmentService:
         existing = self._repo.attempt(request.attempt_id)
         if existing is not None:
             return self._replay(existing, digest, scope)
-        new = self._repo.save_item(item)
         rubric, school = request.rubric, self._school_of(request.learner_id)
         if rubric is not None:
             self._save_rubric(rubric, school)
         elif item.rubric_id is not None:
-            rubric = self._repo.rubric(item.rubric_id, school) if new else self._rubric_of(item, item.rubric_id, school)
+            stored = self._repo.item(item.assessment_item_id) == item
+            rubric = self._rubric_of(item, item.rubric_id, school) if stored else \
+                self._repo.rubric(item.rubric_id, school)
             if rubric is None:
                 raise InvalidAssessmentRequest(f"rubric {item.rubric_id} is not registered")
+        self._repo.save_item(item)
         scope = self._scope(request.task_id, scope, request)
         grade_id = grade_id_for(request.attempt_id, item.assessment_item_id)
         scope.events.emit(EventType.ASSESSMENT_STARTED, task_id=scope.task_id, node_id=scope.node_id, fence=scope.fence,

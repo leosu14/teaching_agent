@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, union
+from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, text, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
@@ -21,6 +21,7 @@ from app.storage.orm import (
     ClassRow,
     GradeOverrideRow,
     LearnerRecordRow,
+    LearnerRow,
     LessonReleaseRow,
 )
 
@@ -60,6 +61,10 @@ def of_class_school(learner, class_tenant) -> ColumnElement[bool]:
 def keeps_school() -> ColumnElement[bool]:
     """The rows a learner's deletion leaves: a sign-in's own id that the operator assigned to a school."""
     return and_(LearnerRecordRow.learner_id == LearnerRecordRow.external_id, LearnerRecordRow.tenant_id != PERSONAL)
+
+
+def deletion_lock_key(learner_id: str) -> str:
+    return f"learner-data-deletion:{learner_id}"
 
 
 def _has_data(s: Session, learner_id: str) -> bool:
@@ -130,6 +135,27 @@ class SqlLearnerRecordRepository:
         except IntegrityError:  # claimed meanwhile
             if not self._is(learner_id, external_id, school):
                 raise RecordUnavailable() from None
+
+    def confirm(self, learner_id: str, external_id: str, tenant_id: str | None) -> None:
+        """After a write that needs no earlier data (a profile, a lesson request): store the record's row again when a
+        deletion removed it between the claim and the write, so that no data is left without one. Nothing is stored
+        when the deletion came last: it is serialised with this, as with every write for the learner."""
+        school = school_of(tenant_id)
+        if self._is(learner_id, external_id, school):
+            return
+        try:
+            with self._sessions.begin() as s:
+                if s.get_bind().dialect.name == "postgresql":
+                    s.execute(text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
+                              {"key": deletion_lock_key(learner_id)})
+                else:  # the first write takes the database's write lock
+                    s.execute(update(LearnerRow).where(LearnerRow.learner_id == learner_id)
+                              .values(version=LearnerRow.version))
+                if _has_data(s, learner_id):
+                    s.add(LearnerRecordRow(learner_id=learner_id, external_id=external_id, tenant_id=school,
+                                           created_at=self._clock()))
+        except IntegrityError:  # stored meanwhile, by another request or by the operator
+            self._is(learner_id, external_id, school)
 
     def _is(self, learner_id: str, external_id: str, school: str) -> bool:
         """True: this school's record. False: nobody's yet. RecordUnavailable: another's."""

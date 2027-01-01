@@ -19,10 +19,13 @@ class AssessmentSubmission(Schema):
     answers: list[LearnerAnswer]
 
 
-@router.put("/{learner_id}", response_model=LearnerProfileView, dependencies=[Depends(require_learner)])
-def upsert_learner(learner_id: str, body: LearnerProfileInput,
+@router.put("/{learner_id}", response_model=LearnerProfileView)
+def upsert_learner(learner_id: str, body: LearnerProfileInput, a: Access = Depends(access),
                    c: Container = Depends(container)) -> LearnerProfileView:
-    return LearnerProfileView.of(c.learner_service.upsert(learner_id, body))
+    a.check(learner_id)
+    profile = c.learner_service.upsert(learner_id, body)
+    a.stored(learner_id)
+    return LearnerProfileView.of(profile)
 
 
 @router.get("/{learner_id}", response_model=LearnerProfileView, dependencies=[Depends(require_learner)])

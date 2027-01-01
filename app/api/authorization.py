@@ -88,6 +88,12 @@ class Access:
         raise ResourceNotFound()
 
 
+    def stored(self, owner: str) -> None:
+        """After a write that can start a learner's data: see `SqlLearnerRecordRepository.confirm`."""
+        if self.records is not None and owner in self.principal.external_ids:
+            self.records.confirm(owner, self.principal.external_ids[owner], self.principal.tenant_id)
+
+
 def access(request: Request, p: Principal = Depends(principal), c: Container = Depends(container)) -> Access:
     method = request.method.upper()
     stores = method not in READ_METHODS and method != "DELETE"

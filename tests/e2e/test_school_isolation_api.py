@@ -5,16 +5,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import insert, text, update
 
 from app.api.auth import AUTHOR, TEACHER
+from app.schemas.assessment import AssessmentRubric, AssessRequest
 from app.schemas.common import utcnow
 from app.schemas.learner_record import derived_record_id
 from app.schemas.learner import LearnerProfileInput
-from app.storage.orm import ClassMemberRow, ClassRow, LearnerRecordRow
+from app.services.assessment import InvalidAssessmentRequest, ItemConflict
+from app.storage.orm import AssessmentRubricRow, ClassMemberRow, ClassRow, LearnerRecordRow, LearnerRow
 from tests.auth import TestAuth, client_for
 from tests.e2e import test_security_api
 from tests.e2e.test_security_api import NOT_FOUND, TEACHER_ID, routes, send
@@ -263,6 +266,9 @@ def test_an_assigned_id_stays_the_schools_after_its_data_is_deleted(container) -
     auth = TestAuth()
     with client_for(container, "old", auth=auth, tenant_id=A) as c:
         assert c.delete("/learners/old").json()["records"] == {"learners": 1}
+        again = c.delete("/learners/old").json()
+        assert again["records"] == {} and "learner_records" in again["retained"]
+        assert not container.learner_deletion.repository.holds_data("old")
         for tenant in (None, B):
             elsewhere = auth.headers("old", tenant_id=tenant)
             assert c.get("/me", headers=elsewhere).json()["learner_ids"] == [derived_record_id("old", tenant)]
@@ -296,22 +302,82 @@ def test_a_rubric_is_its_schools_own(school) -> None:
     assert [repo.rubric("rub-a", s).name for s in (A, B)] == ["A's", "B's"] and repo.rubric("rub-a") is None
 
 
-def test_an_item_from_before_keeps_its_rubric_when_its_learner_is_assigned(world) -> None:
+@pytest.mark.parametrize("rubric_id", ["r", "rub_x"])
+def test_an_item_from_before_keeps_its_rubric_when_its_learner_is_assigned(world, rubric_id) -> None:
+    """Rubrics were stored under the author's id, whatever it looked like."""
     env, ids, auth = world
     concept = env.container.assessment_service.item(ids["item"]).concept_id
     item = {"assessment_item_id": "i1", "lesson_id": ids["task"], "concept_id": concept, "prompt": "Why?",
-            "expected_answer": "x", "response_type": "FREE_TEXT", "language": "es", "rubric_id": "r"}
-    rubric = {"rubric_id": "r", "name": "Before", "criteria": [
+            "expected_answer": "x", "response_type": "FREE_TEXT", "language": "es", "rubric_id": rubric_id}
+    rubric = {"rubric_id": rubric_id, "name": "Before", "criteria": [
         {"criterion_id": "the-criterion", "description": "x", "weight": 1.0, "indicators": ["hola"]}]}
+    other = {**rubric, "name": "Another"}
     with client_for(env.container, LEARNER, auth=auth, roles=(AUTHOR,)) as c:
-        assert c.post("/assessment-items", json={"item": item, "rubric": rubric}).status_code == 201
+        def register(body, headers=None) -> int:
+            return c.post("/assessment-items", json=body, headers=headers).status_code
+
+        assert register({"item": item, "rubric": rubric}) == 201
         with env.container._sessions.begin() as s:
+            assert s.get(AssessmentRubricRow, rubric_id) is not None  # where the version before stored and reads it
             s.execute(update(LearnerRecordRow).where(LearnerRecordRow.learner_id == LEARNER).values(tenant_id=A))
         in_a = auth.headers(LEARNER, tenant_id=A, roles=(AUTHOR,))
         r = c.post("/assessment-items/i1/attempts", json={"learner_id": LEARNER, "answer": "hola"}, headers=in_a)
         assert r.status_code == 201 and "the-criterion" in r.text, r.text
-        again = c.post("/assessment-items", json={"item": {**item, "assessment_item_id": "i2"}}, headers=in_a)
-        assert again.status_code == 422  # a new item of the school cannot use one from outside it
+        # the item stays as it is: the same again is a no-op, another rubric a conflict
+        assert register({"item": item}, in_a) == 200 and register({"item": item, "rubric": rubric}, in_a) == 200
+        assert register({"item": item, "rubric": other}, in_a) == 409
+        for _ in range(2):  # a new item of the school cannot use one from outside it, also when tried again
+            assert register({"item": {**item, "assessment_item_id": "i2"}}, in_a) == 422
+        assert register({"item": {**item, "assessment_item_id": "i2"}, "rubric": other}, in_a) == 201
+
+
+def test_grading_an_unknown_item_never_finds_a_rubric_of_no_school(world) -> None:
+    env, ids, auth = world
+    service = env.container.assessment_service
+    service.repository.save_rubric(AssessmentRubric(rubric_id="r", name="x", criteria=[
+        {"criterion_id": "c", "description": "x", "weight": 1.0}]))
+    with env.container._sessions.begin() as s:
+        s.execute(update(LearnerRecordRow).where(LearnerRecordRow.learner_id == LEARNER).values(tenant_id=A))
+    item = service.item(ids["item"]).model_copy(update={"assessment_item_id": "new", "rubric_id": "r"})
+    for n in range(2):
+        with pytest.raises(InvalidAssessmentRequest, match="not registered"):
+            asyncio.run(service.assess(AssessRequest(item=item, learner_id=LEARNER, answer="x", attempt_id=f"n{n}",
+                                                     task_id=ids["task"], source="api")))
+
+
+def test_a_rubric_conflict_names_the_authors_id_only(container) -> None:
+    service = container.assessment_service
+    rubric = AssessmentRubric(rubric_id="mine", name="x", criteria=[
+        {"criterion_id": "c", "description": "x", "weight": 1.0}])
+    service._save_rubric(rubric, A)
+    with pytest.raises(ItemConflict) as conflict:
+        service._save_rubric(rubric.model_copy(update={"name": "y"}), A)
+    assert str(conflict.value).startswith("mine ")
+
+
+@pytest.mark.parametrize("tenant", [None, A])
+def test_a_deletion_during_a_first_save_leaves_no_data_without_a_record(container, monkeypatch, tenant) -> None:
+    auth, record = TestAuth(), "ana" if tenant is None else derived_record_id("ana", tenant)
+    service = container.learner_service
+    save = service.upsert
+
+    def after_deletion(learner_id, data):
+        container.learner_deletion.delete(learner_id)
+        return save(learner_id, data)
+
+    def before_deletion(learner_id, data):
+        profile = save(learner_id, data)
+        container.learner_deletion.delete(learner_id)
+        return profile
+
+    with client_for(container, "ana", auth=auth, tenant_id=tenant) as c:
+        for raced, left in ((after_deletion, 1), (before_deletion, 0)):
+            monkeypatch.setattr(service, "upsert", raced)
+            assert put(c, record).status_code == 200
+            with container._sessions() as s:
+                assert s.query(LearnerRecordRow).count() == s.query(LearnerRow).count() == left
+        other = auth.headers("ana", tenant_id=B)
+        assert c.get("/me", headers=other).json()["learner_ids"] == [derived_record_id("ana", B)]
 
 
 def test_an_idempotency_key_is_per_school(container) -> None:

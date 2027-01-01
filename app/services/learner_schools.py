@@ -17,7 +17,8 @@ The bulk options skip a learner who already has another record in that school. A
 only ever assigned by `--learner`. Learner ids may be personal data and are printed only with `--list`.
 
 Exit codes: 0 done, 2 configuration or a refused assignment, 3 the database could not be used.
-Counting uses a read-only connection and creates nothing.
+Counting uses a read-only connection and creates nothing. Use `--apply` only while the API and the workers are stopped: a
+request that started before the assignment would still treat the learner as a personal record.
 """
 
 from __future__ import annotations
@@ -43,6 +44,10 @@ class LearnerRecordService:
     def claim(self, learner_id: str, external_id: str, tenant_id: str | None) -> None:
         """Before a change to the record: it is this school's from now on (RecordUnavailable when it cannot be)."""
         self._repo.claim(learner_id, external_id, tenant_id)
+
+    def confirm(self, learner_id: str, external_id: str, tenant_id: str | None) -> None:
+        """After a change that may have raced with a deletion: what was stored has its record row."""
+        self._repo.confirm(learner_id, external_id, tenant_id)
 
     # --- the operator -------------------------------------------------------------------------------------------------
 
@@ -112,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-class", metavar="SCHOOL", type=_school, help="learners no class names")
     parser.add_argument("--learner", metavar="ID=SCHOOL", type=_learner, action="append", default=[])
     parser.add_argument("--list", action="store_true", help="list the unassigned learners (may be personal data)")
-    parser.add_argument("--apply", action="store_true", help="write the assignments (final)")
+    parser.add_argument("--apply", action="store_true", help="write the assignments (final; stop the API and workers first)")
     args = parser.parse_args(argv)
     learners = dict(args.learner)
     if len(learners) != len(args.learner):
@@ -145,6 +150,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except NotAnApplicationDatabase as exc:
         print(f"PROBLEM: {exc} (an older version's needs `python -m app.storage.migrate upgrade` first)")
+        return 2
+    except ConfigError as exc:  # the schema is not this version's
+        print(f"PROBLEM: {exc}")
         return 2
     except RecordUnavailable:
         print("PROBLEM: a --learner has no data, or has a record in that school or its school set already; nothing was "
