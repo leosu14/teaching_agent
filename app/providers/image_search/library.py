@@ -42,7 +42,7 @@ MIN_MATCH = 0.5  # share of the query's words an image must match
 MIN_WORDS = 2  # and how many at least (every word of a shorter query): one shared word does not make a picture fit
 NON_COMMERCIAL = re.compile(r"\bnc\b|\bby ?nc\b|(?<!\bcommercial and )(?<!\bcommercial or )\bnon ?commercial")
 NON_COMMERCIAL_URL = re.compile(r"\bby ?nc\b")
-NO_RIGHTS = re.compile(r"(unknown|none|n a|tbd|no licen[cs]e)( licen[cs]e)?|.*\b(unlicensed|all rights reserved)\b.*")
+NO_RIGHTS = re.compile(r"(licen[cs]e )?(unknown|none|n a|tbd|no licen[cs]e)( licen[cs]e)?|.*\b(unlicensed|all rights reserved)\b.*")
 
 
 def _plain(text: str) -> str:

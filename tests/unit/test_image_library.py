@@ -104,7 +104,7 @@ async def test_one_shared_word_does_not_make_a_picture_fit(tmp_path) -> None:
     ({"license_name": ""}, "license_name"), ({"source_url": "ftp://x"}, "source_url"),
     ({"creator": None}, "creator or an attribution_text"), ({"license_name": "CC BY-NC 4.0"}, "NonCommercial"),
     ({"license_name": "CC_BY_NC_4.0"}, "NonCommercial"), ({"license_name": "CC BYNC"}, "NonCommercial"), ({"license_name": "Non Commercial"}, "NonCommercial"),
-    ({"license_name": "unknown"}, "not known"), ({"license_name": "All rights reserved"}, "not known"),
+    ({"license_name": "Licence unknown"}, "not known"), ({"license_name": "All rights reserved"}, "not known"),
     ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/BY-NC/4.0/"}, "NonCommercial"),
     ({"license_name": "CC", "license_url": "https://creativecommons.org/licenses/by-nc-sa/4.0/"}, "NonCommercial"),
     ({"file": None}, "either a file or a url"), ({"file": "../secret.png"}, "outside the library"),
@@ -276,6 +276,8 @@ def test_a_plan_is_cut_to_the_sources_it_may_use_instead_of_failing_the_lesson()
 
     search, generate = ["search"], ["generate"]
     assert within_sources(proposal, None, None) == proposal
+    blank = VisualPlanProposal.model_validate({"requirements": [{**drawn, "search_query": " "}]})
+    assert within_sources(blank, None, 0).requirements == []
     assert sources(None, 0) == [search, search, search]
     assert sources(1, 0) == [search]
     assert sources(0, 4) == [generate, generate]  # the photo that can only be searched is left out

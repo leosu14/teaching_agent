@@ -96,6 +96,11 @@ class VisualRequirementProposal(Schema):
         aspect_value(value)
         return value
 
+    @field_validator("search_query", "generation_prompt")
+    @classmethod
+    def _blank(cls, value: str | None) -> str | None:
+        return value if value and value.strip() else None  # blank text is no source to fall back to
+
     @model_validator(mode="after")
     def _consistent(self) -> VisualRequirementProposal:
         # Messages name fields and rules only, never a value the model wrote.
