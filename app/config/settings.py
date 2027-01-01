@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +30,7 @@ from app.schemas.video import VideoConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COURSES_DIR = REPO_ROOT / "courses"
+logger = logging.getLogger(__name__)
 
 
 def course_path(entry: str) -> Path:
@@ -360,6 +364,33 @@ class Settings(BaseSettings):
                             "LLM_INPUT_PRICE_PER_MTOK and LLM_OUTPUT_PRICE_PER_MTOK price LLM_MODEL only")
         return gaps
 
+    def model_shutdowns(self, today: date | None = None) -> tuple[list[str], list[str]]:
+        """(problems, warnings) about the routed LLM models the vendor shuts down, from the dates in the routing file:
+        a problem from the shutdown day (UTC) on, when every request would be refused, a warning before it. OpenAI's
+        dates are those of its own API: another OpenAI-compatible endpoint (Azure, vLLM) is not checked."""
+        from app.config.providers import apply_llm_overrides
+        from app.config.routing import load_routing
+
+        p = self.providers
+        if p.offline:
+            return [], []
+        today = today or datetime.now(timezone.utc).date()
+        openai_itself = (urlsplit(p.openai_base_url).hostname or "").endswith("api.openai.com")
+        problems, warnings = [], []
+        routing = apply_llm_overrides(load_routing(self.routing_file), p)
+        for target in routing.all_targets():
+            profile = routing.profile(target)
+            if profile is None or profile.shutdown is None or (target.provider == "openai" and not openai_itself):
+                continue
+            use = f"; move to '{profile.replacement}' (docs/configuration.md)" if profile.replacement else ""
+            if today >= profile.shutdown:
+                problems.append(f"the LLM model '{target.model}' ({target.provider}) was shut down by its vendor on "
+                                f"{profile.shutdown}{use}")
+            else:
+                warnings.append(f"the LLM model '{target.model}' ({target.provider}) shuts down on "
+                                f"{profile.shutdown} (days left: {(profile.shutdown - today).days}){use}")
+        return problems, warnings
+
     def cost_cap_problems(self) -> list[str]:
         """Why the run-wide cap (TA_BUDGET_TOTAL_MAX_COST_USD) cannot bind: a paid capability in use without a price
         would be reserved at $0 and slip past it. Empty when the cap is off or every paid capability is priced."""
@@ -578,6 +609,11 @@ class Settings(BaseSettings):
         """Startup validation: provider configuration first (every problem at once, secrets never shown), then the
         local corpora the mock and local providers read."""
         self.providers.validate_startup()
+        gone, leaving = self.model_shutdowns()
+        if gone:
+            raise ConfigError("a configured model no longer exists:\n  - " + "\n  - ".join(gone))
+        for warning in leaving:
+            logger.warning(warning)
         problems = self.cost_cap_problems()  # fail closed: a cap that an unpriced capability could bypass
         if problems:
             raise ConfigError("the run-wide spending cap cannot bind:\n  - " + "\n  - ".join(problems))

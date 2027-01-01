@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.config.routing import ConfigError, ModelPricing, RoutingConfig, RoutingTarget
+from app.config.routing import ConfigError, ModelPricing, ModelProfile, ReasoningEffort, RoutingConfig, RoutingTarget
 from app.schemas.common import ModelTier
 from app.schemas.providers import Capability, ProviderPolicy
 
@@ -66,7 +66,10 @@ class ProviderSettings(BaseSettings):
     llm_fallback_provider: str | None = None
     llm_fallback_model: str | None = None
     llm_temperature: float | None = Field(default=None, ge=0, le=2)
-    # USD per million tokens of LLM_MODEL; without it cost is "unknown". Cached input is charged at the input price
+    # Reasoning effort of LLM_MODEL (OpenAI reasoning models only); unset: its profile in config/routing.toml decides.
+    # Reasoning is billed as output and counts toward the output limit of every request.
+    llm_reasoning_effort: ReasoningEffort | None = None
+    # USD per million tokens of LLM_MODEL; without it cost is "unknown" (or [pricing] in config/routing.toml). Cached input is charged at the input price
     # (an upper bound: vendors charge cached input at most that).
     llm_input_price_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     llm_output_price_per_mtok: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -320,6 +323,12 @@ class ProviderSettings(BaseSettings):
             from app.config.billing import image_option_problems
             if any(x != MOCK for x in self.chain(Capability.IMAGE)):
                 problems += image_option_problems(self.image_model, self.image_quality, self.image_size)
+        if self.llm_reasoning_effort is not None and (self.llm_provider != "openai" or not self.llm_model):
+            problems.append("LLM_REASONING_EFFORT applies to LLM_MODEL on LLM_PROVIDER=openai only: set both, or "
+                            "unset it")
+        if self.llm_reasoning_effort not in (None, "none") and self.llm_temperature is not None:
+            problems.append(f"LLM_TEMPERATURE is not accepted with LLM_REASONING_EFFORT='{self.llm_reasoning_effort}' "
+                            "(only with 'none'): unset one")
         if (self.llm_input_price_per_mtok is None) != (self.llm_output_price_per_mtok is None):
             problems.append("LLM_INPUT_PRICE_PER_MTOK and LLM_OUTPUT_PRICE_PER_MTOK must be set together")
         if self.llm_input_price_per_mtok is not None and not self.llm_model:
@@ -386,8 +395,16 @@ def apply_llm_overrides(routing: RoutingConfig, settings: ProviderSettings) -> R
             config.routes[agent_id] = [RoutingTarget(provider=provider, model=model)]
             env_models.append(model)
     if settings.llm_input_price_per_mtok is not None and settings.llm_model:
-        config.pricing[settings.llm_model] = ModelPricing(input_per_mtok=settings.llm_input_price_per_mtok,
-                                                          output_per_mtok=settings.llm_output_price_per_mtok or 0.0,
-                                                          cached_input_per_mtok=settings.llm_input_price_per_mtok)
+        prices = {"input_per_mtok": settings.llm_input_price_per_mtok,
+                  "output_per_mtok": settings.llm_output_price_per_mtok or 0.0,
+                  "cached_input_per_mtok": settings.llm_input_price_per_mtok}
+        listed = config.pricing.get(settings.llm_model)  # its long-context factors apply to the new prices too
+        config.pricing[settings.llm_model] = (listed.model_copy(update=prices) if listed is not None
+                                              else ModelPricing(**prices))
+    if settings.llm_reasoning_effort is not None and settings.llm_provider and settings.llm_model:
+        target = RoutingTarget(provider=settings.llm_provider, model=settings.llm_model)
+        profile = config.profile(target) or ModelProfile(provider=target.provider)
+        config.models[target.model] = profile.model_copy(update={"request_params": {
+            **profile.request_params, "reasoning_effort": settings.llm_reasoning_effort}})
     config.unpriced_models = sorted({*config.unpriced_models, *(m for m in env_models if m not in config.pricing)})
     return config
