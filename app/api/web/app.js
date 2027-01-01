@@ -117,9 +117,9 @@ function loading(text) {
 function planRefusal(body) {
   const kind = body && body.error;
   if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
-  const used = kind === "PlanAllowanceExhausted";
+  const used = kind === "PlanAllowanceExhausted"; // `plan` null: the allowance of another person, who asked for the lesson
   return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
-    h("strong", {}, used ? label("allowance_out", body.allowance) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    h("strong", {}, used ? (body.plan ? label("allowance_out", body.allowance) : tr("plans.payer_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
     used ? h("p", {}, label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })) : null);
 }
 

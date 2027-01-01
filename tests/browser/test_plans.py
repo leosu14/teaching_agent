@@ -249,6 +249,10 @@ def test_a_learner_sees_what_is_left_and_is_never_sold_a_plan(done, visit) -> No
     page.get_by_test_id("save-goal").click()
     refusal = page.get_by_test_id("plan-refusal")
     assert "This month's lessons are used up." in refusal.inner_text() and refusal.locator("a").count() == 0
+    # the allowance may be someone else's, who asked for the lesson: the API then names no plan
+    page.route("**/learners/*/goals", refuse({**REFUSED, "plan": None, "limit": None, "upgrade_available": False}, 429))
+    page.get_by_test_id("save-goal").click()
+    expect(refusal).to_contain_text("The person who asked for this lesson has used up their allowance")
     assert page.problems == []
 
 
@@ -305,7 +309,7 @@ def test_a_learner_without_lessons_left_is_told_so_by_the_real_api(cycle_env_at,
 
 @pytest.mark.parametrize("plan,says", [
     (OUT, "This month's lessons are used up. Allowances start again on"),
-    (FREE, "There is room again: you can go on now."),  # opened the month after, or on a larger plan
+    (FREE, "Your own allowance has room. Try again to go on."),  # opened the month after, or on a larger plan
 ], ids=["used-up", "room-again"])
 def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, plan, says) -> None:
     url, token, routes = done
