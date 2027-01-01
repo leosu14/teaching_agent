@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -12,7 +13,7 @@ from app.config.production import ProductionSettings
 from app.config.providers import ProviderSettings
 from app.config.routing import ConfigError
 from app.config.storage import S3Settings
-from app.schemas.audio import language_matches
+from app.schemas.audio import language_matches, primary_language
 from app.schemas.curriculum import CurriculumConfig, FeasibilityConfig
 from app.schemas.generative_video import GeneratedVideoConfig
 from app.schemas.pedagogy import (
@@ -478,21 +479,33 @@ class Settings(BaseSettings):
         problems += self.narration_problems()
         return problems
 
-    def narration_problems(self) -> list[str]:
-        """The teaching languages Google's configured voices cannot narrate. The voice is chosen only after a lesson's
-        text was written and paid for, so a gap is found at startup instead."""
-        from app.config.google import voice_language
+    def narration_problems(self, languages: Sequence[str] = ("en", "es")) -> list[str]:
+        """What would stop Google from narrating lessons taught in `languages` (the teaching languages). Narration
+        starts only after a lesson's text was written and paid for, so this is checked before."""
+        from app.config.google import GOOGLE_SAMPLE_RATES, voice_language
 
         if self.providers.tts_provider != "google":
             return []
-        spoken = [x for x in map(voice_language, self.providers.google_voices()) if x]
-        needed = [self.audio_language] if self.audio_language else ["en", "es"]  # the teaching languages
+        problems = []
+        if self.audio_sample_rate is not None and self.audio_sample_rate not in GOOGLE_SAMPLE_RATES:
+            problems.append(f"TA_AUDIO_SAMPLE_RATE={self.audio_sample_rate} is not a rate of Google speech (one of "
+                            f"{', '.join(map(str, GOOGLE_SAMPLE_RATES))})")
+        # A lesson's regional language falls back to any voice of the language (es-MX: es-ES); a configured one does not.
+        needed = [self.audio_language] if self.audio_language else [primary_language(x) for x in languages]
+        voices = self.providers.google_voices()
+        if self.audio_voice is not None and self.audio_voice not in voices:
+            return [*problems, f"TA_AUDIO_VOICE='{self.audio_voice}' is not one of GOOGLE_TTS_VOICES"]
+        used = [self.audio_voice] if self.audio_voice is not None else voices
+        spoken = [x for x in map(voice_language, used) if x]
         silent = [n for n in needed if not any(language_matches(n, s) for s in spoken)]
-        if not silent:
-            return []
-        return [f"GOOGLE_TTS_VOICES has no voice for lessons taught in {', '.join(silent)}: add a Standard voice of "
-                "that language (en-US-Standard-C, for example), or set TA_AUDIO_LANGUAGE to narrate every lesson in "
-                "one language"]
+        if silent and self.audio_voice is not None:
+            problems.append(f"TA_AUDIO_VOICE='{self.audio_voice}' cannot narrate lessons taught in "
+                            f"{', '.join(silent)}: unset it, or set TA_AUDIO_LANGUAGE to its language")
+        elif silent:
+            problems.append(f"GOOGLE_TTS_VOICES has no voice for lessons taught in {', '.join(silent)}: add a Standard "
+                            "voice of that language (en-US-Standard-C, for example), or set TA_AUDIO_LANGUAGE to "
+                            "narrate every lesson in one language")
+        return problems
 
     @property
     def resolved_database_url(self) -> str:

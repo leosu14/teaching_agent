@@ -18,6 +18,8 @@ DEFAULT_VOICES = ("es-ES-Standard-E", "es-ES-Standard-F", "es-ES-Standard-G", "e
 # Google prices each voice type differently and GOOGLE_TTS_PRICE_PER_MCHAR is one price, so only Standard voices are
 # accepted: a WaveNet, Neural2, Studio or Chirp voice would be billed above its reservation.
 STANDARD_VOICE = re.compile(r"^([a-z]{2,3}-[A-Z]{2})-Standard-[A-Z]$")
+# The sample rates the adapter asks Google for.
+GOOGLE_SAMPLE_RATES = (8000, 16000, 22050, 24000, 44100, 48000)
 
 
 @dataclass(frozen=True)

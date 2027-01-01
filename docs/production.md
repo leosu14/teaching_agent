@@ -55,7 +55,7 @@ IMAGE_PROVIDER=openai              # IMAGE_API_KEY, or OPENAI_API_KEY
 
 # Text to speech (narration)
 TTS_PROVIDER=google
-GOOGLE_TTS_CREDENTIALS_FILE=<path> # the service account's JSON key
+GOOGLE_TTS_CREDENTIALS=<json>      # the service account's JSON key on one line, or export GOOGLE_TTS_CREDENTIALS_FILE=<path> (not read from .env)
 GOOGLE_TTS_VOICES=es-ES-Standard-E,es-ES-Standard-F,es-ES-Standard-G,es-ES-Standard-H,en-US-Standard-C
 GOOGLE_TTS_PRICE_PER_MCHAR=<usd>   # https://cloud.google.com/text-to-speech/pricing, Standard voices
 
@@ -176,6 +176,11 @@ application: it signs a one-hour token for this API only.
 
 **Text.** What is spoken is the planned text, unchanged, and the subtitles are the same text timed to the measured
 audio. A segment over Google's 5,000-byte limit is refused, never shortened.
+
+**Switching provider.** The start and the preflight refuse a `TA_AUDIO_VOICE` or `TA_AUDIO_SAMPLE_RATE` that Google does
+not have. A learner's regional language (`es-MX`) is spoken by a voice of the same language when none of that region is
+configured. A failed or paused lesson that was planned with a voice the new provider lacks plans its narration again
+when it is resumed; its text and images are kept.
 
 ### The run-wide cap
 

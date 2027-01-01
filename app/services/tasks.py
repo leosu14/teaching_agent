@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.artifacts.service import ArtifactService
+from app.providers.tts.base import TTSProvider
 from app.runtime.orchestrator.orchestrator import RESUMABLE, Orchestrator, TaskBusy, stopped_when
 from app.runtime.workflows.lesson_evaluation import LESSON_TASK
 from app.runtime.workflows.lesson_evaluation import WORKFLOW_ID as EVALUATION_WORKFLOW
@@ -24,6 +25,7 @@ from app.schemas.job import JobConflict, JobKind, TaskJob
 from app.schemas.lesson import DiagnosticAnswers, LessonRequest
 from app.schemas.review import WITHDRAWN_MESSAGE, LessonHeld, ReleaseStatus
 from app.schemas.task import Task, TaskStatus
+from app.schemas.workflow import NodeStatus
 from app.services.releases import LessonReleaseService
 from app.runtime.tasks.state_machine import InvalidTransition
 from app.storage.repositories import NotFound, SqlEventRepository, SqlTaskJobRepository, SqlTaskRepository
@@ -39,7 +41,8 @@ class TaskService:
     def __init__(self, orchestrator: Orchestrator, tasks: SqlTaskRepository, events: SqlEventRepository,
                  artifacts: ArtifactService, jobs: SqlTaskJobRepository | None = None,
                  job_max_attempts: int = 3, has_profile: Callable[[str], bool] | None = None,
-                 releases: LessonReleaseService | None = None) -> None:
+                 releases: LessonReleaseService | None = None, speech: TTSProvider | None = None) -> None:
+        self._speech = speech
         self._orchestrator = orchestrator
         # Lesson approval (Important item 2): a lesson task created for a learner in a class that approves lessons
         # gets its PENDING release in the creating request; an evaluation of a held lesson is refused.
@@ -305,7 +308,22 @@ class TaskService:
 
     async def resume(self, task_id: str, *, run_id: str | None = None) -> Task:
         """`run_id`: see `Orchestrator.resume` (a RESUME job passes its id, so its retry repeats no run that ended)."""
+        await self._replan_narration(task_id)
         return await self._orchestrator.resume(task_id, run_id=run_id)
+
+    async def _replan_narration(self, task_id: str) -> None:
+        """A failed or paused lesson whose planned voice the speech provider no longer has (TTS_PROVIDER or its voices were
+        changed since) plans its narration again; everything before that is kept."""
+        task = self._tasks.get(task_id)
+        if self._speech is None or task.status not in (TaskStatus.FAILED, TaskStatus.PAUSED) or task.workflow is None:
+            return
+        planned = task.workflow.node_states.get("audio_plan")
+        voice = (planned.output or {}).get("voice") if planned is not None else None
+        spoken = task.workflow.node_states.get("audio_policy")  # the narration passed: its voice no longer matters
+        if voice is None or spoken is None or spoken.status in (NodeStatus.COMPLETED, NodeStatus.SKIPPED):
+            return
+        if voice not in {v.voice_id for v in await self._speech.voices()}:
+            self._orchestrator.invalidate(task_id, ["audio_plan"])
 
     def invalidate(self, task_id: str, node_ids: list[str]) -> list[str]:
         return self._orchestrator.invalidate(task_id, node_ids)

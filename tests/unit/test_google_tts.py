@@ -33,6 +33,7 @@ from app.providers.managed import ManagedTTSProvider
 from app.providers.tts.base import ProviderSpeechRequest
 from app.providers.tts.google import GoogleTTSProvider, ServiceAccountTokens
 from app.schemas.common import new_id
+from app.schemas.production import ProductionTask
 from app.schemas.providers import Capability
 from app.schemas.spend import SpendState
 from app.schemas.usage import BudgetDefaults, TaskBudget
@@ -369,6 +370,41 @@ def test_a_deployment_needs_a_voice_for_each_teaching_language() -> None:
     both = {"google_tts_voices": "es-ES-Standard-E,en-US-Standard-C"}
     assert app_settings(provider=both).narration_problems() == []
     assert app_settings(audio_language="es-ES").narration_problems() == []
+    assert app_settings().narration_problems(["es-MX"]) == []  # a regional tag is served by the language's own voice
+    [configured] = app_settings(audio_language="es-MX").narration_problems()  # a configured one is taken literally
+    assert "es-MX" in configured
+
+
+@pytest.mark.parametrize(("changes", "problem"), [
+    ({"audio_voice": "nova"}, "TA_AUDIO_VOICE='nova' is not one of GOOGLE_TTS_VOICES"),
+    ({"audio_voice": "es-ES-Standard-E"}, "cannot narrate lessons taught in en"),
+    ({"audio_voice": "es-ES-Standard-E", "audio_language": "es-ES"}, None),
+    ({"audio_sample_rate": 32000}, "TA_AUDIO_SAMPLE_RATE=32000"),
+    ({"audio_sample_rate": 48000}, None),
+])
+def test_narration_settings_left_over_from_another_provider_are_found_at_startup(changes, problem) -> None:
+    found = app_settings(provider={"google_tts_voices": "es-ES-Standard-E,en-US-Standard-C"},
+                         **changes).narration_problems()
+    assert (len(found) == 1 and problem in found[0]) if problem else found == []
+
+
+async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_the_voices(tmp_path) -> None:
+    def container(n: int, voices: str):
+        return build_container(Settings(data_dir=tmp_path / str(n), log_json=False,
+                                        providers=google_settings(google_tts_voices=voices)))
+
+    async def plan(c, language: str):
+        try:
+            return await c.production.plan(ProductionTask(topic="Travel", level="A2", language=language,
+                                                          subject="spanish", learner_id="l1"))
+        finally:
+            c.close()
+
+    english = await plan(container(1, "es-ES-Standard-E"), "en")
+    assert any("taught in en" in p for p in english.problems) and not english.ready
+    first, other = [await plan(container(2 + i, v), "es") for i, v in
+                    enumerate(("es-ES-Standard-E,es-ES-Standard-F", "es-ES-Standard-F,es-ES-Standard-E"))]
+    assert not any("GOOGLE_TTS" in p for p in first.problems) and first.run_key != other.run_key
 
 
 # --- the OpenAI speech shutdown -----------------------------------------------------------------------------------------

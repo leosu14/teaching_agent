@@ -17,12 +17,12 @@ from app.providers.llm.router import AllProvidersFailed, ModelRouter
 from app.schemas.common import utcnow
 from app.schemas.events import EventType
 from app.schemas.lease import LeaseLost
-from app.schemas.task import Task, TaskControl, TaskResult, WaitRequest
+from app.schemas.task import PROVIDER_MONTH, Task, TaskControl, TaskResult, WaitRequest
 from app.schemas.workflow import NodeState, NodeStatus, WorkflowState
 from app.tools.base import ToolTransientError
 from app.tools.manager import ToolManager
 from app.utils.retry import retry_async
-from app.runtime.failures import classify
+from app.runtime.failures import classify, provider_month_used_up
 from app.runtime.workflow.nodes import (
     CheckpointFailed,
     ConditionalNode,
@@ -116,6 +116,7 @@ class EngineOutcome:
     failed_node: str | None = None
     category: str | None = None  # FailureCategory value
     stage: str | None = None
+    kind: str = "workflow"  # TaskError.kind
 
 
 class WorkflowEngine:
@@ -165,7 +166,8 @@ class WorkflowEngine:
                 hooks.checkpoint(state, node.id)
                 category, stage = classify(exc, node.id)
                 return EngineOutcome(status="failed", error=ns.error, failed_node=node.id, category=category.value,
-                                     stage=stage.value)
+                                     stage=stage.value,
+                                     kind=PROVIDER_MONTH if provider_month_used_up(exc) else "workflow")
             if result is not None:
                 return result
 

@@ -24,6 +24,7 @@ from app.schemas.audio import (
     VoiceCatalog,
     VoiceQuery,
     estimate_duration,
+    primary_language,
 )
 from app.schemas.common import ModelTier
 from app.schemas.events import EventType
@@ -57,6 +58,7 @@ class AudioPlannerAgent(Agent[AudioPlanningRequest, AudioPlan]):
                    language=data.language, voice=data.voice_id,
                    presentation_artifact_id=data.presentation_artifact_id)
         try:
+            data = await self._speakable(data, ctx)
             voice = await self._voice(data, ctx)
             plan, report = await self._plan(data, voice, ctx)
         except Exception as exc:
@@ -67,6 +69,16 @@ class AudioPlannerAgent(Agent[AudioPlanningRequest, AudioPlan]):
                    sources=dict(sorted(Counter(s.source_type.value for s in plan.segments).items())),
                    expected_duration=plan.expected_duration(), valid=report.valid)
         return plan
+
+    async def _speakable(self, data: AudioPlanningRequest, ctx: AgentContext) -> AudioPlanningRequest:
+        """The request in the primary language (es) when no voice speaks its region (es-MX) and any region will do."""
+        primary = primary_language(data.language)
+        if not data.any_region or primary == data.language:
+            return data
+        catalog = await self.use_tool("tts.voices", VoiceQuery(language=data.language), ctx)
+        assert isinstance(catalog, VoiceCatalog)
+        fits = catalog.voices if data.voice_id is None else [v for v in catalog.voices if v.voice_id == data.voice_id]
+        return data if fits else data.model_copy(update={"language": primary})
 
     async def _voice(self, data: AudioPlanningRequest, ctx: AgentContext) -> Voice:
         """The configured voice if it speaks the language, else the provider's first voice for it. Never a silent

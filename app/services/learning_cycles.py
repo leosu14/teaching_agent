@@ -57,7 +57,7 @@ from app.schemas.learning_cycle import (
     StepKind,
 )
 from app.schemas.review import HELD_MESSAGE, REJECTED_MESSAGE, WITHDRAWN_REASON, LessonHeld, ReleaseStatus
-from app.schemas.task import TERMINAL_STATUSES, Task, TaskStatus
+from app.schemas.task import PROVIDER_MONTH, TERMINAL_STATUSES, Task, TaskStatus
 from app.schemas.teaching import (
     LearnerInput,
     Speaker,
@@ -92,6 +92,9 @@ BUDGET_FAILURE_MESSAGE = "The spending limit for this work has been reached. The
 # Fixed text for a used-up daily cap (learner or global): it has room again once the UTC day turns over.
 DAILY_BUDGET_FAILURE_MESSAGE = ("Today's spending limit has been reached. You can resume the learning cycle once the "
                                 "daily limit resets.")
+# Fixed text for a vendor's used-up monthly limit.
+MONTHLY_BUDGET_FAILURE_MESSAGE = ("This month's spending limit has been reached. You can resume the learning cycle once "
+                                  "the monthly limit resets.")
 DAILY_SCOPES = ("learner", "global")  # the BudgetExceededError scopes that reset each UTC day
 Session = TeachingSessionStatus
 
@@ -679,6 +682,9 @@ class LearningCycleService:
             return Observation("waiting", waiting=(task.waiting.kind, task.waiting.node_id))  # type: ignore[arg-type]
         if task.status == TaskStatus.FAILED:
             error = task.errors[-1] if task.errors else None
+            if error is not None and error.kind == PROVIDER_MONTH:  # BLOCKED until the month turns
+                return self._failed(FailureKind.WORKFLOW, True, MONTHLY_BUDGET_FAILURE_MESSAGE, step,
+                                    category=error.category)
             kind, retryable = engine.classify_task_failure(error.category if error else None)
             return self._failed(kind, retryable, f"{step.kind.value.lower()} task failed"
                                 + (f" at {error.node_id}" if error and error.node_id else ""), step,

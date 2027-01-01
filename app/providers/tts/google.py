@@ -21,7 +21,13 @@ import time
 from collections.abc import Callable, Sequence
 from typing import ClassVar
 
-from app.config.google import CREDENTIALS_VAR, DEFAULT_VOICES, ServiceAccount, voice_language
+from app.config.google import (
+    CREDENTIALS_VAR,
+    DEFAULT_VOICES,
+    GOOGLE_SAMPLE_RATES,
+    ServiceAccount,
+    voice_language,
+)
 from app.config.routing import ConfigError
 from app.observability.redaction import register_secret
 from app.providers.core.errors import ProviderAuthenticationError, ProviderInvalidRequest, ProviderResponseError
@@ -36,7 +42,6 @@ MODEL = "standard"  # Google bills by voice type; the ledger records it as the m
 MAX_TEXT_BYTES = 5000
 SPEED_RANGE = (0.25, 2.0)
 PITCH_RANGE = (-20.0, 20.0)
-SAMPLE_RATES = (8000, 16000, 22050, 24000, 44100, 48000)
 DEFAULT_SAMPLE_RATE = 24000
 TOKEN_SECONDS = 3600  # the lifetime Google requires
 TOKEN_MARGIN_SECONDS = 300
@@ -144,7 +149,7 @@ class GoogleTTSProvider(TTSProvider):
         if request.pitch is not None and not PITCH_RANGE[0] <= request.pitch <= PITCH_RANGE[1]:
             raise self._refuse(f"pitch {request.pitch} outside {PITCH_RANGE}")
         rate = DEFAULT_SAMPLE_RATE if request.sample_rate is None else request.sample_rate
-        if rate not in SAMPLE_RATES:
+        if rate not in GOOGLE_SAMPLE_RATES:
             raise self._refuse(f"sample rate {rate} is not supported")
         size = len(request.text.encode("utf-8"))
         if size > MAX_TEXT_BYTES:

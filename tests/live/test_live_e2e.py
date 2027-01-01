@@ -14,6 +14,7 @@ import os
 
 import pytest
 
+from app.config.google import credential_secrets
 from app.config.production import ProductionSettings
 from app.config.settings import Settings
 from app.schemas.lesson import DiagnosticAnswers, DiagnosticQuestionSheet, LearnerAnswer
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("RUN_LIVE_E2E", "").lower() != "t
                                 reason="set RUN_LIVE_E2E=true (and production credentials) to run the live E2E test")
 
 SECRET_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "TTS_API_KEY", "IMAGE_API_KEY", "SEARCH_API_KEY",
-               "TAVILY_API_KEY")
+               "TAVILY_API_KEY", "GOOGLE_TTS_CREDENTIALS")
 
 
 async def unanswered(sheet: DiagnosticQuestionSheet) -> DiagnosticAnswers:
@@ -64,6 +65,7 @@ async def test_live_production_lesson(tmp_path) -> None:
         for var in SECRET_VARS:
             value = os.environ.get(var)
             if value:
-                assert value not in text, f"{var} leaked into the report"
+                forms = credential_secrets(value) if var == "GOOGLE_TTS_CREDENTIALS" else [value]
+                assert not any(f in text for f in forms), f"{var} leaked into the report"
     finally:
         c.close()

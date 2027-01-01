@@ -707,7 +707,7 @@ def build_container(
     task_service = TaskService(orchestrator, task_repo, event_repo, artifacts, jobs=jobs,
                                job_max_attempts=settings.job_max_attempts,
                                has_profile=lambda learner_id: learner_repo.get(learner_id) is not None,
-                               releases=lesson_releases)
+                               releases=lesson_releases, speech=tts)
     learner_deletion = LearnerDeletionService(SqlLearnerDataRepository(sessions, clock), artifacts, clock)
     task_worker = TaskWorker(jobs, task_service, poll_seconds=settings.worker_poll_seconds,
                              retry_backoff_seconds=settings.job_retry_backoff_seconds,

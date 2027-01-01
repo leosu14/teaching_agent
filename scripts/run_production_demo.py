@@ -39,6 +39,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from app.config.providers import MOCK, ProviderSettings  # noqa: E402
 from app.config.routing import ConfigError  # noqa: E402
+from app.config.secrets import load_secret_files  # noqa: E402
 from app.config.settings import Settings  # noqa: E402
 from app.observability.logging import ProductionLogWriter, configure_logging  # noqa: E402
 from app.schemas.common import utcnow  # noqa: E402
@@ -318,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     configure_logging("WARNING")  # production log lines come from ProductionLogWriter, not the debug event log
     try:
+        load_secret_files()
         container = build_container(settings_for(args))
     except ConfigError as exc:
         print(f"Configuration is invalid (nothing was called):\n{exc}")
