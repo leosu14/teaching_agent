@@ -1309,7 +1309,7 @@ async function cycleBody(cycle, lessonLink) {
     const usedUp = !teacher && cycle.failure && cycle.failure.category === "PlanAllowanceExhausted";
     const which = h("p", { class: "muted small" }); // once the plan is read: what is used up and until when, or that it is not any more
     if (usedUp) {
-      pausedTexts(cycle).then((texts) => which.replaceChildren(I18N.textNode(texts.join(" ")))).catch(() => null);
+      pausedTexts(cycle).then((texts) => which.replaceChildren(I18N.textNode(join(" ", ...texts)))).catch(() => null);
     }
     const message = teacher ? tr("cycle.teacher_text")
       : usedUp ? tr("plans.paused")

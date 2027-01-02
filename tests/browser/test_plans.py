@@ -438,6 +438,8 @@ def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, pla
     assert "stopped because a monthly limit was reached" in text
     assert (AGAIN in text) == waits
     assert ("pause the assigned goal and stop its session" in text) == (waits and source != "own")
+    if "classmate" in says:  # every sentence, the date too, follows the language
+        language.assert_switching_is_like_opening(page, f"{url}/app/", [cycle])
     assert page.problems == []
 
 
