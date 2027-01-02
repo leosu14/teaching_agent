@@ -259,6 +259,19 @@ def test_new_learners_of_several_schools_at_once_never_share_a_record(container)
             assert put(c, ids[A], headers[A]).status_code == 200
 
 
+def test_requests_during_a_first_save_all_name_the_same_record(container) -> None:
+    """Also where there are no schools: the record row appears while other requests of the learner are resolved."""
+    auth = TestAuth()
+    with client_for(container, auth=auth) as c, ThreadPoolExecutor(6) as pool:
+        for n in range(25):
+            learner = f"new-{n}"
+            h = auth.headers(learner)
+            got = list(pool.map(lambda put_: put(c, learner, h) if put_ else c.get("/me", headers=h), [1, 0] * 3))
+            assert [r.json()["learner_ids"] for r in got[1::2]] == [[learner]] * 3
+            # two first saves at once may conflict, as before; neither is ever "not found"
+            assert {r.status_code for r in got[::2]} <= {200, 409}, [r.text for r in got[::2]]
+
+
 def test_an_assigned_id_stays_the_schools_after_its_data_is_deleted(container) -> None:
     """Otherwise the next sign-in with the id could own it while a request of the school still uses it."""
     container.learner_service.upsert("old", LearnerProfileInput(display_name="Old"))

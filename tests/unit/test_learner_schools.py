@@ -157,3 +157,37 @@ def test_apply_on_an_older_schema_says_what_to_do(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("TA_DATABASE_SCHEMA", "migrations")
     code, out = run(monkeypatch, capsys, url, "--apply")
     assert code == 2 and "UNREACHABLE" not in out and "PROBLEM" in out
+
+
+def _store_before(monkeypatch, statement: int, store) -> None:
+    """Call `store` once, just before the n-th look at who holds the plain id."""
+    look, seen = SqlLearnerRecordRepository._holder, []
+
+    def holder(s, external_id):
+        seen.append(external_id)
+        if len(seen) == statement:
+            store()
+        return look(s, external_id)
+
+    monkeypatch.setattr(SqlLearnerRecordRepository, "_holder", staticmethod(holder))
+
+
+def test_a_personal_record_stored_while_it_is_looked_up_is_found(sessions, service, monkeypatch) -> None:
+    _store_before(monkeypatch, 1, lambda: service.claim("ana", "ana", None))
+    assert service.resolve(["ana"], None) == {"ana": "ana"}
+
+
+def test_a_personal_record_stored_meanwhile_does_not_shut_out_a_school(sessions, service, monkeypatch) -> None:
+    from app.storage import learner_records
+
+    has_data = learner_records._has_data
+
+    def stored_first(s, learner_id):
+        monkeypatch.setattr(learner_records, "_has_data", has_data)
+        service.claim("ana", "ana", None)
+        with sessions.begin() as other:
+            other.execute(insert(T["learners"]).values(learner_id="ana", version=1, updated_at=NOW, body="{}"))
+        return True  # what the look at the data sees now
+
+    monkeypatch.setattr(learner_records, "_has_data", stored_first)
+    assert service.resolve(["ana"], "a") == {derived_record_id("ana", "a"): "ana"}

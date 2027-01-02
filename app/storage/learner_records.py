@@ -97,12 +97,20 @@ class SqlLearnerRecordRepository:
                                                                  LearnerRecordRow.tenant_id == school))
         if own is not None:
             return own
-        assigned = s.get(LearnerRecordRow, external_id) is not None  # the plain id is another school's, or personal
-        if school == PERSONAL and not assigned:
+        # Each statement may see more than the one before: another request can store the first record meanwhile.
+        holder = self._holder(s, external_id)
+        if holder is None and school == PERSONAL:
             return external_id if self._personal(s, external_id) else None
-        if not assigned and _has_data(s, external_id):  # from before records had schools: the operator decides whose
-            return None
-        return derived_record_id(external_id, tenant_id)
+        if holder is None and _has_data(s, external_id):
+            holder = self._holder(s, external_id)  # stored before its data, so a new record's is there by now
+            if holder is None:  # from before records had schools: the operator decides whose
+                return None
+        return external_id if holder == school else derived_record_id(external_id, tenant_id)
+
+    @staticmethod
+    def _holder(s: Session, external_id: str) -> str | None:
+        """The school whose record the sign-in's own id names; None while it has no row."""
+        return s.scalar(select(LearnerRecordRow.tenant_id).where(LearnerRecordRow.learner_id == external_id))
 
     @staticmethod
     def _personal(s: Session, learner_id: str) -> bool:
