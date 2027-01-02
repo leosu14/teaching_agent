@@ -995,9 +995,9 @@ const planMonth = (iso) => I18N.date(iso, { month: "long", year: "numeric", time
 function planRefusal(body) {
   const kind = body && body.error;
   if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
-  const used = kind === "PlanAllowanceExhausted"; // `plan` null: the allowance of another person, who asked for the lesson
+  const used = kind === "PlanAllowanceExhausted"; // `plan` null: the allowance of another teacher's workspace
   return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
-    h("strong", {}, used ? (body.plan ? label("allowance_out", body.allowance) : tr("plans.payer_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    h("strong", {}, used ? (body.plan ? label("allowance_out", body.allowance) : tr("plans.class_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
     h("p", {}, used ? [label("allowance_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })]
       : label("feature_note", body.feature)),
     h("p", {}, h("a", { href: "#/plan" }, tr("plans.see_usage")),
@@ -1075,18 +1075,50 @@ function usageHistory(months) {
       kinds.map((k, j) => h("td", { class: "num", "data-label": head[j + 2] }, I18N.number(m.usage[k] || 0)))))))));
 }
 
+// The most one student can use of the workspace in a month (null: no limit). Nothing for an account without a workspace.
+function studentLimits(limits) {
+  if (!limits) return null;
+  return [h("h2", {}, tr("plans.each_student")), h("p", { class: "muted intro" }, tr("plans.each_student_text")),
+    h("dl", { class: "card student-limits", "data-testid": "student-limits" }, Object.keys(limits).map((k) => h("div", { "data-allowance": k },
+      h("dt", {}, label("allowance", k)), h("dd", {}, limits[k] === null ? tr("plans.unlimited") : I18N.number(limits[k])))))];
+}
+
+// What each student used of the workspace this month. The rows add up to the shared allowance's tutoring: the teacher's
+// own, and that of students who left, are rows too.
+function usageByStudent(usage) {
+  if (!usage.students.length && !usage.teacher_tutoring_actions && !usage.other_students_tutoring_actions) {
+    return emptyState(tr("plans.no_students"), tr("plans.no_students_text"), null, "students-empty");
+  }
+  const kinds = ["tutoring_actions", "repeat_lessons"];
+  const head = [tr("plans.student"), ...kinds.map((k) => label("allowance", k))];
+  const row = (name, cells, id) => h("tr", { "data-testid": "student-usage", "data-row": id },
+    h("td", { "data-label": head[0] }, name), cells.map((c, i) => h("td", { class: "num", "data-label": head[i + 1] }, c)));
+  const cell = (a) => {
+    if (!a) return "–";
+    const taken = a.used + a.reserved;
+    return [a.limit === null ? I18N.number(taken) : tr("plans.used", { used: taken, limit: a.limit }),
+      a.limit !== null && a.remaining <= 0 ? [" ", h("span", { class: "badge warn" }, tr("plans.limit_reached"))] : null];
+  };
+  return h("div", { class: "card", "data-testid": "usage-by-student" }, h("div", { class: "table-wrap" }, h("table", { class: "stack" },
+    h("caption", { class: "visually-hidden" }, tr("plans.by_student")),
+    h("thead", {}, h("tr", {}, head.map((t, i) => h("th", { class: i ? "small num" : "small", scope: "col" }, t)))),
+    h("tbody", {}, usage.students.map((s) => row(s.display_name, kinds.map((k) => cell(s.allowances.find((a) => a.key === k))), "student")),
+      usage.teacher_tutoring_actions ? row(tr("plans.by_you"), [I18N.number(usage.teacher_tutoring_actions), "–"], "teacher") : null,
+      usage.other_students_tutoring_actions ? row(tr("plans.by_others"), [I18N.number(usage.other_students_tutoring_actions), "–"], "left") : null))));
+}
+
 const plansOff = (title) => [pageHeader(null, title), emptyState(tr("plans.off"), tr("plans.off_text"), null, "plans-off")];
 
 async function renderPlan(opts) {
   const show = painter();
   show(busy(tr("common.loading")), skeleton(3));
-  let plan, plans, months;
+  let plan, plans, months, students;
   try {
     plan = await readPlan();
     if (plan) {
       // a part that cannot be read leaves the rest of the page: the allowances are what the teacher came for
-      [plans, months] = await Promise.all([get("/plans").catch((err) => ({ error: err })),
-        get(`/me/usage/history?months=${USAGE_MONTHS}`).catch((err) => ({ error: err }))]);
+      const part = (path) => get(path).catch((err) => ({ error: err }));
+      [plans, months, students] = await Promise.all([part("/plans"), part(`/me/usage/history?months=${USAGE_MONTHS}`), part("/me/workspace/usage")]);
     }
   } catch (err) {
     if (err.status === 401) return;
@@ -1104,6 +1136,10 @@ async function renderPlan(opts) {
     h("h2", {}, tr("plans.this_month")),
     h("p", { class: "muted intro", "data-testid": "own-allowance" }, tr("plans.own")),
     h("ul", { class: "allowances", "data-testid": "allowances" }, plan.allowances.map(allowanceCard)),
+    studentLimits(plan.student_limits),
+    h("h2", {}, tr("plans.by_student")),
+    h("p", { class: "muted intro" }, tr("plans.by_student_text")),
+    students.error ? errorBox(students.error) : usageByStudent(students),
     h("h2", {}, tr("plans.features")),
     plans.error ? errorBox(plans.error) : featureLists(plan, plans),
     h("h2", {}, tr("usage.title")),

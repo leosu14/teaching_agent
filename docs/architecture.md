@@ -1286,14 +1286,16 @@ all on class routes: approving or rejecting a previewed lesson and overriding an
 | Classes: the teacher's classes and a new class (its join code is shown once) | `GET/POST /classes` |
 | A class: each learner's goal progress, average mastery, concepts needing work and due, current cycle, last activity and answers to review; the answers the grader could not decide (UNCERTAIN), with the question and the learner's answer | `GET /classes/{id}/dashboard`, `GET /classes/{id}/uncertain-grades`, `POST /classes/{id}/join-code` |
 | A learner: mastery by concept, each goal's objectives, recent learning sessions, their answers to review | `GET /learners/{id}`, `/progress`, `/goals`, `/learning-cycles`, `GET /goals/{id}/curriculum` (the learner routes a teacher may read) |
-| Plan and usage (`#/plan`): the account's plan, what is left of each monthly allowance, the past months and what the plan includes; Compare plans (`#/plans`): Free and Pro side by side | `GET /me/plan`, `GET /me/usage/history`, `GET /plans` |
+| Plan and usage (`#/plan`): the teacher's workspace, its plan, what is left of each monthly allowance its classes share, the limit for each student, this month's tutoring by student, the past months and what the plan includes; Compare plans (`#/plans`): Free and Pro side by side | `GET /me/plan`, `GET /me/workspace/usage`, `GET /me/usage/history`, `GET /plans` |
 
 The plan pages only show what the server decided: they send no change, show no price and offer nothing to buy. A
 feature the API marks `planned` is shown as planned, never as included, and a plan that is not `available` (School) is
 not listed. Where the plan routes answer 404 (plans switched off) the pages have no link and nothing else changes. A
 refusal (`PlanAllowanceExhausted`, `PlanFeatureUnavailable`) says what still works and when allowances start again; the
 dashboard links to the comparison only when the API says an upgrade would help (`upgrade_available`). The student app
-shows a learner what is left on Progress and never offers a plan.
+shows on Progress what is left of the learner's own allowance and, for each class, of their own limit in the teacher's
+workspace. Of the workspace it says only that it has run out (`available`, and a refusal's `source`): never its plan,
+limits or totals. It never offers a plan.
 
 The two class routes are served by `ClassDashboardService` (`app/services/class_dashboard.py`). It is read-only and
 reads stored records only: profiles, goals and curricula (progress computed now and not recorded, as
