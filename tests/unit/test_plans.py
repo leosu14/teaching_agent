@@ -306,6 +306,18 @@ def test_a_search_allowance_used_up_since_does_not_refuse_counted_or_resumed_wor
     assert plans.hold("ana", LESSON, "t") == (event, True)  # a failed lesson, resumed
 
 
+def test_work_done_again_after_a_deletion_is_judged_by_its_latest_event(plans) -> None:
+    use(plans, "ana", LESSON, "t")
+    first = plans.hold("ana", LESSON, "t")
+    assert not first[1]
+    event, taken = plans.hold("ana", LESSON, "t", gone=lambda: True)  # deleted, and asked for again
+    assert taken and event != first[0] and plans.hold("ana", LESSON, "t") == (event, False)
+    plans._repo.finish(UsageState.RELEASED, event)  # it failed
+    use(plans, "ana", LESSON, "other")
+    with pytest.raises(PlanAllowanceExhausted):  # so resuming it needs a place, and the month is full
+        plans.hold("ana", LESSON, "t")
+
+
 def test_an_error_while_settling_never_fails_the_work(plans, clock, monkeypatch) -> None:
     def down(*args, **kw):
         raise OSError("the database is down")
