@@ -287,7 +287,12 @@ def test_a_learner_sees_what_is_left_and_is_never_sold_a_plan(done, visit) -> No
         page.route("**/learners/*/goals", refuse({**REFUSED, "source": source, "plan": None, "limit": limit, "upgrade_available": False}, 429))
         page.get_by_test_id("save-goal").click()
         expect(refusal).to_contain_text(says)
-        expect(refusal).to_contain_text("Practice you start yourself has its own allowance: to go on with it, pause the assigned goal.")
+        expect(refusal).to_contain_text("You can still join a lesson once a classmate has started it.")
+        expect(refusal).to_contain_text("Practice you start yourself has its own allowance: to go on with it, pause the assigned goal")
+    # another person's own allowance: not said to be the learner's
+    page.route("**/learners/*/goals", refuse({**REFUSED, "source": "own", "plan": None, "limit": None, "upgrade_available": False}, 429))
+    page.get_by_test_id("save-goal").click()
+    expect(refusal).to_contain_text("The person whose allowance pays for this has used it up for this month.")
     assert page.problems == []
 
 
@@ -387,17 +392,30 @@ def test_a_class_is_shown_to_its_teacher_and_to_its_student_by_the_real_api(cycl
     assert page.get_by_test_id("class-out").count() == 0 and page.problems == []
 
 
-BEFORE = "2030-12-20T00:00:00Z"  # paused in the month before
+BEFORE, NOW = "2030-12-20T00:00:00Z", PERIOD["start"]  # paused in the month before, or in this one
+AGAIN = "Allowances start again on"
 
 
-@pytest.mark.parametrize("plan,source,at,says", [
-    (OUT, "own", BEFORE, "This month's lessons are used up. Allowances start again on"),
-    (FREE, "own", BEFORE, "Your own allowance has room. Try again to go on."),  # opened the month after, or on a larger plan
-    (FREE, "workspace", PERIOD["start"], "The class's shared allowance for this month is used up. Allowances start again on"),
-    (FREE, "student_limit", PERIOD["start"], "You have reached this month's limit for work your teacher assigned. Allowances start again on"),
-    (OUT, "workspace", BEFORE, "A new month has started. Try again to go on."),  # the learner's own allowance says nothing here
-], ids=["used-up", "room-again", "class-out", "limit-reached", "new-month"])
-def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, plan, source, at, says) -> None:
+def share(tutoring: int, lessons: int, *, available: bool = True, limits=(10, 4), class_id: str = "c1") -> dict:
+    return {"class_id": class_id, "learner_id": LEARNER, "name": class_id, "available": available, "allowances": [
+        allowance("tutoring_actions", tutoring, limits[0]), allowance("lessons", lessons, limits[1])]}
+
+
+@pytest.mark.parametrize("plan,source,at,says,waits", [
+    (OUT, "own", BEFORE, "This month's lessons are used up. Allowances start again on", True),
+    (FREE, "own", BEFORE, "Your own allowance has room. Try again to go on.", False),  # the month after, or a larger plan
+    ({**FREE, "classes": [share(0, 0, available=False)]}, "workspace", NOW, "The class's shared allowance for this month is used up.", True),
+    # tutoring has room, so it may be the lessons: neither used up for sure nor free for sure
+    ({**FREE, "classes": [share(0, 0)]}, "workspace", NOW, "had run out. There may be room now. Try again to go on.", True),
+    ({**FREE, "classes": [share(10, 0)]}, "student_limit", NOW, "You have reached this month's limit for work your teacher assigned.", True),
+    ({**FREE, "classes": [share(1, 4)]}, "student_limit", NOW, "You can still join a lesson once a classmate has started it.", True),
+    # the teacher moved to Pro (another class is still at its limit), or the learner left the class
+    ({**FREE, "classes": [share(10, 4, class_id="c2"), share(10, 4, limits=(60, 20))]}, "student_limit", NOW, "There may be room now. Try again", False),
+    (FREE, "student_limit", NOW, "There may be room now. Try again", False),
+    (FREE, "workspace", NOW, "There may be room now. Try again", False),
+    ({**OUT, "classes": [share(10, 4)]}, "workspace", BEFORE, "A new month has started. Try again to go on.", False),
+], ids=["own", "own-room", "class-out", "class-maybe", "limit", "limit-lessons", "larger-plan", "left", "left-workspace", "new-month"])
+def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, plan, source, at, says, waits) -> None:
     url, token, routes = done
     page = visit(url, "/app/", token, before=lambda p: stub(p, plan=plan))
     language.ready(page)
@@ -408,12 +426,18 @@ def test_a_session_paused_by_the_allowance_says_when_it_goes_on(done, visit, pla
             "kind": "WORKFLOW", "retryable": True, "message": "x", "category": "PlanAllowanceExhausted", "source": source, "at": at}}
         route.fulfill(json=body)
 
+    def assigned(route) -> None:
+        route.fulfill(json=[{**g, "metadata": {**g["metadata"], "class_id": "c1"}} for g in route.fetch().json()])
+
     page.route(re.compile(r"/learning-cycles/[^/]+$"), paused)
+    page.route(re.compile(r"/learners/[^/]+/goals$"), assigned)
     page.goto(f"{url}/app/{cycle}")
     blocked = page.get_by_test_id("blocked")
     expect(blocked).to_contain_text(says)
-    assert "stopped because a monthly limit was reached" in blocked.inner_text()
-    assert ("start again" in blocked.inner_text()) == ("start again" in says)
+    text = blocked.inner_text()
+    assert "stopped because a monthly limit was reached" in text
+    assert (AGAIN in text) == waits
+    assert ("pause the assigned goal and stop its session" in text) == (waits and source != "own")
     assert page.problems == []
 
 

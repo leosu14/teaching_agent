@@ -124,11 +124,11 @@ function planRefusal(body) {
   const kind = body && body.error;
   if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
   const used = kind === "PlanAllowanceExhausted";
-  const shared = used && sharedOut(body.source);
+  const shared = used && sharedOut(body.source); // neither shared nor with a `plan`: someone else's own allowance
   return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
-    h("strong", {}, used ? shared || label("allowance_out", body.allowance) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    h("strong", {}, used ? shared || (body.plan ? label("allowance_out", body.allowance) : tr("plans.payer_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
     used ? h("p", {}, shared ? tr("plans.own_apart") : label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) }),
-      body.source === "student_limit" && body.allowance === "lessons" ? [" ", label("class_still", "lessons")] : null) : null);
+      shared && body.allowance === "lessons" ? [" ", label("class_still", "lessons")] : null) : null);
 }
 
 function errorBox(err) {
@@ -1261,6 +1261,30 @@ function stepper(cycle, compact) {
   }));
 }
 
+// What a session paused by an allowance says. The pause outlasts the month, a larger plan and the class itself, so the
+// plan as it is now decides, not the pause: what is used up and until when, or to try again.
+async function pausedTexts(cycle) {
+  const { source, at } = cycle.failure;
+  const plan = await get("/me/plan");
+  const again = tr("plans.again", { date: fmtDate(plan.period.end) });
+  const isOut = (a) => a.limit !== null && a.remaining <= 0;
+  if (!sharedOut(source)) {
+    const out = plan.allowances.filter((a) => a.key !== "speech_characters" && isOut(a));
+    return out.length ? [...out.map((a) => label("allowance_out", a.key)), again] : [tr("plans.go_on")];
+  }
+  if (new Date(at) < new Date(plan.period.start)) return [tr("plans.new_month")];
+  const goal = (await get(`${L()}/goals`)).find((g) => g.goal_id === cycle.action.goal_id);
+  const room = plan.classes.find((c) => c.learner_id === app.learnerId && goal && c.class_id === goal.metadata.class_id);
+  if (!room) return [tr("plans.maybe_room")]; // no longer in the class: not its work any more
+  if (source === "student_limit") {
+    const out = room.allowances.filter(isOut).map((a) => a.key);
+    if (!out.length) return [tr("plans.maybe_room")];
+    return [sharedOut(source), again, tr("plans.own_apart"), ...(out.includes("lessons") ? [label("class_still", "lessons")] : [])];
+  }
+  // `available` is the class's tutoring only: when that has room, its lessons may still be what ran out
+  return [...(room.available ? [tr("plans.class_was_out"), tr("plans.maybe_room")] : [sharedOut(source)]), again, tr("plans.own_apart")];
+}
+
 async function cycleBody(cycle, lessonLink) {
   const id = cycle.cycle_id;
   if (cycle.status === "RUNNING") {
@@ -1285,18 +1309,7 @@ async function cycleBody(cycle, lessonLink) {
     const usedUp = !teacher && cycle.failure && cycle.failure.category === "PlanAllowanceExhausted";
     const which = h("p", { class: "muted small" }); // once the plan is read: what is used up and until when, or that it is not any more
     if (usedUp) {
-      get("/me/plan").then((plan) => { // the pause outlasts the month (or a move to a larger plan): the plan as it is now decides
-        const out = plan.allowances.filter((a) => a.key !== "speech_characters" && a.limit !== null && a.remaining <= 0);
-        const shared = sharedOut(cycle.failure.source);
-        // a lesson at the learner's limit can go on sooner: a classmate may start it
-        const lessonsOut = cycle.failure.source === "student_limit" && plan.classes.some((c) => c.learner_id === app.learnerId
-          && c.allowances.some((a) => a.key === "lessons" && a.limit !== null && a.remaining <= 0));
-        const again = tr("plans.again", { date: fmtDate(plan.period.end) });
-        const texts = shared ? (new Date(cycle.failure.at) < new Date(plan.period.start) ? [tr("plans.new_month")] : [shared, " ", again, " ", tr("plans.own_apart"), ...(lessonsOut ? [" ", label("class_still", "lessons")] : [])])
-          : out.length ? [...out.flatMap((a) => [label("allowance_out", a.key), " "]), again]
-          : [tr("plans.go_on")];
-        which.replaceChildren(...texts.map((t) => I18N.textNode(t)));
-      }).catch(() => null);
+      pausedTexts(cycle).then((texts) => which.replaceChildren(I18N.textNode(texts.join(" ")))).catch(() => null);
     }
     const message = teacher ? tr("cycle.teacher_text")
       : usedUp ? tr("plans.paused")

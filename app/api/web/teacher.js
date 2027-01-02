@@ -995,9 +995,9 @@ const planMonth = (iso) => I18N.date(iso, { month: "long", year: "numeric", time
 function planRefusal(body) {
   const kind = body && body.error;
   if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
-  const used = kind === "PlanAllowanceExhausted"; // `plan` null: the allowance of another teacher's workspace
+  const used = kind === "PlanAllowanceExhausted"; // `plan` null: another person's allowance
   return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
-    h("strong", {}, used ? (body.plan ? label("allowance_out", body.allowance) : tr("plans.class_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    h("strong", {}, used ? (body.plan ? label("allowance_out", body.allowance) : body.source === "own" ? tr("plans.payer_out") : tr("plans.class_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
     h("p", {}, used ? [label("allowance_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })]
       : label("feature_note", body.feature)),
     h("p", {}, h("a", { href: "#/plan" }, tr("plans.see_usage")),
