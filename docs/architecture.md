@@ -1466,13 +1466,21 @@ on the ids in existing data, with its queries in `app/storage/inventory.py`
 ### Plans and usage
 
 Off unless `TA_PLANS_ENABLED` ([rules and limits](configuration.md#plans-and-monthly-allowances)). `PlanService`
-(`app/services/plans.py`) is the one place that decides who pays (`payer`), which plan they have and what it allows;
+(`app/services/plans.py`) is the one place that decides who pays (`charge`), which plan they have and what it allows;
 the services ask it, never the routes or a request body.
 
 - **Catalogue**: `config/plans.toml`, validated at startup (`PlanCatalog`, `app/schemas/plans.py`).
 - **Subscription** (revision `0011_plans_and_usage`): `subscriptions` holds each account's plan and who set it,
   `subscription_changes` the history. There is no price, invoice or payment state. A payment provider's adapter would
   keep its own state and call `PlanService.set_plan`, as the operator's command does.
+- **Who pays**: `charge` looks the learner's goal up in `assignment_learners`. With an active assignment of a class whose
+  roster has the learner (`SqlClassRepository.member`, the same check as every roster read), the payer is the class's
+  teacher; otherwise the person who asked. A task keeps the payer it was counted under while it runs.
+- **Assigned lessons**: every student's version is a `usage_events` row of its own. It points to one `class_lesson` row
+  (`credit_id`) that holds the single place, taken with the first version and given back only when none is left.
+  Versions that joined spend against `copies:{user_id}:{YYYY-MM}` instead of the account's scope.
+- **Fair use**: `student:{id}:{YYYY-MM}` counters, raised in the same transaction as the account's. The id is a hash of
+  the workspace and the learner (`student_ref`).
 - **Lessons and actions**: one `usage_events` row each, `held`, then `used` or `released`. Its id is derived from the
   account, the kind and the work's own id, so a repeated request finds it. Taking a place is one transaction: the event
   is inserted, then `spend_counters` is raised only if the limit allows it, so parallel requests cannot pass it.

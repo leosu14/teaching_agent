@@ -76,12 +76,13 @@ from app.schemas.teaching import (
     TurnLeaseLost,
 )
 from app.schemas.plans import UsageKind
+from app.schemas.task import Task
 from app.schemas.usage import BudgetDefaults
 from app.services.assessment import AssessmentService
 from app.services.budgets import BudgetExhausted, budget_cause
 from app.services.curriculum import CurriculumService
 from app.services.lessons import LessonMaterial, LessonNotReady, load_lesson
-from app.services.plans import PlanService, counted
+from app.services.plans import Charge, PlanService, counted
 from app.services.tasks import TaskService
 from app.teaching import engine
 from app.teaching.grading import RESPONSE_TYPES
@@ -125,7 +126,7 @@ class TeachingSessionService:
         self._turn_poll = turn_poll_seconds
         self._spend = spend
         # Monthly allowances (app/services/plans.py; None: plans are off). Starting a session, and each answer or question
-        # in it, is one tutoring action of the account that asked for the lesson.
+        # in it, is one tutoring action of the account that pays for the lesson's tutoring (`PlanService.charge`).
         self._plans = plans
         self._budgets = budgets or BudgetDefaults()
         self._runtime = runtime
@@ -176,7 +177,7 @@ class TeachingSessionService:
                                   lesson_id=m.artifact.artifact_id, objective_id=objective_id,
                                   objective_description=description, concept_id=concept_id, concept_name=name,
                                   action=action, mode=mode, config=self.config, at=self._clock(), metadata=metadata)
-            with counted(self._plans, m.task.user_id, UsageKind.TUTORING, session_id):
+            with counted(self._plans, self._charge(m.task), UsageKind.TUTORING, session_id):
                 created = self._repo.create(change)
             session = await self._load(session_id)
         else:
@@ -258,7 +259,7 @@ class TeachingSessionService:
         if data.kind == "answer":
             engine.require_answerable(session)
         ref = f"{session_id}:{data.client_turn_id or engine.answer_turn_id(session)}"
-        with (counted(self._plans, self._payer(session), UsageKind.TUTORING, ref)
+        with (counted(self._plans, self._charge(self._tasks.get(session.task_id)), UsageKind.TUTORING, ref)
               if self._plans is not None and data.kind != "stop" else nullcontext()):  # stopping asks for no new work
             change, stored = await self._record_input(session, data, digest)
         if stored is not None:
@@ -267,8 +268,9 @@ class TeachingSessionService:
         driven = await self._drive(change.session)
         return self._result(driven, change.turns[0].turn_id, replayed=False)
 
-    def _payer(self, session: TeachingSession) -> str:
-        return PlanService.payer(self._tasks.get(session.task_id))
+    def _charge(self, lesson: Task) -> Charge:
+        """Who pays for the tutoring on a lesson."""
+        return self._plans.charge_on(lesson) if self._plans is not None else Charge(lesson.user_id)
 
     async def _record_input(self, session: TeachingSession, data: LearnerInput,
                             digest: str) -> tuple[SessionChange, TeachingRequestRecord | None]:
@@ -713,7 +715,7 @@ class TeachingSessionService:
         return UsageLedger(account=session_account(self._spend, self._budgets, session_id=session.session_id,
                                                    task_id=session.task_id, learner_id=session.learner_id,
                                                    clock=self._clock, account_scope=(
-                                                       self._plans.scope_for(self._payer(session))
+                                                       self._plans.scope_for(self._charge(self._tasks.get(session.task_id)))
                                                        if self._plans is not None else None)))
 
     def _scope(self, session: TeachingSession) -> ExecutionScope:

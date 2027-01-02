@@ -26,7 +26,7 @@ SENTINEL = "SENTINEL-ANSWER-KEY-41f7"  # the registered item's answer key: no le
 FORBIDDEN_KEYS = {"expected_answer", "accepted_answers", "acceptable_answers", "answer_key", "correct_answer",
                   "reference_answer", "known_errors", "workflow", "provider_requests", "node_states", "uri"}
 PUBLIC = {("GET", "/health")}
-PLANS = ("/plans", "/me/plan", "/me/usage/history")  # 404 for everyone here: plans are off (tests/e2e/test_plans_api.py)
+PLANS = ("/plans", "/me/plan", "/me/usage/history", "/me/workspace/usage")  # 404 for everyone here: plans are off (tests/e2e/test_plans_api.py)
 NOT_FOUND = {"error": "NotFound", "detail": "not found"}
 
 

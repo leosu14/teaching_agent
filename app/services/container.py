@@ -685,17 +685,18 @@ def build_container(
     planner = WorkflowPlanner([lesson_template(options), evaluation_template(), curriculum_template()], router, agents)
     identity = IdentityService(SqlIdentityRepository(sessions), clock)
     jobs = SqlTaskJobRepository(sessions, clock)
+    class_repo, assignment_repo = SqlClassRepository(sessions), SqlAssignmentRepository(sessions, clock)
     plans = None
     if settings.plans_enabled:
         budgets = PlanService.without_generated_media(budgets)
         plans = PlanService(SqlPlanRepository(sessions, clock), load_plans(settings.plans_file), identity,
-                            issuer=settings.account_issuer, tasks=task_repo, jobs=jobs, spend=spend)
+                            issuer=settings.account_issuer, tasks=task_repo, jobs=jobs, spend=spend,
+                            classes=class_repo, assignments=assignment_repo)
     orchestrator = Orchestrator(tasks=task_repo, engine=WorkflowEngine(agents, tools, router), planner=planner,
                                 agents=agents, tools=tools, router=router, events=events, observers=observers,
                                 spend=spend, budgets=budgets, clock=clock, results=results,
-                                store_errors=STORE_OUTAGES, account_scopes=plans.scope_for if plans else None)
+                                store_errors=STORE_OUTAGES, account_scopes=plans.task_scope if plans else None)
     learner_repo = SqlLearnerRepository(sessions, clock)
-    class_repo = SqlClassRepository(sessions)
     lesson_releases = LessonReleaseService(SqlLessonReleaseRepository(sessions), class_repo, task_repo, artifacts,
                                            memory, events, clock)
     grade_overrides = SqlGradeOverrideRepository(sessions)
@@ -740,7 +741,7 @@ def build_container(
         batch=settings.sweep_batch)
     artifact_content = ArtifactContentService(artifacts)
     classes = ClassService(class_repo, memory, clock)
-    assignments = AssignmentService(SqlAssignmentRepository(sessions, clock), class_repo, memory, curriculum_service,
+    assignments = AssignmentService(assignment_repo, class_repo, memory, curriculum_service,
                                     courses=courses, events=events, clock=clock)
     curriculum_service.goal_lock = assignments.locks  # D7: what a learner may change on an assigned goal
     stream_limits = StreamLimits(max_seconds=settings.stream_max_seconds, poll_seconds=settings.stream_poll_seconds,

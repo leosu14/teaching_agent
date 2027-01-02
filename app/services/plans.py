@@ -1,17 +1,27 @@
 """Plans: which features an account has, and how much it may use in a month (TA_PLANS_ENABLED, off by default).
 
-Who pays. One rule, in one place (`payer`): work counts against the account of the signed-in person who asked for it
-(`Task.user_id`). What is done on a lesson (tutoring, graded answers) counts against the account that asked for the
-lesson; an evaluation against the one that asked for the evaluation. Learners have accounts of their own.
+Who pays. One rule, in one place (`charge`), from stored records only:
+- Assigned work is paid by the teacher's workspace: the account of the teacher whose class has the assignment. Work is
+  assigned when it is on a goal that an active assignment gave to this learner, who is on that class's roster now. So a
+  student can use no teacher's allowance but that of a class they are in, and only for what was assigned to them.
+- Everything else is paid by the account of the signed-in person who asked for it: a student's independent practice, a
+  teacher's own lessons. What is done on a lesson counts against the one who asked for the lesson.
+Assigned work never moves to the student's own allowance: it stops when the workspace's, or the student's fair share
+of it (`student_limits`), is used up. Once the learner has left the class, or the assignment is cancelled, what they go
+on with is their own.
 
 What is counted, in calendar months of UTC:
 - Lessons and evaluations: a place is held when the task is created, used when it completes, and given back when it
   fails, or is cancelled before any provider was asked. Resuming a failed one takes a place again, in the month of the
   resume. A lesson counts in the month its place was taken, also when it finishes in the next.
+- An assigned lesson is one place for the whole class. Every student gets a version of their own, made when they reach
+  it: the first takes the place, and the others join it, in later months too. Their provider use is recorded apart
+  (`copies_month_scope`), not against the workspace's speech and searches. A lesson made for the same student again
+  takes another place, shared the same way, and counts towards their `repeat_lessons`.
 - Tutoring actions: starting a teaching session, each answer or question in it, and each graded answer to an
-  assessment item. Given back when nothing was stored. Repeating a request counts nothing.
-- Speech, searches, tokens and cost: by the spend ledger, attempt by attempt, in the account's monthly scope
-  (`scope_for`). A retry that was or may have been billed counts again. What was spent on a failed lesson stays counted.
+  assessment item, for every student. Given back when nothing was stored. Repeating a request counts nothing.
+- Speech, searches, tokens and cost: by the spend ledger, attempt by attempt, in the monthly scopes of `scope_for` and
+  `task_scope`. A retry that was or may have been billed counts again. What was spent on a failed lesson stays counted.
 
 A process that dies in between leaves a place held; `reconcile` settles it from the task's stored state, before an
 account is refused and on every sweep.
@@ -22,22 +32,30 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
-from app.observability.spend import BudgetScope, SpendStore
+from app.observability.spend import AccountScope, BudgetScope, SpendStore
+from app.runtime.workflows.curriculum_planning import GOAL_INPUT
 from app.runtime.workflows.curriculum_planning import WORKFLOW_ID as CURRICULUM_WORKFLOW
+from app.runtime.workflows.lesson_evaluation import LESSON_TASK
+from app.runtime.workflows.lesson_generation import FOCUS_KEY, GOAL_KEY
+from app.schemas.classroom import Classroom
 from app.schemas.identity import NewUser, UserStatus
 from app.schemas.learner import stable_id
 from app.schemas.plans import (
     ALLOWANCE_OF,
     COUNTER_OF,
+    REPEATS,
     AccountDisabled,
     Allowance,
     AllowanceFull,
+    AllowanceSource,
     AllowanceView,
+    ClassAllowance,
     MonthUsage,
     MyPlan,
     Period,
@@ -47,22 +65,35 @@ from app.schemas.plans import (
     PlanId,
     PlanNotAssignable,
     PlanView,
+    StudentAllowanceView,
+    StudentLimits,
+    StudentUsage,
     Subscription,
     UsageEvent,
     UsageKind,
     UsageMonth,
     UsageState,
+    WorkspaceUsage,
     account_month_scope,
+    copies_month_scope,
     period_of,
     period_start,
     shift_period,
+    student_month_scope,
+    student_ref,
 )
 from app.schemas.task import Task, TaskStatus
 from app.schemas.usage import BudgetDefaults, TaskBudget
-from app.services.budgets import PlanAllowanceExhausted
+from app.services.budgets import BudgetExhausted, PlanAllowanceExhausted, budget_cause
 from app.services.identity import IdentityService
-from app.storage.plans import SqlPlanRepository
-from app.storage.repositories import NotFound, SqlTaskJobRepository, SqlTaskRepository
+from app.storage.plans import LIVE, AssignedWork, SqlPlanRepository
+from app.storage.repositories import (
+    NotFound,
+    SqlAssignmentRepository,
+    SqlClassRepository,
+    SqlTaskJobRepository,
+    SqlTaskRepository,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +102,19 @@ ACTION_TIMEOUT = timedelta(hours=1)  # a tutoring action still held after this l
 _PRINTABLE = "".join(chr(c) for c in range(33, 127) if chr(c) != "%")
 
 
+@dataclass(frozen=True)
+class Charge:
+    """Who pays for a piece of work."""
+
+    payer: str  # the signed-in person whose account it is
+    student: str | None = None  # assigned work: the learner it is for. The payer is then their teacher
+    lesson: str | None = None  # an assigned lesson: what was assigned (assignment and concept)
+
+
 class PlanService:
     def __init__(self, repository: SqlPlanRepository, catalog: PlanCatalog, identity: IdentityService, *,
-                 issuer: str, tasks: SqlTaskRepository, jobs: SqlTaskJobRepository, spend: SpendStore) -> None:
+                 issuer: str, tasks: SqlTaskRepository, jobs: SqlTaskJobRepository, spend: SpendStore,
+                 classes: SqlClassRepository, assignments: SqlAssignmentRepository) -> None:
         self._repo = repository
         self.catalog = catalog
         self._identity = identity
@@ -81,13 +122,61 @@ class PlanService:
         self._tasks = tasks
         self._jobs = jobs
         self._spend = spend
+        self._classes = classes
+        self._assignments = assignments
+
+    # --- who pays ---------------------------------------------------------------------------------------------------
+
+    def charge(self, user_id: str, learner_id: str, goal_id: str | None, concept_id: str | None = None) -> Charge:
+        """Who pays for work on a learner's goal that `user_id` asks for (see the module). `concept_id`: of a lesson."""
+        if goal_id is None:
+            return Charge(user_id)
+        for assignment, record in self._assignments.for_learner(learner_id):
+            if record.goal_id != goal_id or not assignment.is_active:
+                continue
+            if self._classes.member(assignment.class_id, learner_id) is None:  # left, or not of the class's school
+                continue
+            classroom = self._classes.get(assignment.class_id)
+            if classroom is not None:
+                return Charge(classroom.teacher_id, learner_id,
+                              f"{assignment.assignment_id}:{concept_id}" if concept_id is not None else None)
+        return Charge(user_id)
+
+    def charge_on(self, task: Task, *, user_id: str | None = None) -> Charge:
+        """Who pays for a task as it is now, and for what is done on it. `user_id`: who asks, when it is not the one who
+        asked for the task."""
+        metadata, goal = task.metadata, None
+        if task.plan is not None and task.plan.workflow_id == CURRICULUM_WORKFLOW:
+            goal = task.plan.inputs.get(GOAL_INPUT)
+        elif task.plan is not None and (lesson := task.plan.inputs.get(LESSON_TASK)) is not None:
+            try:
+                metadata = self._tasks.get(lesson).metadata
+            except NotFound:
+                metadata = {}
+        return self.charge(user_id or task.user_id, task.learner_id, goal or metadata.get(GOAL_KEY))
+
+    def lesson_charge(self, user_id: str, learner_id: str, metadata: dict | None) -> Charge:
+        """Who pays for a lesson that is to be made, from its task's metadata."""
+        metadata = metadata or {}
+        return self.charge(user_id, learner_id, metadata.get(GOAL_KEY),
+                           (metadata.get(FOCUS_KEY) or {}).get("concept_id"))
+
+    def stopped_by(self, task: Task, exc: BudgetExhausted | None = None) -> AllowanceSource:
+        """Whose allowance stopped work on a task, for the learner's screens (`exc`: the refusal, when there is one)."""
+        if isinstance(exc, PlanAllowanceExhausted):
+            return exc.source
+        cause = budget_cause(exc)
+        if cause is not None and cause.scope == "student":
+            return "student_limit"
+        return "workspace" if self.charge_on(task).student is not None else "own"
+
+    def _work(self, account: Subscription, charge: Charge) -> AssignedWork | None:
+        if charge.student is None:
+            return None
+        return AssignedWork(student_ref(account.user_id, charge.student),
+                            self.catalog.plans[account.plan].student_limits, charge.lesson)
 
     # --- accounts and their plan ------------------------------------------------------------------------------------
-
-    @staticmethod
-    def payer(task: Task) -> str:
-        """The signed-in person whose account pays for a task and for what is done on it."""
-        return task.user_id
 
     def account(self, user_id: str) -> Subscription:
         """The plan of a signed-in person's account; both are made when they have none (so never for a GET request).
@@ -134,20 +223,50 @@ class PlanService:
 
     # --- the spend ledger's monthly scope ---------------------------------------------------------------------------
 
-    def scope_for(self, user_id: str) -> Callable[[datetime], BudgetScope]:
-        """The monthly scope every paid provider attempt of this person's work is reserved against, resolved for each
-        attempt: a new month or plan applies to the next one."""
+    def scope_for(self, charge: Charge | str) -> AccountScope:
+        """The monthly scopes every paid provider attempt of this work is reserved against, resolved for each attempt:
+        a new month or plan applies to the next one."""
+        who = charge if isinstance(charge, Charge) else Charge(charge)
 
-        def scope(now: datetime) -> BudgetScope:
-            account = self.account(user_id)
-            limits = self.catalog.plans[account.plan].limits
-            return BudgetScope(account_month_scope(account.user_id, period_of(now)), TaskBudget(
-                max_tts_characters=limits.speech_characters, max_search_requests=limits.searches,
-                max_llm_tokens=limits.max_llm_tokens, max_cost_usd=limits.max_provider_cost_usd,
-                # No plan includes these yet.
-                max_generated_images=0, max_generated_video_segments=0))
+        def scope(now: datetime) -> tuple[BudgetScope, ...]:
+            account = self.account(who.payer)
+            return self._scopes(account, student_ref(account.user_id, who.student) if who.student else None, False, now)
 
         return scope
+
+    def task_scope(self, task: Task) -> AccountScope:
+        """`scope_for` of a task's own work: the account it was counted in, also when the learner leaves the class or
+        the assignment is cancelled while it runs."""
+
+        def scope(now: datetime) -> tuple[BudgetScope, ...]:
+            event = self._repo.event_of(task.task_id)
+            if event is None or event.state.value not in LIVE:
+                return self.scope_for(self.charge_on(task))(now)
+            user = self._identity.get(event.user_id)
+            account = self._repo.subscription(event.user_id)
+            assert user is not None and account is not None  # a counted event has both
+            if user.status != UserStatus.ACTIVE:
+                raise AccountDisabled(payer=user.subject)
+            return self._scopes(account, event.student_id, event.joined, now)
+
+        return scope
+
+    def _scopes(self, account: Subscription, student: str | None, copy: bool, now: datetime) -> tuple[BudgetScope, ...]:
+        """In the order of their keys, as the ledger locks them."""
+        plan, month = self.catalog.plans[account.plan], period_of(now)
+        none = dict(max_generated_images=0, max_generated_video_segments=0)  # no plan includes these yet
+        if copy:
+            first = BudgetScope(copies_month_scope(account.user_id, month),
+                                TaskBudget(max_cost_usd=plan.limits.max_class_copies_cost_usd, **none))
+        else:
+            first = BudgetScope(account_month_scope(account.user_id, month), TaskBudget(
+                max_tts_characters=plan.limits.speech_characters, max_search_requests=plan.limits.searches,
+                max_llm_tokens=plan.limits.max_llm_tokens, max_cost_usd=plan.limits.max_provider_cost_usd, **none))
+        if student is None:
+            return (first,)
+        fair = plan.student_limits
+        return (first, BudgetScope(student_month_scope(student, month), TaskBudget(
+            max_llm_tokens=fair.max_llm_tokens, max_cost_usd=fair.max_provider_cost_usd)))
 
     @staticmethod
     def without_generated_media(budgets: BudgetDefaults) -> BudgetDefaults:
@@ -157,13 +276,15 @@ class PlanService:
 
     # --- counting ---------------------------------------------------------------------------------------------------
 
-    def hold(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None,
+    def hold(self, charge: Charge | str, kind: UsageKind, ref: str, *, task_id: str | None = None,
              gone: Callable[[], bool] = lambda: False) -> tuple[str, bool]:
-        """Take a place in the allowance for one piece of work, named by `ref`. Returns the event's id, and whether
-        this call took the place (False: it was counted before). PlanAllowanceExhausted when there is none. `gone`:
-        whether the work that an event already counted no longer exists (deleted with its learner's data): then doing
-        it again is new work, and is counted again."""
-        account = self.account(user_id)
+        """Take a place in the payer's allowance for one piece of work, named by `ref`. Returns the event's id, and
+        whether this call took the place (False: it was counted before). PlanAllowanceExhausted when there is none.
+        `gone`: whether the work that an event already counted no longer exists (deleted with its learner's data): then
+        doing it again is new work, and is counted again."""
+        who = charge if isinstance(charge, Charge) else Charge(charge)
+        account = self.account(who.payer)
+        work = self._work(account, who)
         event_id, n = stable_id("uevt", account.user_id, kind.value, ref), 1
         state = self._repo.state(event_id)
         while state == UsageState.USED:  # the work's latest event; a further one only once the work is gone
@@ -175,28 +296,33 @@ class PlanService:
             event_id, state = later, found
         if state in (UsageState.HELD, UsageState.USED):
             return event_id, False
-        if kind == UsageKind.LESSON and state is None:
+        if kind == UsageKind.LESSON and state is None and not self._joins(account, work):
             # A new lesson needs its research: find out before paying. A resumed one may have done it already.
-            self._require_room(account, Allowance.SEARCHES, user_id)
+            self._require_room(account, Allowance.SEARCHES, who)
         allowance = ALLOWANCE_OF[kind]
         limit = self.catalog.plans[account.plan].limits.of(allowance)
         for last_try in (False, True):
             try:
                 return event_id, self._repo.hold(event_id=event_id, user_id=account.user_id, kind=kind,
-                                                 plan=account.plan, limit=limit, task_id=task_id)
-            except AllowanceFull:
+                                                 plan=account.plan, limit=limit, task_id=task_id, work=work)
+            except AllowanceFull as full:
                 if last_try or not self.reconcile(account.user_id):
-                    raise self._exhausted(account, allowance, user_id) from None
+                    raise self._exhausted(account, allowance, who, student=full.student) from None
         raise AssertionError("unreachable")
 
+    def _joins(self, account: Subscription, work: AssignedWork | None) -> bool:
+        """Whether a lesson would share the place another student's version of it has."""
+        return work is not None and work.lesson is not None and \
+            self._repo.next_lesson(account.user_id, work.student_id, work.lesson)[1]
+
     @contextmanager
-    def counted(self, user_id: str, kind: UsageKind, ref: str, *, task_id: str | None = None, settle: bool = True,
+    def counted(self, charge: Charge | str, kind: UsageKind, ref: str, *, task_id: str | None = None, settle: bool = True,
                 gone: Callable[[], bool] = lambda: False,
                 stored: Callable[[], bool] = lambda: False) -> Iterator[None]:
         """Count the work done in the block: used when it succeeds, given back when it raises, unless its result was
         `stored` all the same. With `settle` False the place stays held, for the outcome of the task `task_id` to
         settle (`task_ended`). `gone`: see `hold`."""
-        event_id, taken = self.hold(user_id, kind, ref, task_id=task_id, gone=gone)
+        event_id, taken = self.hold(charge, kind, ref, task_id=task_id, gone=gone)
         try:
             yield
         except BaseException:
@@ -213,37 +339,59 @@ class PlanService:
         except Exception as exc:  # noqa: BLE001 - see above
             logger.warning("usage event %s could not be settled: %s", event_id, type(exc).__name__)
 
-    def require_lesson_room(self, user_id: str) -> None:
+    def require_lesson_room(self, charge: Charge | str) -> None:
         """Before work that will create a lesson: PlanAllowanceExhausted when the month has no place for one."""
-        account = self.account(user_id)
-        self._require_room(account, Allowance.SEARCHES, user_id)
-        try:
-            self._require_room(account, Allowance.LESSONS, user_id)
-        except PlanAllowanceExhausted:
-            if not self.reconcile(account.user_id):
-                raise
-            self._require_room(account, Allowance.LESSONS, user_id)
+        who = charge if isinstance(charge, Charge) else Charge(charge)
+        account = self.account(who.payer)
+        for last_try in (False, True):
+            try:
+                return self._require_lesson_room(account, who)
+            except PlanAllowanceExhausted:
+                if last_try or not self.reconcile(account.user_id):
+                    raise
 
-    def _require_room(self, account: Subscription, allowance: Allowance, user_id: str) -> None:
+    def _require_lesson_room(self, account: Subscription, who: Charge) -> None:
+        work = self._work(account, who)
+        if work is not None and work.lesson is not None:
+            n, placed = self._repo.next_lesson(account.user_id, work.student_id, work.lesson)
+            if n > 1:
+                used = self._student_usage(work.student_id, period_of(self._repo.now()))[REPEATS]
+                if work.limits.repeat_lessons is not None and sum(used) >= work.limits.repeat_lessons:
+                    raise self._exhausted(account, Allowance.LESSONS, who, student=True)
+            if placed:
+                return
+        self._require_room(account, Allowance.SEARCHES, who)
+        self._require_room(account, Allowance.LESSONS, who)
+
+    def _require_room(self, account: Subscription, allowance: Allowance, who: Charge) -> None:
         limit = self.catalog.plans[account.plan].limits.of(allowance)
         used, reserved = self._usage(account.user_id, period_of(self._repo.now()))[allowance]
         if limit is not None and used + reserved >= limit:
-            raise self._exhausted(account, allowance, user_id)
+            raise self._exhausted(account, allowance, who)
 
-    def _exhausted(self, account: Subscription, allowance: Allowance, user_id: str) -> PlanAllowanceExhausted:
-        limit = self.catalog.plans[account.plan].limits.of(allowance)
+    def _exhausted(self, account: Subscription, allowance: Allowance, who: Charge, *,
+                   student: bool = False) -> PlanAllowanceExhausted:
+        def limit_of(plan: PlanId) -> int | None:
+            d = self.catalog.plans[plan]
+            if not student:
+                return d.limits.of(allowance)
+            return d.student_limits.repeat_lessons if allowance == Allowance.LESSONS else d.student_limits.tutoring_actions
+
+        limit = limit_of(account.plan)
         assert limit is not None
-        more = [self.catalog.plans[p].limits.of(allowance) for p in self.catalog.available()]
+        more = [limit_of(p) for p in self.catalog.available()]
+        source: AllowanceSource = "student_limit" if student else "workspace" if who.student else "own"
         return PlanAllowanceExhausted(allowance, account.plan, limit, Period.of(period_of(self._repo.now())).end,
-                                      upgrade_available=any(m is None or m > limit for m in more), payer=user_id)
+                                      upgrade_available=any(m is None or m > limit for m in more), payer=who.payer,
+                                      source=source)
 
     def task_ended(self, task: Task) -> None:
         """Settle the lesson or evaluation a task was counted as, once it stopped. Nothing for a task that goes on, or
         was never counted."""
         state = self._outcome(task)
-        event_id = self._repo.event_of(task.task_id) if state is not None else None
-        if state is not None and event_id is not None:  # only a finished one counts after its place was given back
-            self._repo.finish(state, event_id, delivered=task.status == TaskStatus.COMPLETED)
+        event = self._repo.event_of(task.task_id) if state is not None else None
+        if state is not None and event is not None:  # only a finished one counts after its place was given back
+            self._repo.finish(state, event.event_id, delivered=task.status == TaskStatus.COMPLETED)
 
     def _outcome(self, task: Task) -> UsageState | None:
         if task.status == TaskStatus.COMPLETED:
@@ -302,7 +450,54 @@ class PlanService:
         totals = self._spend.totals([scope]).get(scope, {})
         return {a: (totals[m].settled, totals[m].reserved) if m in totals else (0, 0) for a, m in COUNTER_OF.items()}
 
-    def my_plan(self, user_id: str) -> MyPlan:
+    def _student_usage(self, student: str, period: str) -> dict[str, tuple[int, int]]:
+        """(used, reserved) of a student's fair-use counters in a month."""
+        scope = student_month_scope(student, period)
+        totals = self._spend.totals([scope]).get(scope, {})
+        return {m: (totals[m].settled, totals[m].reserved) if m in totals else (0, 0)
+                for m in (COUNTER_OF[Allowance.TUTORING], REPEATS)}
+
+    def _student_views(self, student: str, limits: StudentLimits, period: str) -> list[StudentAllowanceView]:
+        usage, out = self._student_usage(student, period), []
+        for key, limit in _shown(limits).items():
+            used, reserved = usage[key]
+            out.append(StudentAllowanceView(key=key, used=used, reserved=reserved, limit=limit,  # type: ignore[arg-type]
+                                            remaining=None if limit is None else max(0, limit - used - reserved)))
+        return out
+
+    def class_allowances(self, learner_id: str, classes: Iterable[Classroom]) -> list[ClassAllowance]:
+        """A student's share in the allowances of the classes they are in, for the student."""
+        period, out = period_of(self._repo.now()), []
+        for c in classes:
+            try:
+                account, active = self._peek(c.teacher_id), True
+            except AccountDisabled:
+                account, active = None, False
+            account_id = self._account_id(c.teacher_id)
+            plan = self.catalog.plans[account.plan if account is not None else self.catalog.default_plan]
+            used, reserved = self._usage(account_id, period)[Allowance.TUTORING]
+            pool = plan.limits.tutoring_actions
+            out.append(ClassAllowance(
+                class_id=c.class_id, name=c.name, learner_id=learner_id,
+                available=active and (pool is None or used + reserved < pool),
+                allowances=self._student_views(student_ref(account_id, learner_id), plan.student_limits, period)))
+        return out
+
+    def workspace_usage(self, user_id: str, learners: dict[str, str]) -> WorkspaceUsage:
+        """Who used a teacher's allowance this month. `learners`: the learners on their rosters, with their names."""
+        account, period = self._peek(user_id), period_of(self._repo.now())
+        account_id = self._account_id(user_id)
+        plan = self.catalog.plans[account.plan if account is not None else self.catalog.default_plan]
+        actions = self._repo.tutoring_by_student(account_id, period)
+        students = [StudentUsage(learner_id=i, display_name=name, allowances=self._student_views(
+            student_ref(account_id, i), plan.student_limits, period)) for i, name in learners.items()]
+        here = {student_ref(account_id, i) for i in learners}
+        return WorkspaceUsage(
+            period=Period.of(period), students=sorted(students, key=lambda x: (x.display_name.casefold(), x.learner_id)),
+            teacher_tutoring_actions=actions.get(None, 0),
+            other_students_tutoring_actions=sum(n for s, n in actions.items() if s is not None and s not in here))
+
+    def my_plan(self, user_id: str, *, teacher: bool = False) -> MyPlan:
         account, period = self._peek(user_id), period_of(self._repo.now())
         plan = account.plan if account is not None else self.catalog.default_plan
         limits = self.catalog.plans[plan].limits
@@ -312,16 +507,18 @@ class PlanService:
             limit = limits.of(a)
             views.append(AllowanceView(key=a, used=used, reserved=reserved, limit=limit,
                                        remaining=None if limit is None else max(0, limit - used - reserved)))
-        return MyPlan(plan=plan, period=Period.of(period), allowances=views,
+        return MyPlan(plan=plan, scope="workspace" if teacher else "own", period=Period.of(period), allowances=views,
+                      student_limits=_shown(self.catalog.plans[plan].student_limits) if teacher else None,
                       features={f: self.catalog.grants(plan, f) for f in self.catalog.features})
 
     def _account_id(self, user_id: str) -> str:
         user = self._identity.find(self._issuer, _subject(user_id))
         return user.user_id if user is not None else ""  # no account: no usage either
 
-    def plans(self) -> list[PlanView]:
+    def plans(self, *, teacher: bool = False) -> list[PlanView]:
         return [PlanView(plan=p, status=d.status,
                          limits={a: d.limits.of(a) for a in Allowance} if d.status == "available" else {},
+                         student_limits=_shown(d.student_limits) if teacher and d.status == "available" else {},
                          features=[PlanFeatureView(key=f, included=f in d.features, status=s)
                                    for f, s in self.catalog.features.items()])
                 for p, d in ((p, self.catalog.plans[p]) for p in PlanId)]
@@ -341,7 +538,8 @@ class PlanService:
             usage, period = self._usage(account.user_id, p), Period.of(p)
             out.append(UsageMonth(
                 period=period, plan=[c.plan for c in changes if c.at < period.end][-1],  # the month's last plan
-                usage=MonthUsage(lessons=kinds.get((p, UsageKind.LESSON), 0),
+                usage=MonthUsage(lessons=(kinds.get((p, UsageKind.LESSON), 0)
+                                          + kinds.get((p, UsageKind.CLASS_LESSON), 0)),
                                  tutoring=kinds.get((p, UsageKind.TUTORING), 0),
                                  evaluations=kinds.get((p, UsageKind.EVALUATION), 0),
                                  speech_characters=usage[Allowance.SPEECH][0],
@@ -365,13 +563,23 @@ class PlanService:
             row["highest_cost_usd"] = max(row["highest_cost_usd"], totals.get("cost_microusd", 0) / 1e6)
         for row in plans.values():
             row["average_cost_usd"] = round(row["totals"].get("cost_microusd", 0) / 1e6 / row["active_accounts"], 6)
+        copies = self._repo.month_counters(period, "copies").values()
         lessons = self._repo.lesson_costs(period)
-        return {"period": period, "plans": plans, "lessons": {
+        return {"period": period, "plans": plans,
+                # What students' further versions of assigned lessons took; not part of the plans' totals above.
+                "class_copies": {"cost_usd": sum(t.get("cost_microusd", 0) for t in copies) / 1e6,
+                                 "speech_characters": sum(t.get("tts_characters", 0) for t in copies)},
+                "lessons": {
             "finished": len(lessons),
             "average_cost_usd": round(sum(x[0] for x in lessons) / len(lessons) / 1e6, 6) if lessons else None,
             "highest_cost_usd": max(x[0] for x in lessons) / 1e6 if lessons else None,
             # Above 0, the costs are a lower bound; mock requests carry made-up prices and are no measurement.
             "requests_without_a_cost": sum(x[1] for x in lessons), "mock_requests": sum(x[2] for x in lessons)}}
+
+
+def _shown(limits: StudentLimits) -> dict[str, int | None]:
+    """The fair-use limits people see."""
+    return {COUNTER_OF[Allowance.TUTORING]: limits.tutoring_actions, REPEATS: limits.repeat_lessons}
 
 
 def _subject(user_id: str) -> str:
@@ -382,10 +590,10 @@ def _subject(user_id: str) -> str:
 
 
 @contextmanager
-def counted(plans: PlanService | None, user_id: str, kind: UsageKind, ref: str, **how) -> Iterator[None]:
+def counted(plans: PlanService | None, charge: Charge | str, kind: UsageKind, ref: str, **how) -> Iterator[None]:
     """`PlanService.counted`, or nothing at all while plans are off."""
     if plans is None:
         yield
         return
-    with plans.counted(user_id, kind, ref, **how):
+    with plans.counted(charge, kind, ref, **how):
         yield

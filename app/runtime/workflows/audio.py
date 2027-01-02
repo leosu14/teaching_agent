@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from app.observability.budget import BudgetExceededError
+from app.observability.budget import ALLOWANCE_SCOPES, BudgetExceededError
 from app.runtime.workflow.nodes import Node, NodeFatal, NodeResult, NodeRuntime, StateView
 from app.schemas.artifact import Artifact
 from app.schemas.audio import (
@@ -109,7 +109,7 @@ class NarrationNode(Node):
         except (ToolPermissionError, ToolNotFound):
             raise
         except BudgetExceededError as exc:
-            if exc.scope != "account":  # the task's or the operator's own limit: the task stops
+            if exc.scope not in ALLOWANCE_SCOPES:  # the task's or the operator's own limit: the task stops
                 raise
             scope.emit(EventType.TTS_COMPLETED, segment_id=segment.segment_id, ok=False, error=ALLOWANCE_USED_UP)
             return failure("tts", ALLOWANCE_USED_UP, required=False)

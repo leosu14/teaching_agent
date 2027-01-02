@@ -8,17 +8,26 @@ from pathlib import Path
 
 from app.config.plans import load_plans
 from app.config.settings import Settings
+from app.schemas.assignment import AssignmentLearner, ClassAssignment
+from app.schemas.classroom import Classroom
 from app.schemas.common import new_id
 from app.schemas.identity import NewUser
-from app.schemas.plans import AllowanceFull, PlanId, UsageKind, account_month_scope, period_of
+from app.schemas.plans import AllowanceFull, PlanId, UsageKind, UsageState, account_month_scope, period_of
 from app.services.identity import IdentityService
 from app.services.plans import PlanService
 from app.storage.identity import SqlIdentityRepository
 from app.storage.plans import SqlPlanRepository
-from app.storage.repositories import SqlSpendRepository, SqlTaskJobRepository, SqlTaskRepository
+from app.storage.repositories import (
+    SqlAssignmentRepository,
+    SqlClassRepository,
+    SqlSpendRepository,
+    SqlTaskJobRepository,
+    SqlTaskRepository,
+)
 
 ISSUER = "gateway"
 FREE = {"lessons": 2, "tutoring_actions": 3, "speech_characters": 100000, "searches": 1000}
+STUDENT = {"tutoring_actions": 2, "repeat_lessons": 1}  # one student's fair use of a Free workspace
 PRO = {"lessons": 10, "tutoring_actions": 30, "speech_characters": 200000, "searches": 2000}
 
 
@@ -35,7 +44,8 @@ class Clock:
         self.at += timedelta(**kw)
 
 
-def plans_file(directory: Path, free: dict | None = None, pro: dict | None = None) -> Path:
+def plans_file(directory: Path, free: dict | None = None, pro: dict | None = None,
+               student: dict | None = None) -> Path:
     def limits(d: dict) -> str:
         return "\n".join(f"{k} = {v}" for k, v in d.items() if v is not None)
 
@@ -50,6 +60,8 @@ status = "available"
 features = ["lesson_history"]
 [plans.free.limits]
 {limits({**FREE, **(free or {})})}
+[plans.free.student_limits]
+{limits(STUDENT if student is None else student)}
 [plans.pro]
 status = "available"
 features = ["lesson_history", "ppt_layouts", "ai_images"]
@@ -61,9 +73,10 @@ status = "planned"
     return path
 
 
-def plan_settings(directory: Path, *, free: dict | None = None, pro: dict | None = None, **kw) -> Settings:
+def plan_settings(directory: Path, *, free: dict | None = None, pro: dict | None = None,
+                  student: dict | None = None, **kw) -> Settings:
     return Settings(data_dir=directory / "data", log_json=False, plans_enabled=True,
-                    plans_file=plans_file(directory, free, pro), **kw)
+                    plans_file=plans_file(directory, free, pro, student), **kw)
 
 
 def plan_service(sessions, directory: Path, clock, **limits) -> PlanService:
@@ -71,7 +84,8 @@ def plan_service(sessions, directory: Path, clock, **limits) -> PlanService:
     return PlanService(SqlPlanRepository(sessions, clock), load_plans(plans_file(directory, **limits)),
                        IdentityService(SqlIdentityRepository(sessions), clock), issuer=ISSUER,
                        tasks=SqlTaskRepository(sessions, clock), jobs=SqlTaskJobRepository(sessions, clock),
-                       spend=SqlSpendRepository(sessions, clock))
+                       spend=SqlSpendRepository(sessions, clock), classes=SqlClassRepository(sessions),
+                       assignments=SqlAssignmentRepository(sessions, clock))
 
 
 def race_for_places(sessions, clock, *, limit: int, workers: int = 8, each: int = 4) -> None:
@@ -106,3 +120,59 @@ def race_for_places(sessions, clock, *, limit: int, workers: int = 8, each: int 
     scope = account_month_scope(user.user_id, period_of(repo.now()))
     lessons = SqlSpendRepository(sessions, clock).totals([scope])[scope]["lessons"]
     assert (lessons.reserved, lessons.settled) == (limit, 0)
+
+
+def assign(sessions, clock, teacher: str, *students: str, name: str = "a1", tenant: str | None = None) -> str:
+    """A class of `teacher` with these students and one active assignment for them; each student's goal on it is
+    `goal_of(name, student)`. Returns the class id."""
+    classes, assignments = SqlClassRepository(sessions), SqlAssignmentRepository(sessions, clock)
+    room = Classroom(class_id=new_id("cls"), name=f"Class {name}", teacher_id=teacher, tenant_id=tenant,
+                     created_at=clock())
+    classes.create(room, room.class_id)
+    assignments.create(ClassAssignment(
+        assignment_id=name, class_id=room.class_id, created_by=teacher, title=name, domain="spanish", framework_id="cefr",
+        target_concepts=["c1"], due_at=clock() + timedelta(days=30), created_at=clock(), updated_at=clock()))
+    for student in students:
+        classes.join(room.class_id, student, clock(), tenant)
+        assignments.record_learner(AssignmentLearner(assignment_id=name, learner_id=student,
+                                                     goal_id=goal_of(name, student), assigned_at=clock()))
+    return room.class_id
+
+
+def goal_of(assignment: str, student: str) -> str:
+    return f"goal:{assignment}:{student}"
+
+
+def race_for_one_lesson(plans: PlanService, sessions, clock, *, students: int = 12) -> None:
+    """Every student of a class asks for the same assigned lesson at once, twice each under one name: one place is
+    taken, each student's lesson is counted once, and one of them is the version the allowances pay for."""
+    teacher, names = new_id("t"), [new_id("l") for _ in range(students)]
+    name = new_id("a")
+    assign(sessions, clock, teacher, *names, name=name)
+    charges = [plans.charge(s, s, goal_of(name, s), "c1") for s in names]
+    assert all(c.payer == teacher for c in charges)
+    errors: list[Exception] = []
+    start = threading.Barrier(2 * students)
+
+    def work(i: int) -> None:
+        try:
+            start.wait()
+            event, _ = plans.hold(charges[i // 2], UsageKind.LESSON, f"{name}:{i // 2}")
+            if i % 2:
+                plans._repo.finish(UsageState.USED if i % 4 == 1 else UsageState.RELEASED, event)
+        except Exception as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(2 * students)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert errors == []
+    lessons = plans.my_plan(teacher).allowances[0]
+    assert (lessons.used, lessons.reserved) == (1, 0)
+    events = plans._repo.events(plans.account(teacher).user_id)
+    mine = [e for e in events if e.kind == UsageKind.LESSON]
+    assert len(mine) == students and {e.round for e in mine} == {1}
+    assert len([e for e in events if e.kind == UsageKind.CLASS_LESSON]) == 1
+    assert sum(not e.joined for e in mine) >= 1

@@ -17,6 +17,11 @@ from app.schemas.spend import Estimate, SpendState
 from app.schemas.usage import BILLABLE, TaskBudget, TaskUsage
 
 
+# The monthly allowances of plans (app/services/plans.py), as budget scopes: the paying account's, the further students'
+# versions of its assigned lessons, and one student's fair use of it.
+ALLOWANCE_SCOPES = ("account", "copies", "student")
+
+
 class BudgetExceededError(Exception):
     """A task reached one of its budget limits. Not a provider failure: retrying or falling back would spend more."""
 
@@ -25,7 +30,7 @@ class BudgetExceededError(Exception):
         self.limit = limit
         self.used = used
         self.maximum = maximum
-        self.scope = scope  # the kind of budget: task, session, attempt, learner, global, account or total (never an id)
+        self.scope = scope  # the kind of budget: task, session, attempt, learner, global, total or an allowance's (never an id)
 
 
 def _exceeded(limit: str, used: float, maximum: float, what: str, *, scope: str = "task") -> BudgetExceededError:
@@ -34,7 +39,7 @@ def _exceeded(limit: str, used: float, maximum: float, what: str, *, scope: str 
              if scope == "total" else
              f"no further provider request is made against this {scope} budget until its limit is raised"
              + (" or the next day starts." if scope in ("learner", "global") else
-                " or the next month starts." if scope == "account" else "."))
+                " or the next month starts." if scope in ALLOWANCE_SCOPES else "."))
     return BudgetExceededError(f"budget exceeded: {what} (limit {limit}={maximum:g}, used {used:g}); {after}",
                                limit=limit, used=used, maximum=maximum, scope=scope)
 

@@ -9,7 +9,8 @@ Scopes (`kind:id`): `task:{task_id}`, `session:{session_id}` (an interactive tea
 (the grading of one assessment attempt through the API), `learner:{learner_id}:{YYYY-MM-DD}` and `global:{YYYY-MM-DD}`
 (daily caps, UTC, only when configured), `total:all` (the run-wide cap, TA_BUDGET_TOTAL_MAX_COST_USD: every paid
 attempt of every account, never reset; only when configured), `account:{user_id}:{YYYY-MM}` (the month's allowance of
-the account that pays, only with plans on: app/services/plans.py), `local:{id}` (an in-memory ledger).
+the account that pays, only with plans on: app/services/plans.py; `copies:` and `student:` for assigned work),
+`local:{id}` (an in-memory ledger).
 
 A daily scope is resolved for each reservation, from the same clock reading that stamps the entry and sets its
 expiry. That reading is the database's clock when the store has one (`SpendStore.database_now`, PostgreSQL), else
@@ -151,7 +152,7 @@ def scope_kind(key: str) -> str:
     return "task" if kind == "local" else kind
 
 
-AccountScope = Callable[[datetime], BudgetScope]  # the paying account's scope for the month of an instant
+AccountScope = Callable[[datetime], tuple[BudgetScope, ...]]  # the paying account's scopes for an instant's month
 
 
 @dataclass(frozen=True)
@@ -204,7 +205,7 @@ class SpendAccount:
         if self.global_daily is not None:
             daily.append(BudgetScope(global_day_scope(now), self.global_daily))
         if self.account_scope is not None:
-            daily.append(self.account_scope(now))
+            daily.extend(self.account_scope(now))
         if self.total is not None:
             daily.append(BudgetScope(TOTAL_SCOPE, self.total))
         return (*self.scopes, *daily)

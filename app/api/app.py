@@ -151,13 +151,17 @@ async def _allowance_exhausted(request: Request, exc: Exception) -> JSONResponse
     assert isinstance(exc, PlanAllowanceExhausted)
     caller = getattr(request.state, "principal", None)
     if caller is None or caller.user_id != exc.payer:  # someone else's plan: not the caller's to see
+        fair_use = exc.source == "student_limit"  # the caller's own share, which they may see
         return JSONResponse(status_code=429, content={
-            "error": "PlanAllowanceExhausted", "allowance": exc.allowance.value, "plan": None, "limit": None,
-            "detail": "This month's allowance of the person who asked for this lesson is used up.",
+            "error": "PlanAllowanceExhausted", "allowance": exc.allowance.value, "source": exc.source, "plan": None,
+            "limit": exc.limit if fair_use else None,
+            "detail": (str(exc) if fair_use else "This month's allowance of your class is used up."
+                       if exc.source == "workspace" else
+                       "This month's allowance of the person who asked for this lesson is used up."),
             "resets_at": exc.resets_at.isoformat().replace("+00:00", "Z"), "upgrade_available": False})
     return JSONResponse(status_code=429, content={
         "error": "PlanAllowanceExhausted", "detail": str(exc), "allowance": exc.allowance.value,
-        "plan": exc.plan.value, "limit": exc.limit, "resets_at": exc.resets_at.isoformat().replace("+00:00", "Z"),
+        "source": exc.source, "plan": exc.plan.value, "limit": exc.limit, "resets_at": exc.resets_at.isoformat().replace("+00:00", "Z"),
         "upgrade_available": exc.upgrade_available})
 
 
