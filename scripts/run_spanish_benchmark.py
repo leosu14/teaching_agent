@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import io
 import json
 import math
 import os
@@ -130,6 +131,8 @@ def failed_expectations(data: dict, expect: list[dict]) -> list[str]:
         except (KeyError, IndexError, ValueError, TypeError):
             failures.append(f"{e['path']}: missing")
             continue
+        if isinstance(value, str):
+            value = value.strip()
         if "in" in e and value not in e["in"]:
             failures.append(f"{e['path']}: {value!r} is not one of {e['in']}")
         if "length" in e and len(value) != e["length"]:
@@ -139,9 +142,9 @@ def failed_expectations(data: dict, expect: list[dict]) -> list[str]:
         if "in_path" in e and value not in _at(data, e["in_path"]):
             failures.append(f"{e['path']}: {value!r} is not in {e['in_path']}")
         failures += [f"{e['path']}: does not match {p!r}" for p in e.get("matches", ())
-                     if not re.search(p, str(value).strip(), re.IGNORECASE)]
+                     if not re.search(p, str(value), re.IGNORECASE)]
         failures += [f"{e['path']}: matches {p!r}" for p in e.get("excludes", ())
-                     if re.search(p, str(value).strip(), re.IGNORECASE)]
+                     if re.search(p, str(value), re.IGNORECASE)]
     return failures
 
 
@@ -244,6 +247,8 @@ async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing:
     """Every task on every model, one call at a time, saved after each: a stopped run keeps what was paid for."""
     results: list[dict] = []
     spent = 0.0
+    (out / "run.json").write_text(json.dumps({"models": models, "calls_per_model": len(tasks) * repeats}),
+                                  encoding="utf-8")
     for repeat in range(1, repeats + 1):
         for task in tasks:
             for model in models:
@@ -253,13 +258,15 @@ async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing:
                                      f"could pass ${max_cost}. The answers so far are in {out}")
                 row: dict = {"task": task.id, "category": task.category, "repeat": repeat, "model": model,
                              "outage": False}
+                hopeless = False
                 started = time.perf_counter()
                 try:
                     answer = await provider.generate(task.request(model))
                 except ProviderError as exc:
-                    # A refusal or an unusable reply is the model's own failure; anything else says nothing about it.
+                    # A refusal or an unusable reply is the model's own failure; other errors say nothing about it.
                     row |= {"error": str(exc)[:500], "accepted": False, "failures": [], "cost_usd": reserved,
                             "outage": not isinstance(exc, ProviderResponseError)}
+                    hopeless = row["outage"] and not exc.transient  # a bad key or request: the next calls fail too
                 else:
                     priced = pricing_model(model, answer.model) if answer.usage.input_tokens else None
                     cost = routing.cost(model, answer.usage) if priced else reserved
@@ -270,6 +277,9 @@ async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing:
                 spent += row["cost_usd"]
                 results.append(row)
                 save(out, results)
+                if hopeless:
+                    raise SystemExit(f"stopped: {task.id} on {model} was refused ({row['error']}). Fix that before "
+                                     "another run")
     return results
 
 
@@ -322,21 +332,27 @@ def read_scores(out: Path, criteria: list[str], tasks: list[Task]) -> dict[str, 
     key = json.loads((out / "key.json").read_text(encoding="utf-8"))
     scores: dict[str, list[dict[str, float]]] = {m: [] for m in key.values()}
     seen = set()
-    with (out / "scores.csv").open(newline="", encoding="utf-8-sig") as fh:
-        header = fh.readline()
-        fh.seek(0)
-        for line in csv.DictReader(fh, delimiter=";" if ";" in header else ","):
-            if line["item"] in seen:
-                raise SystemExit(f"scores.csv: {line['item']} is there twice")
-            wanted = [c for c in criteria if c not in skipped[line["item"].split("/")[0]]]
-            try:
-                row = {c: float(line[c].replace(",", ".")) for c in wanted}
-            except ValueError:
-                raise SystemExit(f"scores.csv: {line['item']} is not fully scored") from None
-            if not all(1 <= v <= 5 for v in row.values()):
-                raise SystemExit(f"scores.csv: {line['item']} has a score outside 1 to 5")
-            scores[key[line["item"]]].append(row)
-            seen.add(line["item"])
+    raw = (out / "scores.csv").read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:  # an older spreadsheet on Windows
+        text = raw.decode("cp1252", errors="replace")
+    sheet = io.StringIO(text, newline="")
+    for line in csv.DictReader(sheet, delimiter=";" if ";" in text.split("\n", 1)[0] else ","):
+        item = (line.get("item") or "").strip()
+        if not item:
+            continue
+        if item not in key or item in seen:
+            raise SystemExit(f"scores.csv: {item} is {'there twice' if item in seen else 'not an answer of this run'}")
+        wanted = [c for c in criteria if c not in skipped[item.split("/")[0]]]
+        try:
+            row = {c: float((line.get(c) or "").replace(",", ".")) for c in wanted}
+        except ValueError:
+            raise SystemExit(f"scores.csv: {item} is not fully scored") from None
+        if not all(1 <= v <= 5 for v in row.values()):
+            raise SystemExit(f"scores.csv: {item} has a score outside 1 to 5")
+        scores[key[item]].append(row)
+        seen.add(item)
     if missing := sorted(key.keys() - seen):
         raise SystemExit(f"scores.csv: no row for {missing}")
     return scores
@@ -359,15 +375,16 @@ def summarize(results: list[dict], scores: dict[str, list[dict[str, float]]], mo
             "input_tokens": sum(r.get("input_tokens", 0) for r in rows),
             "output_tokens": sum(r.get("output_tokens", 0) for r in rows),
             "cost_usd": round(sum(r["cost_usd"] for r in rows), 6),
-            "mean_latency_s": round(sum(r["latency_s"] for r in rows) / len(rows), 2)}
+            "mean_latency_s": round(sum(r["latency_s"] for r in rows) / len(rows), 2) if rows else None}
     return out
 
 
-def verdict(current: dict, candidate: dict) -> list[str]:
+def verdict(current: dict, candidate: dict, planned: int) -> list[str]:
     """Why the candidate does not pass the thresholds fixed before the run (an empty list: it passes)."""
     reasons = []
-    if candidate["calls"] != current["calls"] or candidate["outages"] or current["outages"]:
-        return ["inconclusive: the run stopped early, or calls failed for reasons outside the models; run it again"]
+    if {candidate["calls"], current["calls"]} != {planned} or candidate["outages"] or current["outages"]:
+        return ["inconclusive: the run stopped early, or calls failed for reasons outside the models (see `error` in "
+                "results.json)"]
     if candidate["accepted"] < current["accepted"]:
         reasons.append("fewer answers the application accepts")
     if candidate["accepted_and_right"] < current["accepted_and_right"] - 1:
@@ -396,11 +413,12 @@ def main(argv: list[str] | None = None) -> int:
     rubric, tasks = load_tasks()
     if args.report is not None:
         results = json.loads((args.report / "results.json").read_text(encoding="utf-8"))
-        models = list(dict.fromkeys(r["model"] for r in results))
+        planned = json.loads((args.report / "run.json").read_text(encoding="utf-8"))
+        models = planned["models"]
         summary = summarize(results, read_scores(args.report, list(rubric["criteria"]), tasks), models)
         print(json.dumps(summary, indent=1))
         for model in models[1:]:
-            reasons = verdict(summary[models[0]], summary[model])
+            reasons = verdict(summary[models[0]], summary[model], planned["calls_per_model"])
             print(f"{model} against {models[0]}: " + ("passes" if not reasons else "does not pass: " + "; ".join(reasons)))
         return 0
 

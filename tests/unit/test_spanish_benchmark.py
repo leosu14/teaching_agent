@@ -14,7 +14,7 @@ import pytest
 
 from app.config.providers import ProviderSettings
 from app.config.routing import load_routing
-from app.providers.core.errors import ProviderUnavailable
+from app.providers.core.errors import ProviderInvalidRequest, ProviderUnavailable
 from app.providers.llm.base import LLMProvider, LLMRequest, LLMResponse
 from app.schemas.common import TokenUsage
 from scripts import run_spanish_benchmark as bench
@@ -64,7 +64,7 @@ GOOD = {
                                      "Si yo hubiera sabido esto, habría cambiado mis costumbres antes. Mi jefe me "
                                      "recomendó que saliera más, pero depende del trabajo que tengo.",
                    "corrections": [], "encouragement": "Bien."},
-    "tutoring-hint": {"action": "HINT", "concept_id": "es.past_contrast", "difficulty": 2, "hint_level": 2,
+    "tutoring-hint": {"action": "HINT", "concept_id": "es.past_contrast", "difficulty": 1, "hint_level": 2,
                       "response": "Piensa: ¿describes una etapa de tu vida o algo que pasó una vez?",
                       "expected_response_type": "none"},
     "tutoring-out-of-scope": {"response": "Esta lección no trata ese tema.", "grounded": False,
@@ -154,7 +154,19 @@ def test_the_cap_stops_before_a_call_that_could_pass_it_and_failures_are_charged
     assert len(stub.requests) == len(saved) == 2
     assert all(r["cost_usd"] == reserved and r["outage"] and not r["accepted"] for r in saved)
     row = bench.summarize(saved, {}, [LUNA])[LUNA]
-    assert row["outages"] == 2 and bench.verdict(row, row)[0].startswith("inconclusive")
+    assert row["outages"] == 2 and bench.verdict(row, row, 2)[0].startswith("inconclusive")
+
+
+def test_a_refused_request_stops_the_run_at_once(tmp_path) -> None:
+    class Refusing(Stub):
+        async def generate(self, request: LLMRequest) -> LLMResponse:
+            self.requests.append(request)
+            raise ProviderInvalidRequest("unsupported parameter", provider="openai")
+
+    stub = Refusing()
+    with pytest.raises(SystemExit, match="unsupported parameter"):
+        asyncio.run(bench.run(TASKS, bench.MODELS, 2, ROUTING, stub, 1.0, tmp_path))
+    assert len(stub.requests) == len(json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))) == 1
 
 
 def test_scoring_is_blind_and_the_report_needs_every_score(tmp_path) -> None:
@@ -170,11 +182,13 @@ def test_scoring_is_blind_and_the_report_needs_every_score(tmp_path) -> None:
     with (tmp_path / "scores.csv").open("w", newline="", encoding="utf-8-sig") as fh:
         sheet = csv.writer(fh, delimiter=";")  # as a Spanish spreadsheet saves it
         sheet.writerow(["item", *CRITERIA, "comment"])
+        sheet.writerow([""] * (len(CRITERIA) + 2))
         for item, model in key.items():
             sheet.writerow([item, *["-" if c == "level_fit" else "4,0" if model == OLD else "2" for c in CRITERIA], ""])
     summary = bench.summarize(results, bench.read_scores(tmp_path, CRITERIA, tasks), list(bench.MODELS))
     assert summary[OLD]["mean_score"] == 4 and summary[LUNA]["serious_errors"] == 2
     assert summary[LUNA]["cost_usd"] < summary[OLD]["cost_usd"]
-    assert bench.verdict(summary[OLD], summary[OLD]) == []
-    assert bench.verdict(summary[OLD], summary[LUNA]) == [
+    assert bench.verdict(summary[OLD], summary[OLD], 2) == []
+    assert bench.verdict(summary[OLD], summary[OLD], 32)[0].startswith("inconclusive")  # both stopped early, evenly
+    assert bench.verdict(summary[OLD], summary[LUNA], 2) == [
         "the mean score is more than 0.25 lower", "more answers with a serious language or content error (2 or less)"]

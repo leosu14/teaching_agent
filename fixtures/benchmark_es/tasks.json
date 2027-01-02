@@ -95,7 +95,7 @@
      }
     ],
     "state": {
-     "difficulty": 2,
+     "difficulty": 1,
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
@@ -103,11 +103,11 @@
      "correct_answers": 0,
      "incorrect_answers": 2,
      "consecutive_successes": 0,
-     "consecutive_failures": 2,
-     "hints_used": 0,
+     "consecutive_failures": 0,
+     "hints_used": 1,
      "mastery": 0.4
     },
-    "difficulty": 2,
+    "difficulty": 1,
     "topic": "ser y estar",
     "recent_turns": [
      {
@@ -653,7 +653,7 @@
      }
     ],
     "state": {
-     "difficulty": 2,
+     "difficulty": 1,
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
@@ -661,11 +661,11 @@
      "correct_answers": 0,
      "incorrect_answers": 2,
      "consecutive_successes": 0,
-     "consecutive_failures": 2,
+     "consecutive_failures": 0,
      "hints_used": 1,
      "mastery": 0.4
     },
-    "difficulty": 2,
+    "difficulty": 1,
     "question": {
      "kind": "short_answer",
      "prompt": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes.",
@@ -740,7 +740,7 @@
      }
     ],
     "state": {
-     "difficulty": 2,
+     "difficulty": 1,
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
@@ -748,11 +748,11 @@
      "correct_answers": 0,
      "incorrect_answers": 4,
      "consecutive_successes": 0,
-     "consecutive_failures": 4,
+     "consecutive_failures": 2,
      "hints_used": 3,
      "mastery": 0.4
     },
-    "difficulty": 2,
+    "difficulty": 1,
     "question": {
      "kind": "short_answer",
      "prompt": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes.",
@@ -1066,7 +1066,7 @@
     {
      "path": "topic",
      "matches": [
-      "indefinido|preterite|pretérito"
+      "indefinido|preterite|pretérito perfecto simple"
      ]
     }
    ],
