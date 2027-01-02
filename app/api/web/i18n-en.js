@@ -470,7 +470,7 @@ I18N.register({
     "plans.each_student": "Limit for each student",
     "plans.each_student_text": "The most one student can use of your workspace each month, so there is enough for everyone. Joining a lesson a classmate has already started does not count.",
     "plans.by_student": "Usage by student",
-    "plans.by_student_text": "Lessons are not split by student, because one lesson serves the whole class.",
+    "plans.by_student_text": "A lesson serves the whole class, and counts for the student who started it.",
     "plans.student": "Student",
     "plans.by_you": "You",
     "plans.by_others": "Students who have left",

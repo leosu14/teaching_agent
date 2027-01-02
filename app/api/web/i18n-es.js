@@ -464,7 +464,7 @@ I18N.register({
     "plans.each_student": "Límite por estudiante",
     "plans.each_student_text": "Lo máximo que un estudiante puede usar de tu espacio de trabajo cada mes, para que alcance para todos. Unirse a una lección que ya ha empezado otra persona de la clase no cuenta.",
     "plans.by_student": "Uso por estudiante",
-    "plans.by_student_text": "Las lecciones no se reparten por estudiante, porque una lección sirve para toda la clase.",
+    "plans.by_student_text": "Una lección sirve para toda la clase y cuenta para quien la empezó.",
     "plans.student": "Estudiante",
     "plans.by_you": "Tú",
     "plans.by_others": "Estudiantes que ya no están",

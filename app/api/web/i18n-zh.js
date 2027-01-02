@@ -461,7 +461,7 @@ I18N.register({
     "plans.each_student": "每个学生的上限",
     "plans.each_student_text": "每个学生每月最多可使用的工作区额度，以便所有人都够用。加入同学已发起的课时不计入用量。",
     "plans.by_student": "各学生用量",
-    "plans.by_student_text": "课时不按学生拆分，因为一个课时供全班使用。",
+    "plans.by_student_text": "一个课时供全班使用，计入发起该课时的学生名下。",
     "plans.student": "学生",
     "plans.by_you": "你",
     "plans.by_others": "已离开的学生",
