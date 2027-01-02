@@ -10,7 +10,8 @@
 x-live-env: &live-env
   OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
   TAVILY_API_KEY_FILE: /run/secrets/tavily_api_key
-  # Providers: OpenAI (LLM, TTS, images) and Tavily (search) in a live run; the offline mock providers in the
+  GOOGLE_TTS_CREDENTIALS_FILE: ${GOOGLE_TTS_CREDENTIALS_FILE:-}
+  # Providers: OpenAI (LLM, images), Google (TTS) and Tavily (search) in a live run; the offline mocks in the
   # rehearsal (TEACHING_AGENT_MODE=offline, *_PROVIDER=mock), which reads the same key files holding fake values.
   LLM_PROVIDER: ${LLM_PROVIDER:-}
   LLM_MODEL: ${LLM_MODEL:-}
@@ -19,6 +20,8 @@ x-live-env: &live-env
   TTS_PROVIDER: ${TTS_PROVIDER:-mock}
   TTS_MODEL: ${TTS_MODEL:-}
   TTS_PRICE_PER_MCHAR: ${TTS_PRICE_PER_MCHAR:-}
+  GOOGLE_TTS_VOICES: ${GOOGLE_TTS_VOICES:-}
+  GOOGLE_TTS_PRICE_PER_MCHAR: ${GOOGLE_TTS_PRICE_PER_MCHAR:-}
   IMAGE_PROVIDER: ${IMAGE_PROVIDER:-mock}
   IMAGE_MODEL: ${IMAGE_MODEL:-}
   IMAGE_QUALITY: ${IMAGE_QUALITY:-}
@@ -40,6 +43,8 @@ x-live-env: &live-env
   MAX_COST_USD: ${TA_BUDGET_TOTAL_MAX_COST_USD}
   # The run-wide count of image-generation attempts (all tasks and sessions together), reserved before each.
   TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES: ${TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES:?set the run-wide image count}
+  # The run-wide count of characters sent to the speech provider, retries included, reserved before each request.
+  TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS: ${TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS:?set the run-wide speech characters}
   # One small lesson: tests/live's unit limits; no image search, no generated video.
   MAX_LLM_REQUESTS: "40"
   MAX_LLM_TOKENS: "300000"
@@ -54,11 +59,12 @@ x-live-env: &live-env
 services:
   api:
     environment: *live-env
-    secrets: [openai_api_key, tavily_api_key]
+    secrets: [openai_api_key, tavily_api_key, google_tts_credentials]
   worker:
     environment: *live-env
-    secrets: [openai_api_key, tavily_api_key]
+    secrets: [openai_api_key, tavily_api_key, google_tts_credentials]
 
 secrets:
   openai_api_key: {file: ./secrets/openai_api_key}
   tavily_api_key: {file: ./secrets/tavily_api_key}
+  google_tts_credentials: {file: ./secrets/google_tts_credentials}

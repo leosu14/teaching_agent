@@ -118,6 +118,11 @@ def _refused(exc: BaseException) -> bool:
             and not isinstance(exc, (ProviderAuthenticationError, ProviderOfflineError)))
 
 
+def provider_month_used_up(exc: BaseException) -> bool:
+    """A vendor's monthly limit refused the work, which has room again next month."""
+    return any(isinstance(e, BudgetExceededError) and e.scope == "provider" for e in causes(exc))
+
+
 def classify(exc: BaseException, node_id: str | None) -> tuple[FailureCategory, FailureCategory]:
     """(category, stage) of a failure raised by `node_id`."""
     stage = stage_of(node_id)

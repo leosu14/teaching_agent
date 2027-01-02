@@ -130,7 +130,9 @@ class HttpClient:
         return cls(redact_text(f"{self.provider}: {message}"), provider=self.provider, **kwargs)
 
     async def request(self, method: str, path: str, *, json_body: dict | None = None,
-                      params: Mapping[str, str] | None = None) -> HttpResponse:
+                      params: Mapping[str, str] | None = None,
+                      headers: Mapping[str, str] | None = None) -> HttpResponse:
+        """`headers` are added to the configured ones for this request (a credential that changes over time)."""
         if self.offline or offline_env():
             raise self._error(ProviderOfflineError, "network request refused: offline mode is on "
                                                     "(TEACHING_AGENT_MODE=offline or TEACHING_AGENT_OFFLINE=true)")
@@ -141,7 +143,7 @@ class HttpClient:
                 raise self._error(ProviderInvalidRequest, f"request body is {len(body)} bytes, over the "
                                                           f"{self.max_request_bytes}-byte limit")
         httpx = _httpx()
-        headers = {**self._headers, "Accept": "application/json"}
+        headers = {**self._headers, **(headers or {}), "Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         request_id = current_request_id()

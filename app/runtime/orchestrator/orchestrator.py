@@ -552,7 +552,7 @@ class Orchestrator:
             self._save(task, ledger, lease)
             self._events.emit(EventType.TASK_CANCELLED, task_id=task.task_id, fence=lease)
         else:
-            self._fail(task, ledger, lease, "workflow", RuntimeError(outcome.error or "workflow failed"),
+            self._fail(task, ledger, lease, outcome.kind, RuntimeError(outcome.error or "workflow failed"),
                        node_id=outcome.failed_node, category=outcome.category, stage=outcome.stage)
 
     def _fail(self, task: Task, ledger: UsageLedger, lease: Lease, kind: str, exc: Exception,

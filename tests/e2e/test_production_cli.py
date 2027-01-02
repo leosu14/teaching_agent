@@ -44,7 +44,8 @@ def test_dry_run_offline_checks_everything_and_calls_nothing(tmp_path) -> None:
 def test_production_run_is_refused_when_not_configured(tmp_path) -> None:
     proc = run("--yes", "--data-dir", str(tmp_path / "data"), "--output", str(tmp_path / "out"),
                env={"TEACHING_AGENT_MODE": "production", "LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-test",
-                    "OPENAI_API_KEY": SECRET, "TTS_PROVIDER": "openai", "SEARCH_PROVIDER": "", "IMAGE_PROVIDER": ""})
+                    "OPENAI_API_KEY": SECRET, "TTS_PROVIDER": "openai", "TTS_MODEL": "speech-x",
+                    "SEARCH_PROVIDER": "", "IMAGE_PROVIDER": ""})
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert "SEARCH_PROVIDER" in proc.stdout and "IMAGE_PROVIDER" in proc.stdout
     assert "Production run refused" in proc.stdout and SECRET not in proc.stdout + proc.stderr

@@ -34,6 +34,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from app.config.production import production_readiness, required_capabilities  # noqa: E402
 from app.config.providers import MOCK, ProviderSettings  # noqa: E402
 from app.config.routing import ConfigError  # noqa: E402
+from app.config.secrets import load_secret_files  # noqa: E402
 from app.config.settings import Settings  # noqa: E402
 from app.observability.logging import configure_logging  # noqa: E402
 from app.observability.redaction import redact_text, register_secret  # noqa: E402
@@ -214,6 +215,11 @@ async def calls(container: Container) -> None:
 
 async def smoke() -> int:
     heading("9. Real provider smoke test (--smoke)")
+    try:
+        load_secret_files()
+    except ConfigError as exc:
+        print(f"  configuration is invalid:\n{exc}")
+        return 1
     settings = Settings(log_json=False)
     p = settings.providers
     real = {cap: [pid for pid in p.chain(cap) if pid != MOCK] for cap in Capability if cap != Capability.LLM}

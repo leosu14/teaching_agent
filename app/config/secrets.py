@@ -27,6 +27,8 @@ SECRET_VARIABLES = (
     # provider keys (app/config/providers.py, KNOWN_PROVIDERS)
     "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "TTS_API_KEY", "IMAGE_API_KEY", "SEARCH_API_KEY", "TAVILY_API_KEY",
     "VIDEO_GENERATION_API_KEY", "MINIMAX_API_KEY",
+    # the Google speech provider's service account: the whole JSON key file (app/config/google.py)
+    "GOOGLE_TTS_CREDENTIALS",
 )
 MAX_SECRET_BYTES = 64 * 1024
 # Settings that name a file themselves (they are not secrets read into a variable).

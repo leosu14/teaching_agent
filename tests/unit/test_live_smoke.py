@@ -131,8 +131,9 @@ def test_the_ceiling_must_be_positive_finite_and_bounded(value: str) -> None:
 
 
 LIVE_ENV = {"LLM_MODEL": "gpt-x", "LLM_INPUT_PRICE_PER_MTOK": "2.5", "LLM_OUTPUT_PRICE_PER_MTOK": "10",
-            "TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.04", "SEARCH_PRICE_PER_REQUEST": "0.008",
-            "TA_VENDOR_CAPS": "openai=50,tavily=10", "TTS_MODEL": "tts-1", "IMAGE_MODEL": "gpt-image-1",
+            "TTS_PROVIDER": "google", "GOOGLE_TTS_VOICES": "es-ES-Standard-E,en-US-Standard-C",
+            "GOOGLE_TTS_PRICE_PER_MCHAR": "4", "IMAGE_PRICE_PER_IMAGE": "0.04", "SEARCH_PRICE_PER_REQUEST": "0.008",
+            "TA_VENDOR_CAPS": "openai=50,tavily=10,google=5", "IMAGE_MODEL": "gpt-image-1",
             "IMAGE_QUALITY": "low", "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "5",
             "IMAGE_OUTPUT_PRICE_PER_MTOK": "40"}
 
@@ -141,8 +142,8 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
     env = live.stack_environment(mock=False, max_cost=1.0, environ=LIVE_ENV)
     assert env["TEACHING_AGENT_MODE"] == "production" and env["TA_BUDGET_TOTAL_MAX_COST_USD"] == "1"
     assert (env["LLM_PROVIDER"], env["TTS_PROVIDER"], env["IMAGE_PROVIDER"], env["SEARCH_PROVIDER"]) == (
-        "openai", "openai", "openai", "tavily")
-    assert env["TA_COURSES"] == "spanish-a1-b1" and env["TTS_PRICE_PER_MCHAR"] == "15"
+        "openai", "google", "openai", "tavily")
+    assert env["TA_COURSES"] == "spanish-a1-b1" and env["GOOGLE_TTS_PRICE_PER_MCHAR"] == "4"
     assert env["IMAGE_OUTPUT_PRICE_PER_MTOK"] == "40" and env["TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES"] == "6"
     mock = live.stack_environment(mock=True, max_cost=1.0, environ={})
     assert mock["TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES"] == "6" and mock["IMAGE_OUTPUT_PRICE_PER_MTOK"] == ""
@@ -150,14 +151,17 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
 
 
 @pytest.mark.parametrize(("change", "problem"), [
-    ({"TTS_PRICE_PER_MCHAR": ""}, "TTS_PRICE_PER_MCHAR is not set"),
+    ({"GOOGLE_TTS_PRICE_PER_MCHAR": ""}, "GOOGLE_TTS_PRICE_PER_MCHAR is not set"),
     ({"IMAGE_PRICE_PER_IMAGE": "free"}, "is not a number"),
     ({"SEARCH_PRICE_PER_REQUEST": "0"}, "must be a positive price"),
     ({"LLM_INPUT_PRICE_PER_MTOK": "inf"}, "must be a positive price"),
     ({"LLM_OUTPUT_PRICE_PER_MTOK": "-2"}, "must be a positive price"),
     ({"LLM_MODEL": ""}, "LLM_MODEL is not set"),
     ({"TA_VENDOR_CAPS": "openai=50"}, "tavily console"),
-    ({"TTS_MODEL": ""}, "TTS_MODEL is not set"),
+    ({"TA_VENDOR_CAPS": "openai=50,tavily=10"}, "google console"),
+    ({"TTS_PROVIDER": ""}, "TTS_PROVIDER must be google"),
+    ({"TTS_PROVIDER": "openai", "TTS_MODEL": "tts-1", "TTS_PRICE_PER_MCHAR": "15"}, "TTS_PROVIDER must be google"),
+    ({"GOOGLE_TTS_VOICES": ""}, "GOOGLE_TTS_VOICES is not set"),
     ({"IMAGE_QUALITY": ""}, "IMAGE_QUALITY is not set"),
     ({"IMAGE_SIZE": " "}, "IMAGE_SIZE is not set"),
     ({"IMAGE_INPUT_PRICE_PER_MTOK": ""}, "bills the prompt's input tokens"),
@@ -167,6 +171,33 @@ def test_a_complete_live_configuration_is_passed_to_the_stack() -> None:
 def test_a_missing_or_invalid_price_model_or_vendor_cap_fails_closed(change: dict, problem: str) -> None:
     with pytest.raises(live.ConfigProblem, match=problem):
         live.stack_environment(mock=False, max_cost=1.0, environ={**LIVE_ENV, **change})
+
+
+def test_leftover_openai_speech_settings_never_reach_the_stack() -> None:
+    env = live.stack_environment(mock=False, max_cost=1.0, environ={**LIVE_ENV, "TTS_MODEL": "tts-1",
+                                                                    "TTS_PRICE_PER_MCHAR": "15"})
+    assert env["TTS_MODEL"] == env["TTS_PRICE_PER_MCHAR"] == ""
+    assert env["GOOGLE_TTS_CREDENTIALS_FILE"] == "/run/secrets/google_tts_credentials"
+    assert env["TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS"] == "8000"
+    compose = (REPO_ROOT / "deploy" / "compose.live.yaml").read_text(encoding="utf-8")
+    assert all(f"  {name}: ${{{name}:" in compose for name in env if "TTS" in name)  # each one reaches the containers
+
+
+def test_the_google_key_is_needed_and_found_by_any_part_of_it(isolated) -> None:
+    isolated.secrets.mkdir()
+    for name in ("openai_api_key", "tavily_api_key"):
+        (isolated.secrets / name).write_text("a-long-enough-key")
+    path = isolated.secrets / "google_tts_credentials"
+    with pytest.raises(live.ConfigProblem, match="google_tts_credentials is missing"):
+        live.Keys.load(mock=False)
+    path.write_text('{"private_key": "not a key"}')
+    with pytest.raises(live.ConfigProblem, match="not a service account's JSON key"):
+        live.Keys.load(mock=False)
+    body = [c * 64 for c in "abcde"]
+    path.write_text(json.dumps({"private_key": "\n".join(["-----BEGIN PRIVATE KEY-----", *body, "-----END"])}))
+    keys = live.Keys.load(mock=False)
+    assert keys.scan("log: " + "\\n".join(body)) == ["GOOGLE_TTS_PRIVATE_KEY"]
+    assert not any(line in keys.redact("log: " + "\\n".join(body)) for line in body)
 
 
 def test_the_rehearsal_is_offline_and_prices_every_paid_capability() -> None:
@@ -187,7 +218,7 @@ def test_live_keys_must_be_present_and_the_rehearsal_writes_fake_ones(isolated) 
     with pytest.raises(live.ConfigProblem, match="openai_api_key is missing"):
         live.Keys.load(mock=False)
     keys = live.Keys.load(mock=True)
-    assert set(keys.values) == {"OPENAI_API_KEY", "TAVILY_API_KEY"}
+    assert set(keys.values) == {"OPENAI_API_KEY", "TAVILY_API_KEY", "GOOGLE_TTS_CREDENTIALS"}
     assert all(v.startswith("fake-") for v in keys.values.values())
     assert (isolated.secrets / "openai_api_key").read_text() == keys.values["OPENAI_API_KEY"]
 
@@ -354,6 +385,7 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
     good = {"entries_still_reserved": 0, "attempts_outside_the_cap": 0, "unpriced_attempts": 0, "total_usd": 0.4,
             "ceiling_usd": 1.0, "by_capability": {c: {"cost_usd": 0.1, "sources": {"priced": 3}}
                                                   for c in ("llm", "tts", "image", "search")},
+            "speech": {"characters": 700, "run_cap": 8000},
             "images": {"attempts": 2, "run_cap": 6, "settled": [], "unknown": 0, "with_output_tokens": 1,
                        "overruns": 0, "usage_missing": 0}}
     live.assert_ledger(good, mock=True)
@@ -367,7 +399,7 @@ def test_the_ledger_assertions_hold_the_ceiling() -> None:
                    {"unpriced_attempts": 1}, {"total_usd": 0.0}, {"by_capability": {"llm": {"cost_usd": 1}}},
                    {"by_capability": unreconciled}, {"images": {**images, "overruns": 1}},
                    {"images": {**images, "usage_missing": 1}}, {"images": {**images, "attempts": 7}},
-                   {"images": {**images, "unknown": 1}}):
+                   {"images": {**images, "unknown": 1}}, {"speech": {"characters": 8001, "run_cap": 8000}}):
         with pytest.raises(AssertionError):
             live.assert_ledger({**good, **change}, mock=True)
 
@@ -684,10 +716,11 @@ def test_the_live_run_needs_the_reviewers_rsa_public_key_and_checks_it_before_an
 
 def test_a_live_run_without_the_review_key_starts_nothing(isolated, monkeypatch) -> None:
     prices = {"LLM_MODEL": "gpt-x", "LLM_INPUT_PRICE_PER_MTOK": "0.4", "LLM_OUTPUT_PRICE_PER_MTOK": "1.6",
-              "TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.005", "SEARCH_PRICE_PER_REQUEST": "0.008",
-              "TTS_MODEL": "tts-1", "IMAGE_MODEL": "gpt-image-1-mini", "IMAGE_QUALITY": "low",
+              "TTS_PROVIDER": "google", "GOOGLE_TTS_VOICES": "es-ES-Standard-E,en-US-Standard-C",
+              "GOOGLE_TTS_PRICE_PER_MCHAR": "4", "IMAGE_PRICE_PER_IMAGE": "0.005", "SEARCH_PRICE_PER_REQUEST": "0.008",
+              "IMAGE_MODEL": "gpt-image-1-mini", "IMAGE_QUALITY": "low",
               "IMAGE_SIZE": "1024x1024", "IMAGE_INPUT_PRICE_PER_MTOK": "2", "IMAGE_OUTPUT_PRICE_PER_MTOK": "30",
-              "TA_VENDOR_CAPS": "openai=5,tavily=5"}
+              "TA_VENDOR_CAPS": "openai=5,tavily=5,google=5"}
     for name, value in prices.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("REVIEW_PUBLIC_KEY", raising=False)

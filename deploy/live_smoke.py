@@ -40,9 +40,11 @@ scope over all work that never resets), with a price for every paid capability (
 start otherwise). Cleanup runs on success, failure, its own deadline (--deadline-minutes) and SIGINT/SIGTERM (a
 cancelled GitHub Actions run); the workflow's `if: always()` steps repeat it and then run `verify-clean`.
 
-The provider keys are read from deploy/secrets/openai_api_key and deploy/secrets/tavily_api_key (the workflow writes
-them from the `staging` environment's secrets). They are never printed: failure output is redacted, and a key found
-anywhere fails the run naming only the variable and the place. The rehearsal writes fake keys to the same files.
+The speech provider is Google (TTS_PROVIDER=google): OpenAI ends every speech model this run could use on 2027-01-06.
+
+The provider keys are read from deploy/secrets/openai_api_key and deploy/secrets/tavily_api_key, and
+deploy/secrets/google_tts_credentials, the service account's JSON key (the workflow writes them from the `staging`
+environment's secrets). They are never printed: failure output is redacted, and a key found anywhere fails the run naming only the variable and the place. The rehearsal writes fake keys to the same files.
 
 Exit codes: 0 passed, 1 the run failed, 2 configuration problem (nothing was started, nothing was paid).
 """
@@ -89,7 +91,9 @@ MAX_CEILING_USD = 5.00  # a dispatch can never ask for more than this
 # the paid one (the workflow's `approve_paid_run` input). Neither has a default that lets a paid run start.
 SPANISH_CEILING_USD = 2.00
 SPANISH_APPROVAL = "APPROVE PAID SPANISH RUN"
-KEY_FILES = {"OPENAI_API_KEY": "openai_api_key", "TAVILY_API_KEY": "tavily_api_key"}
+KEY_FILES = {"OPENAI_API_KEY": "openai_api_key", "TAVILY_API_KEY": "tavily_api_key",
+             "GOOGLE_TTS_CREDENTIALS": "google_tts_credentials"}
+GOOGLE_KEY = "GOOGLE_TTS_CREDENTIALS"
 # The live run's lesson: one unit of the pilot course (TA_COURSES=spanish-a1-b1).
 LIVE_COURSE = "spanish-a1-b1"
 LIVE_PROFILE = {
@@ -116,11 +120,11 @@ CYCLE_SECONDS = 1500  # how long one request of the cycle may take, lesson gener
 CYCLE_REQUEST_SECONDS = 330  # one HTTP request: above the gateway's own read timeout (300 s)
 SESSION_ANSWERS = 4  # graded answers before the learner stops the session, so a long one cannot run on
 # The prices and caps a live run needs, from the `staging` environment's variables (not secrets).
-LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "TTS_PRICE_PER_MCHAR",
+LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "GOOGLE_TTS_PRICE_PER_MCHAR",
                    "IMAGE_PRICE_PER_IMAGE", "SEARCH_PRICE_PER_REQUEST")
 # The billing parameters a live run pins rather than leaving to a vendor default (app/config/billing.py checks the
 # combination at startup and refuses one the prices cannot bound).
-LIVE_BILLING_VARS = ("TTS_MODEL", "IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
+LIVE_BILLING_VARS = ("GOOGLE_TTS_VOICES", "IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
 # The rehearsal prices its mock TTS, images and search too (the mock LLM models are priced in config/routing.toml),
 # so every paid capability is charged to the run-wide cap exactly as in a live run. Arbitrary test values, not any
 # vendor's rates: the live run's prices come from the `staging` environment (docs/deployment.md).
@@ -128,6 +132,8 @@ MOCK_PRICES = {"TTS_PRICE_PER_MCHAR": "15", "IMAGE_PRICE_PER_IMAGE": "0.04", "SE
 # The run's image-generation attempts, all tasks and sessions together (TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES): each
 # is reserved against this count before it is sent, failed attempts included.
 MAX_RUN_IMAGES = 6
+# The characters the run may send to the speech provider, retries included (TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS).
+MAX_RUN_TTS_CHARACTERS = 8000
 # Field names that hold an answer key in the application's internal schemas: never in a learner's response.
 ANSWER_KEY_FIELDS = {"expected_answer", "accepted_answers", "answer_key", "correct_answer"}
 STAGES = ("stack", "lesson", "review", "grade")
@@ -184,6 +190,7 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
     """The non-secret configuration of the stack. Fails closed (ConfigProblem) on a missing or invalid price, model
     or vendor cap: the application refuses an unpriced capability as well, this only fails before anything starts."""
     env = {"TA_BUDGET_TOTAL_MAX_COST_USD": f"{max_cost:g}", "TA_BUDGET_TOTAL_MAX_GENERATED_IMAGES": str(MAX_RUN_IMAGES),
+           "TA_BUDGET_TOTAL_MAX_TTS_CHARACTERS": str(MAX_RUN_TTS_CHARACTERS),
            # daily unit caps stay on (the production profile requires them); the USD caps are the ceiling
            "TA_BUDGET_LEARNER_DAILY_MAX_LLM_REQUESTS": "300", "TA_BUDGET_LEARNER_DAILY_MAX_LLM_TOKENS": "1500000",
            "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_REQUESTS": "5000", "TA_BUDGET_GLOBAL_DAILY_MAX_LLM_TOKENS": "20000000"}
@@ -194,7 +201,9 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                 "LLM_PROVIDER": "", "LLM_MODEL": "", "LLM_INPUT_PRICE_PER_MTOK": "", "LLM_OUTPUT_PRICE_PER_MTOK": "",
                 "TTS_PROVIDER": "mock", "IMAGE_PROVIDER": "mock", "SEARCH_PROVIDER": "mock", "TTS_MODEL": "",
                 "IMAGE_MODEL": "", "IMAGE_QUALITY": "", "IMAGE_SIZE": "", "IMAGE_INPUT_PRICE_PER_MTOK": "",
-                "IMAGE_OUTPUT_PRICE_PER_MTOK": "",
+                "IMAGE_OUTPUT_PRICE_PER_MTOK": "", "GOOGLE_TTS_VOICES": "", "GOOGLE_TTS_PRICE_PER_MCHAR": "",
+                # the rehearsal's fake key is mounted too, so the leak scan covers it
+                "GOOGLE_TTS_CREDENTIALS_FILE": f"/run/secrets/{KEY_FILES[GOOGLE_KEY]}",
                 **MOCK_PRICES}
     problems = [p for p in (positive_price(environ, v) for v in LIVE_PRICE_VARS) if p]
     if not environ.get("LLM_MODEL", "").strip():
@@ -202,6 +211,8 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
     for var in LIVE_BILLING_VARS:
         if not environ.get(var, "").strip():
             problems.append(f"{var} is not set (it fixes what a request is billed; the prices are for it)")
+    if environ.get("TTS_PROVIDER", "").strip().lower() != "google":
+        problems.append("TTS_PROVIDER must be google: OpenAI ends every speech model this run could use on 2027-01-06")
     if environ.get("IMAGE_MODEL", "").strip().startswith("gpt-image"):
         image_input = positive_price(environ, "IMAGE_INPUT_PRICE_PER_MTOK")
         if image_input:
@@ -212,14 +223,16 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                                            "IMAGE_PRICE_PER_IMAGE is only the reservation)")
     caps = environ.get("TA_VENDOR_CAPS", "")
     declared = {e.partition("=")[0].strip().lower() for e in caps.split(",") if "=" in e}
-    for vendor in ("openai", "tavily"):
+    for vendor in ("openai", "tavily", "google"):
         if vendor not in declared:
             problems.append(f"TA_VENDOR_CAPS must declare the cap set in the {vendor} console (vendor=USD per month)")
     if problems:
         raise ConfigProblem("the live run is not configured:\n  - " + "\n  - ".join(problems))
-    return {**env, "TEACHING_AGENT_MODE": "production", "TA_COURSES": LIVE_COURSE, "TA_VENDOR_CAPS": caps,
+    return {**env, "TTS_MODEL": "", "TTS_PRICE_PER_MCHAR": "",  # OpenAI's, whatever `staging` still holds
+            "GOOGLE_TTS_CREDENTIALS_FILE": f"/run/secrets/{KEY_FILES[GOOGLE_KEY]}",
+            "TEACHING_AGENT_MODE": "production", "TA_COURSES": LIVE_COURSE, "TA_VENDOR_CAPS": caps,
             "LLM_PROVIDER": "openai", "LLM_MODEL": environ["LLM_MODEL"].strip(),
-            "TTS_PROVIDER": "openai", "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
+            "TTS_PROVIDER": "google", "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
             "IMAGE_INPUT_PRICE_PER_MTOK": environ.get("IMAGE_INPUT_PRICE_PER_MTOK", "").strip(),
             "IMAGE_OUTPUT_PRICE_PER_MTOK": environ.get("IMAGE_OUTPUT_PRICE_PER_MTOK", "").strip(),
             **{v: environ[v].strip() for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS)}}
@@ -244,9 +257,23 @@ def review_recipient(*, mock: bool, environ: dict[str, str]):
 # --- the provider keys: never printed, searched for everywhere --------------------------------------------------------
 
 
+def private_key_lines(raw: str) -> list[str]:
+    """The lines of the service account's private key. Wherever the key appears, in whatever layout, they do too, so they
+    are searched for and redacted besides the whole JSON file."""
+    try:
+        lines = [line for line in json.loads(raw)["private_key"].splitlines() if line and not line.startswith("-----")]
+        if len(lines) < 2:
+            raise ValueError
+        return lines
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ConfigProblem(f"{GOOGLE_KEY}: deploy/secrets/{KEY_FILES[GOOGLE_KEY]} is not a service account's JSON key"
+                            ) from None
+
+
 @dataclass
 class Keys:
     values: dict[str, str] = field(default_factory=dict)  # variable -> key
+    parts: tuple[str, ...] = ()  # pieces of a key that are redacted as well
 
     @classmethod
     def load(cls, *, mock: bool) -> Keys:
@@ -264,7 +291,11 @@ class Keys:
             values[var] = path.read_text(encoding="utf-8").strip()
             if len(values[var]) < 8:
                 raise ConfigProblem(f"{var}: deploy/secrets/{name} is too short to be a key")
-        return cls(values)
+        if mock:
+            return cls(values)
+        lines = private_key_lines(values[GOOGLE_KEY])
+        values["GOOGLE_TTS_PRIVATE_KEY"] = lines[len(lines) // 2]
+        return cls(values, tuple(lines))
 
     @staticmethod
     def forms(value: str) -> set[str]:
@@ -281,7 +312,7 @@ class Keys:
         return sorted(var for var, value in self.values.items() if any(f in text for f in self.forms(value)))
 
     def redact(self, text: str, extra: tuple[str, ...] = ()) -> str:
-        forms = {f for v in (*self.values.values(), *extra) if v for f in self.forms(v)}
+        forms = {f for v in (*self.values.values(), *self.parts, *extra) if v for f in self.forms(v)}
         for f in sorted(forms, key=len, reverse=True):
             text = text.replace(f, "***")
         return text
@@ -467,6 +498,7 @@ def ledger(max_cost: float) -> dict:
             "reserved_usd": round(reserved / 1_000_000, 6), "entries_still_reserved": left,
             "attempts_outside_the_cap": outside, "by_capability": by_capability,
             "unpriced_attempts": sum(e["sources"].get("unpriced", 0) for e in by_capability.values()),
+            "speech": {"characters": counters.get("tts_characters", (0, 0))[0], "run_cap": MAX_RUN_TTS_CHARACTERS},
             "images": image_accounting(counters)}
 
 
@@ -512,6 +544,7 @@ def assert_ledger(spend: dict, *, mock: bool) -> None:
     # dated snapshot of it): an attempt left at its upper-bound reservation is only one whose usage never came back.
     # An image that cost more than its reservation, or whose usage could not be priced, fails the run: the charge is
     # recorded (the higher cost, or the reservation), but IMAGE_PRICE_PER_IMAGE is not yet a safe reservation.
+    assert spend["speech"]["characters"] <= spend["speech"]["run_cap"], spend["speech"]
     images = spend["images"]
     assert images["overruns"] == 0, f"an image cost more than its reservation (raise IMAGE_PRICE_PER_IMAGE): {images}"
     assert images["usage_missing"] == 0, f"an image was settled without usable usage: {images}"

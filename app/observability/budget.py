@@ -25,7 +25,7 @@ class BudgetExceededError(Exception):
         self.limit = limit
         self.used = used
         self.maximum = maximum
-        self.scope = scope  # the kind of budget: task, session, attempt, learner or global (never an id)
+        self.scope = scope  # the kind of budget: task, session, attempt, learner, global, total or provider
 
 
 def _exceeded(limit: str, used: float, maximum: float, what: str, *, scope: str = "task") -> BudgetExceededError:
@@ -33,7 +33,8 @@ def _exceeded(limit: str, used: float, maximum: float, what: str, *, scope: str 
              "no further provider request is made by any work until the run-wide limit is raised (it never resets)."
              if scope == "total" else
              f"no further provider request is made against this {scope} budget until its limit is raised"
-             + (" or the next day starts." if scope in ("learner", "global") else "."))
+             + (" or the next day starts." if scope in ("learner", "global") else
+                " or the next month starts." if scope == "provider" else "."))
     return BudgetExceededError(f"budget exceeded: {what} (limit {limit}={maximum:g}, used {used:g}); {after}",
                                limit=limit, used=used, maximum=maximum, scope=scope)
 

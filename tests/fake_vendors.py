@@ -25,6 +25,7 @@ from app.providers.llm.base import LLMMessage, LLMRequest
 from app.providers.llm.mock import count_tokens
 from app.providers.search.base import ProviderSearchRequest
 from app.providers.search.mock import MockSearchProvider
+from app.utils.audio import encode_wav
 
 INPUT_BLOCK = re.compile(r"INPUT \(JSON\):\n```json\n(.*?)\n```", re.DOTALL)
 FAKE_KEY = "sk-test-0123456789abcdefghij"
@@ -161,3 +162,75 @@ class FakeTavily(Recorder):
                    for h in page.hits]
         return httpx.Response(200, json={"query": body["query"], "results": results, "response_time": 0.1,
                                          "request_id": f"tvly-req-{len(self.requests)}"})
+
+
+def google_credentials() -> str:
+    """A service account's JSON key, made for the test session: no Google account exists for it."""
+    global _GOOGLE_CREDENTIALS
+    if _GOOGLE_CREDENTIALS is None:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode()
+        _GOOGLE_CREDENTIALS = json.dumps({"type": "service_account", "project_id": "test", "private_key": pem,
+                                          "private_key_id": "key-1",
+                                          "client_email": "speech@test.iam.gserviceaccount.com"})
+    return _GOOGLE_CREDENTIALS
+
+
+_GOOGLE_CREDENTIALS: str | None = None
+
+
+class FakeGoogleSpeech(Recorder):
+    """Google Cloud Text-to-Speech: voices and text:synthesize (LINEAR16 comes back as a WAV file, in base64). Refuses
+    what the real API refuses and a request without a token signed by the service account."""
+
+    def __init__(self, voices: tuple[str, ...] = ("es-ES-Standard-E", "es-ES-Standard-F", "es-ES-Standard-G",
+                                                  "es-ES-Standard-H", "en-US-Standard-C")) -> None:
+        super().__init__()
+        self.offered = voices
+        self.fail: list[httpx.Response | Exception] = []  # answers given before normal handling, in order
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        import jwt
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+        self.requests.append(request)
+        if self.fail:
+            failure = self.fail.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        private = load_pem_private_key(json.loads(google_credentials())["private_key"].encode(), None)
+        try:
+            jwt.decode(token, private.public_key(), algorithms=["RS256"],
+                       audience="https://texttospeech.googleapis.com/")
+        except jwt.InvalidTokenError:
+            return httpx.Response(401, json={"error": {"code": 401, "message": "invalid credentials"}})
+        if request.method == "GET" and request.url.path == "/v1/voices":
+            return httpx.Response(200, json={"voices": [{"name": v, "languageCodes": [v[:5]]} for v in self.offered]})
+        assert request.method == "POST" and request.url.path == "/v1/text:synthesize", request.url
+        body = json.loads(request.content)
+        voice, audio, text = body["voice"], body["audioConfig"], body["input"]["text"]
+        if voice["name"] not in self.offered or not voice["name"].startswith(voice["languageCode"] + "-"):
+            return httpx.Response(400, json={"error": {"code": 400, "message": "voice does not exist"}})
+        if len(text.encode()) > 5000:
+            return httpx.Response(400, json={"error": {"code": 400, "message": "input too long"}})
+        rate = audio["sampleRateHertz"]
+        wav = encode_wav(pcm_for(text, rate), sample_rate=rate)
+        return httpx.Response(200, json={"audioContent": base64.b64encode(wav).decode()})
+
+    def texts(self) -> list[str]:
+        return [b["input"]["text"] for b in self.bodies("/v1/text:synthesize")]
+
+
+def google_tts(fake: FakeGoogleSpeech, **kwargs):
+    from app.config.google import parse_service_account
+    from app.providers.tts.google import BASE_URL, GoogleTTSProvider, ServiceAccountTokens
+
+    http = HttpClient(provider="google", base_url=BASE_URL, timeout_seconds=5.0, request_id_header="",
+                      transport=httpx.MockTransport(fake))
+    return GoogleTTSProvider(http, ServiceAccountTokens(parse_service_account(google_credentials())), **kwargs)

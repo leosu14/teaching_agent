@@ -13,10 +13,12 @@ Exit codes: 0 ready, 2 configuration problems, 3 a service is unreachable or not
 from __future__ import annotations
 
 import argparse
+import asyncio
 from dataclasses import dataclass, field
 
 from app.config.routing import ConfigError
 from app.config.settings import Settings
+from app.schemas.providers import Capability
 
 
 @dataclass
@@ -44,6 +46,16 @@ def _caps(settings: Settings, scope: str) -> str:
     return ", ".join(shown) or "off"
 
 
+def _speech(settings: Settings) -> str:
+    p = settings.providers
+    chain = p.chain(Capability.TTS)
+    out = " then ".join(chain)
+    if "google" in chain:
+        limit = p.google_tts_max_characters_per_month
+        out += f"; Google voices {', '.join(p.google_voices())}, characters per month {'not limited' if limit is None else limit}"
+    return out
+
+
 def summarize(settings: Settings) -> dict[str, str]:
     url = settings.resolved_database_url
     store = (f"s3 (bucket {settings.s3_bucket}, endpoint {settings.s3_endpoint_url or 'AWS ' + settings.s3_region})"
@@ -67,7 +79,10 @@ def summarize(settings: Settings) -> dict[str, str]:
         "run-wide cap": (f"max_cost_usd={settings.budget_total_max_cost_usd:g}"
                          if settings.budget_total_max_cost_usd is not None else "off")
         + (f", max_generated_images={settings.budget_total_max_generated_images}"
-           if settings.budget_total_max_generated_images is not None else ""),
+           if settings.budget_total_max_generated_images is not None else "")
+        + (f", max_tts_characters={settings.budget_total_max_tts_characters}"
+           if settings.budget_total_max_tts_characters is not None else ""),
+        "speech": _speech(settings),
         "vendor caps": declared,
     }
 
@@ -106,7 +121,21 @@ def _connect(settings: Settings) -> list[str]:
     finally:
         if store is not None and hasattr(store, "close"):
             store.close()
-    return failures
+    return failures + _speech_health(settings)
+
+
+def _speech_health(settings: Settings) -> list[str]:
+    """Signs in to Google speech and looks for every configured voice. It lists voices, which is free, and speaks
+    nothing."""
+    from app.services.container import google_tts
+
+    if settings.providers.primary(Capability.TTS) != "google":
+        return []
+    try:
+        status = asyncio.run(google_tts(settings).health_check(Capability.TTS))
+    except ConfigError as exc:
+        return [f"Google speech: {exc}"]
+    return [] if status.available else [f"Google speech: {status.error}"]
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process entry point (tested via `check`)
@@ -117,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process en
                         help="check: the deployment checks; create-bucket: create TA_S3_BUCKET if it does not exist "
                              "(a self-hosted store such as the compose stack's)")
     parser.add_argument("--connect", action="store_true",
-                        help="also check the database schema and the object store over the network")
+                        help="also check the database schema, the object store and the Google speech sign-in and voices "
+                             "over the network (nothing is billed)")
     args = parser.parse_args(argv)
     try:
         load_secret_files()

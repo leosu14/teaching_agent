@@ -21,6 +21,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.config.billing import retired_tts_problem
+from app.config.google import DEFAULT_VOICES, credential_secrets, parse_service_account, voice_language
 from app.config.routing import ConfigError, ModelPricing, RoutingConfig, RoutingTarget
 from app.schemas.common import ModelTier
 from app.schemas.providers import Capability, ProviderPolicy
@@ -32,7 +34,7 @@ RunMode = Literal["offline", "production"]
 # that hold the credential of each network provider. Mock providers need neither network nor credentials.
 KNOWN_PROVIDERS: dict[Capability, dict[str, tuple[str, ...]]] = {
     Capability.LLM: {MOCK: (), "openai": ("OPENAI_API_KEY",), "anthropic": ("ANTHROPIC_API_KEY",)},
-    Capability.TTS: {MOCK: (), "openai": ("TTS_API_KEY", "OPENAI_API_KEY")},
+    Capability.TTS: {MOCK: (), "openai": ("TTS_API_KEY", "OPENAI_API_KEY"), "google": ("GOOGLE_TTS_CREDENTIALS",)},
     Capability.IMAGE: {MOCK: (), "openai": ("IMAGE_API_KEY", "OPENAI_API_KEY")},
     Capability.IMAGE_SEARCH: {MOCK: ()},
     Capability.SEARCH: {MOCK: (), "tavily": ("SEARCH_API_KEY", "TAVILY_API_KEY")},
@@ -88,10 +90,20 @@ class ProviderSettings(BaseSettings):
     tts_model: str | None = None
     tts_base_url: str | None = None
     tts_languages: str = "en-US,en-GB,es-ES,es-MX,fr-FR,de-DE,zh-CN"  # languages a multilingual voice is offered in
-    # USD per million characters synthesized, by any provider of the chain; unset: cost is "unknown". Characters are
-    # known before the request, so the reservation is exact, for a model billed per character (app/config/billing.py;
-    # under the run-wide cap a token-billed model is refused).
+    # USD per million characters synthesized, by any provider of the chain (Google has its own price, below); unset:
+    # cost is "unknown". Characters are known before the request, so the reservation is exact, for a model billed per
+    # character (app/config/billing.py; under the run-wide cap a token-billed model is refused).
     tts_price_per_mchar: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    # Google Cloud Text-to-Speech (TTS_PROVIDER=google; app/providers/tts/google.py). TTS_API_KEY, TTS_MODEL,
+    # TTS_BASE_URL and TTS_LANGUAGES are the OpenAI adapter's and do not apply to it.
+    google_tts_credentials: SecretStr | None = None  # the service account's JSON key
+    google_tts_voices: str = ",".join(DEFAULT_VOICES)  # Standard voices, the default voice first
+    # USD per million characters of a Standard voice. Every character is charged: the free monthly characters belong to
+    # the Google billing account, which other projects can use up, so they are never counted on.
+    google_tts_price_per_mchar: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # The most characters sent to Google in one UTC month, over all work; unset: counted in the ledger, not limited.
+    google_tts_max_characters_per_month: int | None = Field(default=None, ge=0)
 
     # --- Image generation and image search -----------------------------------------------------------------
     image_provider: str = MOCK
@@ -255,10 +267,14 @@ class ProviderSettings(BaseSettings):
         return {"OPENAI_API_KEY": self.openai_api_key, "ANTHROPIC_API_KEY": self.anthropic_api_key,
                 "TTS_API_KEY": self.tts_api_key, "IMAGE_API_KEY": self.image_api_key,
                 "SEARCH_API_KEY": self.search_api_key, "TAVILY_API_KEY": self.tavily_api_key,
-                "VIDEO_GENERATION_API_KEY": self.video_generation_api_key, "MINIMAX_API_KEY": self.minimax_api_key}
+                "VIDEO_GENERATION_API_KEY": self.video_generation_api_key, "MINIMAX_API_KEY": self.minimax_api_key,
+                "GOOGLE_TTS_CREDENTIALS": self.google_tts_credentials}
 
     def secret_values(self) -> list[str]:
-        return [s.get_secret_value() for s in self._secret_fields().values() if s and s.get_secret_value()]
+        values = [s.get_secret_value() for s in self._secret_fields().values() if s and s.get_secret_value()]
+        if self.google_tts_credentials is not None:  # its private key too, in the forms a log could hold it
+            values += credential_secrets(self.google_tts_credentials.get_secret_value())
+        return values
 
     def credential(self, capability: Capability, provider: str) -> tuple[str | None, str | None]:
         """(secret value, env var it came from) for a network provider, or (None, None) when none is set."""
@@ -277,6 +293,35 @@ class ProviderSettings(BaseSettings):
 
     def languages(self) -> list[str]:
         return _csv(self.tts_languages)
+
+    def google_voices(self) -> list[str]:
+        return _csv(self.google_tts_voices)
+
+    def tts_price(self, provider: str) -> tuple[str, float | None]:
+        """The variable that prices a speech provider's characters, and its value."""
+        if provider == "google":
+            return "GOOGLE_TTS_PRICE_PER_MCHAR", self.google_tts_price_per_mchar
+        return "TTS_PRICE_PER_MCHAR", self.tts_price_per_mchar
+
+    def _google_tts_problems(self) -> list[str]:
+        problems = []
+        if self.google_tts_credentials is not None and self.google_tts_credentials.get_secret_value():
+            try:
+                parse_service_account(self.google_tts_credentials.get_secret_value())
+            except ConfigError as exc:
+                problems.append(str(exc))
+        voices = self.google_voices()
+        bad = [v for v in voices if voice_language(v) is None]
+        if bad or not voices:
+            problems.append(f"GOOGLE_TTS_VOICES must list Google Standard voices such as {DEFAULT_VOICES[0]}"
+                            + (f" (not: {', '.join(bad)}); other voice types have other prices" if bad else ""))
+        if len(self.chain(Capability.TTS)) > 1:  # a lesson's voice is planned once, from one provider's voices
+            problems.append("TTS_PROVIDER and TTS_FALLBACK_PROVIDER cannot combine 'google' with another provider: "
+                            "neither speaks with the other's voices")
+        elif self.tts_model:
+            problems.append(f"TTS_MODEL='{self.tts_model}' is an OpenAI setting that TTS_PROVIDER='google' does not "
+                            "use: unset it (GOOGLE_TTS_VOICES chooses the voices)")
+        return problems
 
     # --- Validation ----------------------------------------------------------------------------------------
 
@@ -310,6 +355,11 @@ class ProviderSettings(BaseSettings):
             if self.credential(cap, provider)[0] is None:
                 problems.append(f"{var}='{provider}' needs a credential: set {' or '.join(known[provider])}")
 
+        if "openai" in self.chain(Capability.TTS) and not self.offline:  # as the fallback too
+            retired = retired_tts_problem(self.tts_model, self.tts_base_url or self.openai_base_url)
+            problems += [retired] if retired else []
+        if "google" in self.chain(Capability.TTS):
+            problems += self._google_tts_problems()
         if self.llm_provider and self.llm_provider != MOCK and not self.llm_model:
             problems.append(f"LLM_PROVIDER='{self.llm_provider}' needs LLM_MODEL")
         if bool(self.llm_fallback_provider) != bool(self.llm_fallback_model):

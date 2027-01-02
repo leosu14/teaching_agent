@@ -39,7 +39,7 @@ KEY = "sk-prod-test-0123456789abcdef"
 
 def real(**over) -> ProviderSettings:
     values = dict(teaching_agent_mode="production", teaching_agent_offline=False, llm_routes={},
-                  llm_provider="openai", llm_model="gpt-test", openai_api_key=KEY, tts_provider="openai",
+                  llm_provider="openai", llm_model="gpt-test", openai_api_key=KEY, tts_provider="openai", tts_model="speech-x",
                   image_provider="openai", search_provider="tavily", search_api_key="tvly-0123456789abcdef")
     values.update(over)
     return ProviderSettings(**values)
@@ -89,7 +89,7 @@ def test_readiness_names_each_missing_capability_and_never_a_secret() -> None:
     missing_key, _ = production_readiness(real(search_api_key=None), {Capability.SEARCH})
     assert any("SEARCH_API_KEY" in p for p in missing_key)
     mock_tts, _ = production_readiness(real(tts_provider="mock"), {Capability.TTS})
-    assert mock_tts == ["TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['openai'])"]
+    assert mock_tts == ["TTS_PROVIDER='mock' is a mock: production mode needs a real tts provider (one of ['google', 'openai'])"]
 
 
 def test_required_capabilities_follow_the_workflow_and_the_image_budget() -> None:

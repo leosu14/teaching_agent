@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,7 @@ from app.config.production import ProductionSettings
 from app.config.providers import ProviderSettings
 from app.config.routing import ConfigError
 from app.config.storage import S3Settings
+from app.schemas.audio import Voice, language_matches, primary_language, voices_for
 from app.schemas.curriculum import CurriculumConfig, FeasibilityConfig
 from app.schemas.generative_video import GeneratedVideoConfig
 from app.schemas.pedagogy import (
@@ -207,6 +209,9 @@ class Settings(BaseSettings):
     # The run-wide count of image-generation attempts (every attempt sent, failed ones included), reserved before each
     # like the USD cap. Unset: no run-wide count (each task keeps MAX_GENERATED_IMAGES).
     budget_total_max_generated_images: int | None = Field(default=None, ge=0)
+    # The run-wide count of characters sent to speech providers, reserved before each request like the USD cap. Unset: no
+    # run-wide count (each task keeps MAX_TTS_CHARACTERS).
+    budget_total_max_tts_characters: int | None = Field(default=None, ge=0)
     # A reservation nobody settled this long after its attempt's timeout is presumed abandoned (crashed process): it
     # is then recorded as `unknown` and its estimate charged.
     spend_reservation_grace_seconds: float = Field(default=60.0, ge=0, le=3600)
@@ -277,13 +282,19 @@ class Settings(BaseSettings):
         # production runs only because no real image search adapter exists yet, it is not a spending limit (searched
         # images are charged by cost, there is no counter for them), and off-production the mock search works.
         task = self.production.budget().model_copy(update={"max_searched_images": None})
+        total = TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
+                           max_generated_images=self.budget_total_max_generated_images,
+                           max_tts_characters=self.budget_total_max_tts_characters)
+        from app.schemas.providers import Capability
+
+        monthly = {}
+        if "google" in self.providers.chain(Capability.TTS):
+            monthly[f"{Capability.TTS.value}:google"] = TaskBudget(
+                max_tts_characters=self.providers.google_tts_max_characters_per_month)
         return BudgetDefaults(task=task, session=budget("session") or TaskBudget(),
                               attempt=budget("attempt") or TaskBudget(), learner_daily=budget("learner_daily"),
                               global_daily=budget("global_daily"),
-                              total=(TaskBudget(max_cost_usd=self.budget_total_max_cost_usd,
-                                                max_generated_images=self.budget_total_max_generated_images)
-                                     if self.budget_total_max_cost_usd is not None
-                                     or self.budget_total_max_generated_images is not None else None),
+                              total=total if total != TaskBudget() else None, provider_monthly=monthly,
                               reservation_grace_seconds=self.spend_reservation_grace_seconds)
 
     @property
@@ -343,7 +354,7 @@ class Settings(BaseSettings):
 
         p = self.providers
         gaps = []
-        prices = ((Capability.TTS, "TTS_PRICE_PER_MCHAR", p.tts_price_per_mchar),
+        prices = ((Capability.TTS, *p.tts_price(p.tts_provider)),
                   (Capability.IMAGE, "IMAGE_PRICE_PER_IMAGE", p.image_price_per_image),
                   (Capability.SEARCH, "SEARCH_PRICE_PER_REQUEST", p.search_price_per_request),
                   (Capability.VIDEO_GENERATION, "VIDEO_GENERATION_PRICE_PER_SECOND",
@@ -467,6 +478,47 @@ class Settings(BaseSettings):
                             f"{', '.join(missing)} (vendor=USD per month)")
         return problems
 
+    def google_voice_for(self, language: str) -> str | None:
+        """The voice of GOOGLE_TTS_VOICES that narrates a lesson taught in `language` when TA_AUDIO_VOICE names none
+        (the choice of app/agents/audio/agent.py)."""
+        from app.config.google import voice_language
+
+        voices = [Voice(voice_id=v, language=spoken, display_name=v, provider="google")
+                  for v in self.providers.google_voices() if (spoken := voice_language(v))]
+        wanted = self.audio_language or language
+        found = voices_for(wanted, voices)
+        if not found and self.audio_language is None:
+            found = voices_for(primary_language(wanted), voices)
+        return found[0].voice_id if found else None
+
+    def narration_problems(self, languages: Sequence[str] = ("en", "es")) -> list[str]:
+        """What would stop Google from narrating lessons taught in `languages` (the teaching languages). Narration
+        starts only after a lesson's text was written and paid for, so this is checked before."""
+        from app.config.google import GOOGLE_SAMPLE_RATES, voice_language
+
+        if self.providers.tts_provider != "google":
+            return []
+        problems = []
+        if self.audio_sample_rate is not None and self.audio_sample_rate not in GOOGLE_SAMPLE_RATES:
+            problems.append(f"TA_AUDIO_SAMPLE_RATE={self.audio_sample_rate} is not a rate of Google speech (one of "
+                            f"{', '.join(map(str, GOOGLE_SAMPLE_RATES))})")
+        # A lesson's regional language falls back to any voice of the language (es-MX: es-ES); a configured one does not.
+        needed = [self.audio_language] if self.audio_language else [primary_language(x) for x in languages]
+        voices = self.providers.google_voices()
+        if self.audio_voice is not None and self.audio_voice not in voices:
+            return [*problems, f"TA_AUDIO_VOICE='{self.audio_voice}' is not one of GOOGLE_TTS_VOICES"]
+        used = [self.audio_voice] if self.audio_voice is not None else voices
+        spoken = [x for x in map(voice_language, used) if x]
+        silent = [n for n in needed if not any(language_matches(n, s) for s in spoken)]
+        if silent and self.audio_voice is not None:
+            problems.append(f"TA_AUDIO_VOICE='{self.audio_voice}' cannot narrate lessons taught in "
+                            f"{', '.join(silent)}: unset it, or set TA_AUDIO_LANGUAGE to its language")
+        elif silent:
+            problems.append(f"GOOGLE_TTS_VOICES has no voice for lessons taught in {', '.join(silent)}: add a Standard "
+                            "voice of that language (en-US-Standard-C, for example), or set TA_AUDIO_LANGUAGE to "
+                            "narrate every lesson in one language")
+        return problems
+
     @property
     def resolved_database_url(self) -> str:
         return self.database_url or f"sqlite:///{self.data_dir / 'teaching_agent.db'}"
@@ -584,6 +636,9 @@ class Settings(BaseSettings):
         missing = [str(p) for p in self.course_paths() if not p.is_file()]
         if missing:
             raise ConfigError(f"TA_COURSES names course files that do not exist: {missing}")
+        silent = self.narration_problems()
+        if silent:
+            raise ConfigError("Google speech cannot narrate every lesson:\n  - " + "\n  - ".join(silent))
         needed = {"knowledge_base.json"} if self.retrieval_provider == "local" and not self.course_paths() else set()
         if self.providers.search_provider == "mock":
             needed.add("web_corpus.json")

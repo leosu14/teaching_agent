@@ -30,7 +30,16 @@ from app.providers.tts.openai import OpenAITTSProvider
 from app.schemas.providers import Capability, HealthStatus
 from app.utils.audio import probe_audio
 from tests.conftest import FIXTURES
-from tests.fake_vendors import FAKE_KEY, FakeAnthropic, FakeChatModel, FakeOpenAI, FakeTavily, http_client
+from tests.fake_vendors import (
+    FAKE_KEY,
+    FakeAnthropic,
+    FakeChatModel,
+    FakeGoogleSpeech,
+    FakeOpenAI,
+    FakeTavily,
+    google_tts,
+    http_client,
+)
 
 OPENAI = "https://api.openai.example/v1"
 SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}, "n": {"type": "integer"}},
@@ -56,7 +65,8 @@ def llm_providers() -> dict[str, LLMProvider]:
 
 def tts_providers() -> dict[str, TTSProvider]:
     return {"mock": MockTTSProvider(),
-            "openai": OpenAITTSProvider(http_client("openai", OPENAI, FakeOpenAI()), languages=["es-ES", "en-US"])}
+            "openai": OpenAITTSProvider(http_client("openai", OPENAI, FakeOpenAI()), languages=["es-ES", "en-US"]),
+            "google": google_tts(FakeGoogleSpeech())}
 
 
 def image_providers() -> dict[str, ImageGenerationProvider]:

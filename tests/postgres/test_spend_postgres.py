@@ -22,6 +22,7 @@ from app.schemas.task import Task
 from app.storage.db import create_db, dispose
 from app.storage.repositories import SqlSpendRepository, SqlTaskRepository
 from tests.integration.test_spend_concurrency import EACH, WORKERS, _process, check, race
+from tests.unit.test_google_tts import race_provider_month
 from tests.unit.test_spend_daily_scope import race_across_midnight
 from tests.unit.test_spend_run_cap import race_total
 from tests.postgres.dbclock import PinnedDbClock, ShiftedDbClock
@@ -123,6 +124,11 @@ def test_workers_never_pass_the_run_wide_cap_on_postgres() -> None:
     """MVP item 10 on PostgreSQL: concurrent reservations of different tasks and learners race for the one
     run-wide counter (`total:all`); row locks admit exactly what fits under the cap."""
     race_total(URL)
+
+
+def test_lessons_never_pass_a_vendors_monthly_characters_on_postgres() -> None:
+    """Concurrent lessons race for the one counter of Google's characters this month."""
+    race_provider_month(URL)
 
 
 def test_one_submission_per_key_is_ever_accepted_on_postgres(store) -> None:

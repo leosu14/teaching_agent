@@ -33,6 +33,9 @@ class TaskStatus(str, Enum):
 TERMINAL_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
 
 
+PROVIDER_MONTH = "provider_month"  # the TaskError kind of work refused by a vendor's monthly limit
+
+
 class TaskError(Schema):
     kind: str
     message: str

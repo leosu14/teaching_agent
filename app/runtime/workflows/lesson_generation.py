@@ -279,7 +279,9 @@ def _audio_planning(v: StateView, options: LessonWorkflowOptions) -> AudioPlanni
     return AudioPlanningRequest(
         task_id=v.task.task_id, request=_request(v), lesson=_lesson(v), deck=_deck(v), research=_research(v),
         presentation_artifact_id=_presentation_artifact_id(v),
-        language=options.audio_language or _request(v).language_of_instruction, voice_id=options.audio_voice,
+        language=options.audio_language or _request(v).language_of_instruction,
+        any_region=options.audio_language is None,  # the learner's own tag; a configured language is taken literally
+        voice_id=options.audio_voice,
         speaking_rate=options.audio_speaking_rate, max_words_per_segment=options.audio_max_words_per_segment,
     )
 

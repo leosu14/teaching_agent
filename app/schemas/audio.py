@@ -62,6 +62,11 @@ def language_matches(requested: str, offered: str) -> bool:
     return r == o or (len(r) == 1 and r[0] == o[0])
 
 
+def primary_language(tag: str) -> str:
+    """`es-MX`: `es`."""
+    return normalize_language(tag).split("-")[0]
+
+
 class Voice(Schema):
     """A voice as the provider exposes it. Optional fields stay None unless the provider reports them."""
 
@@ -240,6 +245,7 @@ class AudioPlanningRequest(Schema):
     research: ResearchBundle | None = None
     presentation_artifact_id: str
     language: LanguageTag
+    any_region: bool = False  # without a voice of the exact region (es-MX), one of the same language (es-ES) will do
     voice_id: str | None = None  # a configured voice; otherwise the provider's first voice for the language
     speaking_rate: float = Field(default=1.0, gt=0, le=4)
     pitch: float | None = Field(default=None, ge=-24, le=24)

@@ -699,6 +699,7 @@ I18N.register({
     "server.teacher_failed": "老师未能作出回应。你可以重试本次学习。",
     "server.budget": "已达到此项任务的费用上限。本次学习无法继续。",
     "server.budget_daily": "已达到今天的费用上限。每日上限重置后，你可以恢复本次学习。",
+    "server.budget_monthly": "已达到本月的费用上限。每月上限重置后，你可以恢复本次学习。",
     "server.lesson_failed_at": "课时准备失败（步骤：{node}）。",
     "server.lesson_failed": "课时准备失败。",
     "server.evaluation_failed_at": "测验未能完成（步骤：{node}）。",

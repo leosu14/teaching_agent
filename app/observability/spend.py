@@ -8,7 +8,8 @@ database (unit tests, throwaway scopes) the same semantics.
 Scopes (`kind:id`): `task:{task_id}`, `session:{session_id}` (an interactive teaching session), `attempt:{attempt_id}`
 (the grading of one assessment attempt through the API), `learner:{learner_id}:{YYYY-MM-DD}` and `global:{YYYY-MM-DD}`
 (daily caps, UTC, only when configured), `total:all` (the run-wide cap, TA_BUDGET_TOTAL_MAX_COST_USD: every paid
-attempt of every account, never reset; only when configured), `local:{id}` (an in-memory ledger).
+attempt of every account, never reset; only when configured), `provider:{capability}:{provider}:{YYYY-MM}` (one
+vendor's own ledger of a UTC month, for the vendors that have one), `local:{id}` (an in-memory ledger).
 
 A daily scope is resolved for each reservation, from the same clock reading that stamps the entry and sets its
 expiry. That reading is the database's clock when the store has one (`SpendStore.database_now`, PostgreSQL), else
@@ -124,6 +125,10 @@ def global_day_scope(now: datetime) -> str:
     return f"global:{utc_day(now).isoformat()}"
 
 
+def provider_month_scope(capability: Capability, provider: str, now: datetime) -> str:
+    return f"provider:{capability.value}:{provider}:{utc_day(now):%Y-%m}"
+
+
 def usage_counters(usage: TaskUsage) -> dict[str, int]:
     """Counter values equivalent to a TaskUsage (spend recorded before the ledger)."""
     return {"llm_requests": usage.llm_requests, "llm_tokens": usage.llm_tokens,
@@ -180,6 +185,7 @@ class SpendAccount:
     learner_daily: TaskBudget | None = None  # applies only with a learner_id
     global_daily: TaskBudget | None = None
     total: TaskBudget | None = None  # the run-wide cap (TOTAL_SCOPE), the same scope for every account and day
+    provider_monthly: dict[str, TaskBudget] = field(default_factory=dict)  # "<capability>:<provider>" -> its limits
 
     @classmethod
     def local(cls, budget: TaskBudget | None = None, seed: TaskUsage | None = None) -> SpendAccount:
@@ -223,6 +229,9 @@ class SpendAccount:
             return None
         now = self.now()  # one reading: the entry's day scopes, its creation time and its expiry all come from it
         scopes = self.scopes_at(now)
+        monthly = self.provider_monthly.get(f"{capability.value}:{provider}")
+        if monthly is not None:  # only the vendor this attempt goes to, so a fallback charges its own ledger
+            scopes = (*scopes, BudgetScope(provider_month_scope(capability, provider, now), monthly))
         charges = [Charge(scope_key=s.key, metric=m, amount=a, check=check_amount(m, a), limit=limit_for(s.budget, m))
                    for s in scopes for m, a in amounts.items()]
         self.swept = self._sweep(now)
@@ -291,9 +300,11 @@ class SpendAccount:
 # --- accounts for each kind of work --------------------------------------------------------------------------------
 
 
-def _daily(defaults: BudgetDefaults) -> dict[str, TaskBudget | None]:
-    """The caps every durable account adds to its own scopes: the daily ones and the run-wide one."""
-    return {"learner_daily": defaults.learner_daily, "global_daily": defaults.global_daily, "total": defaults.total}
+def _daily(defaults: BudgetDefaults) -> dict:
+    """The caps every durable account adds to its own scopes: the daily ones, the run-wide one and the vendors'
+    monthly ones."""
+    return {"learner_daily": defaults.learner_daily, "global_daily": defaults.global_daily, "total": defaults.total,
+            "provider_monthly": defaults.provider_monthly}
 
 
 def task_account(store: SpendStore, defaults: BudgetDefaults, *, task_id: str, learner_id: str | None,
