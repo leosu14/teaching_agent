@@ -157,9 +157,15 @@ class PlanService:
                 metadata = self._tasks.get(lesson).metadata
             except NotFound:
                 metadata = {}
-        if goal is None and (made := self._repo.event_of(lesson_id)) is not None and made.student_id is None:
+        if goal is None and self.own_lesson(lesson_id):
             return Charge(user_id or task.user_id)  # the lesson was someone's own, whatever its goal is now
         return self.charge(user_id or task.user_id, task.learner_id, goal or metadata.get(GOAL_KEY))
+
+    def own_lesson(self, task_id: str) -> bool:
+        """Whether a lesson was counted as someone's own: it stays theirs, also when it is resumed after their goal
+        became a class's again."""
+        made = self._repo.event_of(task_id)
+        return made is not None and made.student_id is None
 
     def holds(self, task_id: str) -> bool:
         """Whether a task has its place in an allowance: it keeps it while it runs, whoever would pay for it now."""
