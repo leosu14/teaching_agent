@@ -70,6 +70,8 @@ def test_the_shipped_plans_are_the_pilot_values() -> None:
     free, pro = c.plans[PlanId.FREE].limits, c.plans[PlanId.PRO].limits
     assert (free.lessons, free.tutoring_actions, free.speech_characters) == (5, 20, 10_000)
     assert (pro.lessons, pro.tutoring_actions, pro.speech_characters) == (40, 300, 100_000)
+    shares = [c.plans[p].student_limits for p in (PlanId.FREE, PlanId.PRO)]
+    assert [(x.tutoring_actions, x.lessons) for x in shares] == [(10, 4), (60, 20)]
     assert c.available() == [PlanId.FREE, PlanId.PRO] and c.default_plan == PlanId.FREE
     assert set(c.plans[PlanId.FREE].features) < set(c.plans[PlanId.PRO].features)
     # No AI images, in any plan, until their true cost can be bounded.

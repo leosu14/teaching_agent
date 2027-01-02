@@ -53,7 +53,8 @@ deleted when the stream closes or the slot expires). Nor are the six account tab
 any learner id. They and the plan tables (`subscriptions`, `subscription_changes`, `usage_events`) are filled only with
 `TA_PLANS_ENABLED`, which production refuses: an account is then made for a signed-in person's first request that
 counts, under the id the gateway sends. A usage event holds the account, the kind of work, the month, the plan and a task
-id; no learner id, name, request or answer. Deleting a learner does not touch them; how an account is deleted must be
+id; no learner id, name, request or answer. Work that a teacher assigned also holds a hash of the teacher's account and
+the learner id, for the student's fair-use limit: it can be found from the learner id, not turned back into it. Deleting a learner does not touch them; how an account is deleted must be
 decided before registration is offered. Every table is in one of two lists in
 `app/storage/repositories.py`, `ERASED_TABLES` and `KEPT_TABLES`, and `tests/unit/test_learner_deletion.py` fails
 when a table is in neither, so a new table cannot hold learner data without deciding how it is deleted.

@@ -128,7 +128,7 @@ class Orchestrator:
         clock: Callable[[], datetime] = utcnow,
         results: StoredResults | None = None,
         store_errors: tuple[type[Exception], ...] = (),
-        account_scopes: Callable[[str], AccountScope] | None = None,
+        account_scopes: Callable[[Task], AccountScope] | None = None,
         save_retry_seconds: Sequence[float] = SAVE_RETRY_SECONDS,
     ) -> None:
         self._tasks = tasks
@@ -146,7 +146,7 @@ class Orchestrator:
         self._budgets = budgets or BudgetDefaults()
         self._clock = clock
         self._results = results
-        self._account_scopes = account_scopes  # user id -> the monthly allowance its tasks' provider calls count in
+        self._account_scopes = account_scopes  # task -> the monthly allowances its provider calls count in
         self._store_errors = store_errors  # what the database raises when it is not available
         self._save_retries = tuple(save_retry_seconds)
 
@@ -438,7 +438,7 @@ class Orchestrator:
         self._spend.seed(task_scope(task.task_id), usage_counters(task_usage(task.cost)), now=self._clock())
         account = task_account(self._spend, self._budgets, task_id=task.task_id, learner_id=task.learner_id,
                                budget=budget, fence=lease, clock=self._clock,
-                               account_scope=self._account_scopes(task.user_id) if self._account_scopes else None)
+                               account_scope=self._account_scopes(task) if self._account_scopes else None)
         return UsageLedger(task.cost, budget=budget, account=account)
 
     def _scope(self, task: Task, ledger: UsageLedger, lease: Lease) -> ExecutionScope:

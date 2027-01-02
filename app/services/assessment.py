@@ -67,6 +67,7 @@ from app.schemas.lease import learner_writes
 from app.schemas.events import EventType
 from app.schemas.learner import LearningEvidence, graded_correctness, stable_id
 from app.schemas.plans import UsageKind
+from app.schemas.task import Task
 from app.schemas.usage import BudgetDefaults
 from app.schemas.review import (
     OVERRIDE_SCORE,
@@ -79,7 +80,7 @@ from app.schemas.review import (
 from app.services.budgets import BudgetExhausted
 from app.services.curriculum import CurriculumService
 from app.services.lessons import LessonMaterial, LessonNotReady, load_lesson
-from app.services.plans import PlanService, counted
+from app.services.plans import Charge, PlanService, counted
 from app.services.tasks import TaskService
 from app.storage.repositories import NotFound, SqlGradeOverrideRepository
 
@@ -271,11 +272,11 @@ class AssessmentService:
         # deletion that lands while the answer is being graded leaves nothing behind (LearnerDataGone, 404).
         with learner_writes(data.learner_id, m.task.task_id):
             attempt_id = data.attempt_id or new_id("att")
-            # One evaluation of the account that asked for the lesson; a repeated attempt is answered from its grade.
+            # One evaluation of the account that pays for the work on the lesson; a repeated attempt is answered from its grade.
             new = self._repo.attempt(attempt_id) is None
             try:
-                with counted(self._plans if new else None, m.task.user_id, UsageKind.EVALUATION,
-                             f"attempt:{attempt_id}",  # the client's own id: never the name of an evaluation task
+                with counted(self._plans if new else None, self._charge(m.task), UsageKind.EVALUATION,
+                             f"attempt:{data.learner_id}:{attempt_id}",  # the client's own id: never the name of an evaluation task
                              gone=lambda: self._repo.attempt(attempt_id) is None,
                              stored=lambda: self._repo.attempt(attempt_id) is not None):
                     result = await self.assess(AssessRequest(
@@ -479,6 +480,10 @@ class AssessmentService:
 
     # --- publishing ----------------------------------------------------------------------------------------------
 
+    def _charge(self, lesson: Task) -> Charge:
+        """Who pays for graded answers on a lesson."""
+        return self._plans.charge_on(lesson) if self._plans is not None else Charge(lesson.user_id)
+
     def _scope(self, task_id: str | None, scope: ExecutionScope | None,
                request: AssessRequest | None = None) -> ExecutionScope:
         """The caller's scope (a workflow node: the task's own budget pays), else a scope of its own. Grading an
@@ -492,7 +497,7 @@ class AssessmentService:
             usage = UsageLedger(account=attempt_account(
                 self._spend, self._budgets, attempt_id=request.attempt_id, task_id=task_id,
                 learner_id=request.learner_id, session_id=session_id, clock=self._clock,
-                account_scope=(self._plans.scope_for(PlanService.payer(self._tasks.get(task_id)))
+                account_scope=(self._plans.scope_for(self._charge(self._tasks.get(task_id)))
                                if self._plans is not None and task_id is not None else None)))
         return ExecutionScope(events=self._events, usage=usage, task_id=task_id, node_id=NODE_ID)
 

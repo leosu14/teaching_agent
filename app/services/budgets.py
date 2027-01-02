@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.observability.budget import BudgetExceededError
-from app.schemas.plans import Allowance, PlanId
+from app.schemas.plans import Allowance, AllowanceSource, PlanId
 
 
 class BudgetExhausted(RuntimeError):
@@ -43,15 +43,19 @@ class PlanAllowanceExhausted(BudgetExhausted):
              Allowance.SPEECH: "speech characters", Allowance.SEARCHES: "web searches"}
 
     def __init__(self, allowance: Allowance, plan: PlanId, limit: int, resets_at: datetime, *,
-                 upgrade_available: bool, payer: str) -> None:
+                 upgrade_available: bool, payer: str, source: AllowanceSource = "own") -> None:
         super().__init__()
         self.allowance = allowance
         self.plan = plan
         self.limit = limit
         self.resets_at = resets_at
         self.upgrade_available = upgrade_available
-        self.payer = payer  # whose allowance it is: not always the caller's (a learner on a lesson someone asked for)
+        self.payer = payer  # whose allowance it is: not always the caller's (a student on assigned work)
+        self.source = source
 
     def __str__(self) -> str:
+        if self.source == "student_limit":
+            return (f"The fair-use limit of one student is reached for this month ({self.limit}). It resets on "
+                    f"{self.resets_at:%Y-%m-%d} (UTC).")
         return (f"This month's {self.NAMES[self.allowance]} are used up ({self.limit} on the {self.plan.value.title()} "
                 f"plan). They reset on {self.resets_at:%Y-%m-%d} (UTC).")

@@ -15,7 +15,7 @@ from app.services.identity import IdentityService
 from app.storage.db import create_db, dispose
 from app.storage.identity import SqlIdentityRepository
 from app.storage.plans import SqlPlanRepository
-from tests.plan_fixtures import Clock, plan_service, race_for_places
+from tests.plan_fixtures import Clock, plan_service, race_for_one_lesson, race_for_places
 
 URL = os.environ.get("TA_TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="set TA_TEST_POSTGRES_URL to run the PostgreSQL plan tests")
@@ -31,6 +31,11 @@ def sessions(fresh_db):
 def test_parallel_requests_never_take_more_than_the_limit(sessions) -> None:
     for limit in (1, 5, 11):
         race_for_places(sessions, Clock(), limit=limit)
+
+
+def test_a_class_asking_for_one_assigned_lesson_at_once_takes_one_place(sessions, tmp_path) -> None:
+    for _ in range(3):
+        race_for_one_lesson(plan_service(sessions, tmp_path, utcnow), sessions, utcnow)
 
 
 def test_the_month_is_the_databases(sessions, tmp_path) -> None:

@@ -1,5 +1,6 @@
 # The plans: the only place where their limits and features are set. Pilot values, used only with TA_PLANS_ENABLED=true.
 # Limits are per account and calendar month (UTC). Leave one out for "not limited". No prices belong here.
+# A teacher's allowances are shared by their classes. `student_limits` is fair use: the most one student may take of them.
 
 default_plan = "free"
 
@@ -35,7 +36,13 @@ lessons = 5
 tutoring_actions = 20
 speech_characters = 10000
 searches = 50                    # 10 per lesson; the demo lesson makes 5
-# max_llm_tokens and max_provider_cost_usd can also be set: hard monthly ceilings, not shown to users.
+# Hard monthly ceilings, not shown to users, can also be set: max_llm_tokens, max_provider_cost_usd, and
+# max_class_copies_cost_usd for the further students' versions of assigned lessons, which use none of the limits above.
+
+[plans.free.student_limits]
+tutoring_actions = 10
+lessons = 4                      # new lessons one student starts for the class; joining another's is free
+# max_llm_tokens and max_provider_cost_usd can also be set here.
 
 [plans.pro]
 status = "available"
@@ -49,6 +56,10 @@ lessons = 40
 tutoring_actions = 300
 speech_characters = 100000
 searches = 400
+
+[plans.pro.student_limits]
+tutoring_actions = 60
+lessons = 20
 
 # Not available: the application refuses to start if this is changed (app/schemas/plans.py), until school-level data
 # isolation is finished and reviewed.

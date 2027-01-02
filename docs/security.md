@@ -235,7 +235,16 @@ alone, so a stored role or profile gives no access today. Their rules for later 
 
 `TA_PLANS_ENABLED=true` with `TA_DEPLOYMENT=production` stops startup, until the isolation above has been reviewed. The
 plan is read from `subscriptions` for the authenticated principal; no body, query or header names one, and no route
-changes one. `/me/plan` and `/me/usage/history` answer for the caller only. An allowance limits what an account may
+changes one. `/me/plan` and `/me/usage/history` answer for the caller only.
+
+Who pays for assigned work is decided from stored rows only: the assignment's record for that learner and goal, the
+class's roster and its teacher, and only while the goal still has the assigned targets (`PlanService.charge`). A goal that merely names an assignment in its metadata is the
+learner's own. So a student reaches the allowance of a teacher only through work assigned to them in a class they are
+in, and never another teacher's or school's; the roster check is the one that school isolation tightens. A student sees
+their own share and whether the class has anything left, never the teacher's plan, limits or totals. A fair-use limit
+can differ between plans, so `GET /plans` gives those limits to teachers only. `/me/workspace/usage` lists the learners
+of the caller's own classes in the caller's own school. One teacher account with classes in two schools has one
+allowance for both; that must be separated before the School plan exists. An allowance limits what an account may
 spend; it grants no access to any learner.
 
 ### Teacher review

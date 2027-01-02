@@ -168,8 +168,8 @@ class TaskResultView(Schema):
 TASK_ERROR_MESSAGES: dict[str, str] = {
     "ConfigurationError": "The service is not configured to run this task.",
     "BudgetExceededError": "The task stopped because it reached its spending limit.",
-    "PlanAllowanceExhausted": ("The task stopped because this month's allowance of the plan is used up. It can be "
-                               "resumed once the allowance resets, or on a plan with a larger one."),
+    "PlanAllowanceExhausted": ("The task stopped because this month's allowance is used up. It can be resumed once "
+                               "there is room in it again."),
     "ProviderError": "An external service failed while running the task.",
     "PlanningError": "The task failed while planning the lesson.",
     "ResearchError": "The task failed while researching the topic.",

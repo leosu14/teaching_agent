@@ -36,7 +36,8 @@ def test_the_plans_and_a_new_persons_plan_are_reads_that_write_nothing(make) -> 
     with client_for(c, LID) as client, Writes(c) as writes:
         free, pro, school = client.get("/plans").json()
         assert client.get("/me/plan").json() == {
-            "plan": "free", "period": {"start": "2026-11-01T00:00:00Z", "end": "2026-12-01T00:00:00Z"},
+            "plan": "free", "scope": "own", "student_limits": None, "classes": [],
+            "period": {"start": "2026-11-01T00:00:00Z", "end": "2026-12-01T00:00:00Z"},
             "allowances": [{"key": "lessons", "used": 0, "reserved": 0, "limit": 2, "remaining": 2},
                            {"key": "tutoring_actions", "used": 0, "reserved": 0, "limit": 3, "remaining": 3},
                            {"key": "speech_characters", "used": 0, "reserved": 0, "limit": 100000,
@@ -47,12 +48,13 @@ def test_the_plans_and_a_new_persons_plan_are_reads_that_write_nothing(make) -> 
     assert writes.domain() == []
     assert free == {"plan": "free", "status": "available", "limits": {"lessons": 2, "tutoring_actions": 3,
                                                                      "speech_characters": 100000, "searches": 1000},
+                    "student_limits": {},
                     "features": [{"key": "lesson_history", "included": True, "status": "available"},
                                  {"key": "ppt_layouts", "included": False, "status": "available"},
                                  {"key": "ai_images", "included": False, "status": "planned"}]}
     assert pro["limits"]["lessons"] == 10 and pro["features"][2] == {"key": "ai_images", "included": True,
                                                                      "status": "planned"}
-    assert (school["status"], school["limits"]) == ("planned", {})
+    assert (school["status"], school["limits"], school["student_limits"]) == ("planned", {}, {})
 
 
 def test_a_used_up_allowance_is_429_with_what_a_client_needs(make) -> None:
@@ -61,7 +63,7 @@ def test_a_used_up_allowance_is_429_with_what_a_client_needs(make) -> None:
         assert client.post("/tasks", json=ASK).status_code == 202
         refused = client.post("/tasks", json=ASK)
         assert refused.status_code == 429 and refused.json() == {
-            "error": "PlanAllowanceExhausted", "allowance": "lessons", "plan": "free", "limit": 1,
+            "error": "PlanAllowanceExhausted", "allowance": "lessons", "source": "own", "plan": "free", "limit": 1,
             "detail": "This month's lessons are used up (1 on the Free plan). They reset on 2027-01-01 (UTC).",
             "resets_at": "2027-01-01T00:00:00Z", "upgrade_available": True}
 

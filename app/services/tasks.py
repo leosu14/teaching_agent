@@ -26,7 +26,7 @@ from app.schemas.lesson import DiagnosticAnswers, LessonRequest
 from app.schemas.plans import UsageKind
 from app.schemas.review import WITHDRAWN_MESSAGE, LessonHeld, ReleaseStatus
 from app.schemas.task import Task, TaskStatus
-from app.services.plans import PlanService, counted
+from app.services.plans import Charge, PlanService, counted
 from app.services.releases import LessonReleaseService
 from app.runtime.tasks.state_machine import InvalidTransition
 from app.storage.repositories import NotFound, SqlEventRepository, SqlTaskJobRepository, SqlTaskRepository
@@ -84,7 +84,7 @@ class TaskService:
         # A retry of a request that was not queued yet is counted here again (one event either way); one whose task ran
         # keeps its outcome.
         new = not existed or self._tasks.get(task_id).status == TaskStatus.CREATED
-        with self._counted(UsageKind.LESSON, task_id, user_id) if new else nullcontext():
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id)) if new else nullcontext():
             if not existed:  # a retry of an earlier request keeps what was decided for it then
                 self._request_release(task_id, learner_id)
             task = self._orchestrator.create_task(request=request, learner_id=learner_id, user_id=user_id,
@@ -196,7 +196,7 @@ class TaskService:
 
     async def create_and_run(self, *, request: str, learner_id: str, user_id: str) -> Task:
         task_id = new_id("task")
-        with self._counted(UsageKind.LESSON, task_id, user_id):
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id)):
             self._request_release(task_id, learner_id)
             task = self._stop_if_withdrawn(self._orchestrator.create_task(
                 request=request, learner_id=learner_id, user_id=user_id, task_id=task_id))
@@ -209,7 +209,7 @@ class TaskService:
         """A lesson task whose request is already structured (no interpretation step). `metadata` may carry the
         task's budget."""
         task_id = new_id("task")
-        with self._counted(UsageKind.LESSON, task_id, user_id):
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id, metadata)):
             self._request_release(task_id, learner_id)
             return self._stop_if_withdrawn(self._orchestrator.create_planned_task(
                 request=lesson_request.raw_request, learner_id=learner_id, user_id=user_id,
@@ -218,9 +218,13 @@ class TaskService:
 
     # --- monthly allowances (app/services/plans.py) -----------------------------------------------------------------
 
-    def _counted(self, kind: UsageKind, task_id: str, user_id: str):
+    def _charge(self, user_id: str, learner_id: str, metadata: dict | None = None) -> Charge:
+        """Who pays for a new lesson: the teacher's workspace for an assigned one, else `user_id`."""
+        return self.plans.lesson_charge(user_id, learner_id, metadata) if self.plans is not None else Charge(user_id)
+
+    def _counted(self, kind: UsageKind, task_id: str, charge: Charge):
         """Takes a place for the lesson or evaluation created in the block. It stays held until the task ends."""
-        return counted(self.plans, user_id, kind, task_id, task_id=task_id, settle=False,
+        return counted(self.plans, charge, kind, task_id, task_id=task_id, settle=False,
                        gone=lambda: not self._exists(task_id))
 
     def _recounted(self, task: Task):
@@ -228,9 +232,11 @@ class TaskService:
         again (PlanAllowanceExhausted). One that still has its place keeps it."""
         workflow = task.plan.workflow_id if task.plan is not None else LESSON_WORKFLOW  # failed before it was planned
         kind = {LESSON_WORKFLOW: UsageKind.LESSON, EVALUATION_WORKFLOW: UsageKind.EVALUATION}.get(workflow)
-        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None:
+        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None \
+                or self.plans.holds(task.task_id):
             return nullcontext()
-        return self._counted(kind, task.task_id, self.plans.payer(task))
+        return self._counted(kind, task.task_id, self._charge(task.user_id, task.learner_id, task.metadata)
+                             if kind == UsageKind.LESSON else self.plans.charge_on(task))
 
     def _settled(self, task: Task) -> Task:
         """After anything that can end a task. A failure here never fails the work: the sweeper settles it later."""
@@ -339,7 +345,8 @@ class TaskService:
         if self.releases is not None:
             self.releases.check(lesson_task_id)  # a held lesson is not evaluated (LessonHeld, 409)
         task_id = new_id("task")
-        with self._counted(UsageKind.EVALUATION, task_id, user_id):
+        charge = self.plans.charge_on(lesson, user_id=user_id) if self.plans is not None else Charge(user_id)
+        with self._counted(UsageKind.EVALUATION, task_id, charge):
             return self._orchestrator.create_planned_task(
                 request=f"Evaluate lesson {lesson_task_id}", learner_id=lesson.learner_id, user_id=user_id,
                 workflow_id=EVALUATION_WORKFLOW, lesson_request=lesson.plan.lesson_request,

@@ -158,7 +158,7 @@ async def test_a_lesson_stopped_by_the_search_allowance_says_so_and_can_be_resum
     lesson = await run_lesson(c)
     assert lesson.status == TaskStatus.FAILED
     [error] = TaskView.of(lesson).errors
-    assert error.category == "PlanAllowanceExhausted" and "this month's allowance of the plan" in error.message
+    assert error.category == "PlanAllowanceExhausted" and "this month's allowance is used up" in error.message
     assert usage(c)["lessons"] == (0, 0) and usage(c)["searches"] == (2, 0)
     lesson = await c.task_service.resume(lesson.task_id)  # it may not need a search any more; this one does
     assert TaskView.of(lesson).errors[-1].category == "PlanAllowanceExhausted" and usage(c)["lessons"] == (0, 0)

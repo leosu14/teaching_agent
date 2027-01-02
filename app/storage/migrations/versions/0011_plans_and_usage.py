@@ -28,7 +28,8 @@ additive = True
 COLUMNS = {
     'subscriptions': {'user_id', 'plan', 'source', 'updated_at'},
     'subscription_changes': {'seq', 'user_id', 'plan', 'previous', 'source', 'at'},
-    'usage_events': {'event_id', 'user_id', 'kind', 'plan', 'period', 'state', 'task_id', 'created_at', 'updated_at'},
+    'usage_events': {'event_id', 'user_id', 'kind', 'plan', 'period', 'state', 'task_id',
+                     'student_id', 'credit_id', 'round', 'joined', 'created_at', 'updated_at'},
 }
 TABLES = tuple(COLUMNS)
 
@@ -71,12 +72,17 @@ def upgrade() -> None:
         sa.Column('period', sa.String(length=7), nullable=False),
         sa.Column('state', sa.String(length=16), nullable=False),
         sa.Column('task_id', sa.String(length=64), nullable=True),
+        sa.Column('student_id', sa.String(length=64), nullable=True),
+        sa.Column('credit_id', sa.String(length=64), nullable=True),
+        sa.Column('round', sa.Integer(), nullable=True),
+        sa.Column('joined', sa.Boolean(), server_default=sa.text('false'), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['user_id'], ['users.user_id'], ),
         sa.PrimaryKeyConstraint('event_id')
         )
         op.create_index(op.f('ix_usage_events_task_id'), 'usage_events', ['task_id'], unique=False)
+        op.create_index(op.f('ix_usage_events_credit_id'), 'usage_events', ['credit_id'], unique=False)
         op.create_index('ix_usage_events_user_period', 'usage_events', ['user_id', 'period'], unique=False)
         op.create_index('ix_usage_events_state', 'usage_events', ['state', 'updated_at'], unique=False)
 

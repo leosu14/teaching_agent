@@ -33,6 +33,7 @@ from app.observability.events import EventBus
 from app.observability.scope import ExecutionScope, UsageLedger
 from app.runtime.orchestrator.orchestrator import InvalidInput
 from app.runtime.tasks.state_machine import InvalidTransition
+from app.observability.budget import ALLOWANCE_SCOPES
 from app.schemas.artifact import Artifact, ArtifactType
 from app.schemas.common import utcnow
 from app.schemas.curriculum import LESSON_ACTIONS, LearningActionType, NextLearningAction
@@ -56,6 +57,7 @@ from app.schemas.learning_cycle import (
     StartLearningCycle,
     StepKind,
 )
+from app.schemas.plans import AllowanceSource
 from app.schemas.review import HELD_MESSAGE, REJECTED_MESSAGE, WITHDRAWN_REASON, LessonHeld, ReleaseStatus
 from app.schemas.task import TERMINAL_STATUSES, Task, TaskStatus
 from app.schemas.teaching import (
@@ -95,6 +97,13 @@ DAILY_BUDGET_FAILURE_MESSAGE = ("Today's spending limit has been reached. You ca
 # Fixed text for a monthly allowance of the account's plan (app/services/plans.py).
 PLAN_FAILURE_MESSAGE = ("This month's allowance of the plan is used up. You can resume the learning cycle once it resets, or "
                         "on a plan with a larger allowance.")
+# The same for assigned work, which the teacher's workspace pays for: the learner is told nothing about its plan.
+ALLOWANCE_FAILURE_MESSAGES: dict[str, str] = {
+    "own": PLAN_FAILURE_MESSAGE,
+    "workspace": "This month's allowance of your class is used up. You can resume the learning cycle once it resets.",
+    "student_limit": ("Your share of your class's allowance is used up for this month. You can resume the learning cycle "
+                      "once it resets."),
+}
 DAILY_SCOPES = ("learner", "global")  # the BudgetExceededError scopes that reset each UTC day
 Session = TeachingSessionStatus
 
@@ -164,7 +173,8 @@ class LearningCycleService:
         if first.reuse_lesson and a.goal_id and a.concept_id and \
                 self._curriculum.lesson_for(cycle.learner_id, a.goal_id, a.concept_id) is not None:
             return
-        self._tasks.plans.require_lesson_room(cycle.user_id)
+        self._tasks.plans.require_lesson_room(
+            self._tasks.plans.charge(cycle.user_id, cycle.learner_id, a.goal_id, a.concept_id))
 
     async def _ensure_curricula(self, learner_id: str, user_id: str) -> None:
         """An active goal without a curriculum gets one (the existing, idempotent planning task)."""
@@ -281,7 +291,7 @@ class LearningCycleService:
         self._repo.forget_request(cycle_id, record.client_response_id)
         cycle = await self._load(cycle_id)
         if token is not None and cycle.status in ACTIVE_CYCLE_STATUSES:
-            await self._commit(cycle, engine.observe(cycle, step.step_id, self._budget_failed(exc, step),
+            await self._commit(cycle, engine.observe(cycle, step.step_id, self._budget_failed(exc, step, cycle),
                                                      self._clock()), token)
 
     # --- control -------------------------------------------------------------------------------------------------
@@ -604,7 +614,7 @@ class LearningCycleService:
                 change = engine.observe(cycle, step.step_id, obs, self._clock())
                 return cycle if change is None else await self._commit(cycle, change, token)
             except PlanAllowanceExhausted as exc:  # BLOCKED until the allowance has room: `resume` creates it then
-                change = engine.observe(cycle, step.step_id, self._budget_failed(exc, step), self._clock())
+                change = engine.observe(cycle, step.step_id, self._budget_failed(exc, step, cycle), self._clock())
                 return cycle if change is None else await self._commit(cycle, change, token)
         return await self._commit(cycle, engine.attach_child(cycle, step.step_id, child_id, self._clock(),
                                                              reused=reused), token)
@@ -667,7 +677,7 @@ class LearningCycleService:
                 except TeacherUnavailable:  # fixed text, never the exception's own
                     return self._failed(FailureKind.PROVIDER, True, TEACHER_FAILURE_MESSAGE, step)
                 except BudgetExhausted as exc:
-                    return self._budget_failed(exc, step)
+                    return self._budget_failed(exc, step, cycle)
                 except TeachingTurnBusy:  # another request is producing the reply: observed as running, never twice
                     pass
                 except LessonHeld:  # its lesson was held meanwhile (issue #59): as on the lesson step
@@ -689,7 +699,7 @@ class LearningCycleService:
             except (TaskBusy, LeaseLost):  # another worker runs the child (its lease): observe, never run it twice
                 task = self._tasks.get(task.task_id)
             except PlanAllowanceExhausted as exc:  # its place was given back before it ran, and the month is full
-                return self._budget_failed(exc, step)
+                return self._budget_failed(exc, step, cycle)
         return self._task_observation(task, step)
 
     def _task_observation(self, task: Task, step: CycleStep) -> Observation:
@@ -701,9 +711,12 @@ class LearningCycleService:
         if task.status == TaskStatus.FAILED:
             error = task.errors[-1] if task.errors else None
             kind, retryable = engine.classify_task_failure(error.category if error else None)
+            category = error.category if error else None
+            source = self._tasks.plans.stopped_by(task) if (
+                self._tasks.plans is not None and category == PlanAllowanceExhausted.__name__) else None
             return self._failed(kind, retryable, f"{step.kind.value.lower()} task failed"
                                 + (f" at {error.node_id}" if error and error.node_id else ""), step,
-                                category=error.category if error else None)
+                                category=category, source=source)
         if task.status == TaskStatus.PAUSED:
             return self._failed(FailureKind.WORKFLOW, True, f"the {step.kind.value.lower()} task is paused", step)
         if task.status == TaskStatus.CANCELLED:
@@ -925,12 +938,13 @@ class LearningCycleService:
         if not given or len(set(given)) != len(given) or not set(given) <= asked:
             raise InvalidCycleRequest("the answers must name the shown questions, each at most once")
 
-    def _budget_failed(self, exc: BudgetExhausted, step: CycleStep) -> Observation:
+    def _budget_failed(self, exc: BudgetExhausted, step: CycleStep, cycle: LearningCycle) -> Observation:
         """A session's work refused by a budget (its reply, or the grading of an answer), in fixed text."""
         cause = budget_cause(exc)
-        if isinstance(exc, PlanAllowanceExhausted) or (cause is not None and cause.scope == "account"):
-            return self._failed(FailureKind.WORKFLOW, True, PLAN_FAILURE_MESSAGE, step,
-                                category=PlanAllowanceExhausted.__name__)
+        if isinstance(exc, PlanAllowanceExhausted) or (cause is not None and cause.scope in ALLOWANCE_SCOPES):
+            source = exc.source if isinstance(exc, PlanAllowanceExhausted) else self._stopped_by(cycle, exc)
+            return self._failed(FailureKind.WORKFLOW, True, ALLOWANCE_FAILURE_MESSAGES[source], step,
+                                category=PlanAllowanceExhausted.__name__, source=source)
         if cause is not None and cause.scope in DAILY_SCOPES:  # retryable: BLOCKED until the day resets
             return self._failed(FailureKind.WORKFLOW, True, DAILY_BUDGET_FAILURE_MESSAGE, step)
         category = "BudgetExceededError"  # the session's or the attempt's own: as a child task's exhausted budget
@@ -938,14 +952,20 @@ class LearningCycleService:
         return self._failed(kind, retryable, BUDGET_FAILURE_MESSAGE, step, category=category)
 
     def _failure(self, kind: FailureKind, message: str | None, step: CycleStep | None, *,
-                 retryable: bool = False, category: str | None = None) -> CycleFailure:
+                 retryable: bool = False, category: str | None = None,
+                 source: AllowanceSource | None = None) -> CycleFailure:
         return CycleFailure(kind=kind, retryable=retryable, message=(message or kind.value)[:500],
-                            step_id=step.step_id if step else None, category=category, at=self._clock())
+                            step_id=step.step_id if step else None, category=category, source=source,
+                            at=self._clock())
 
     def _failed(self, kind: FailureKind, retryable: bool, message: str, step: CycleStep, *,
-                category: str | None = None) -> Observation:
+                category: str | None = None, source: AllowanceSource | None = None) -> Observation:
         return Observation("failed", failure=self._failure(kind, message, step, retryable=retryable,
-                                                           category=category))
+                                                           category=category, source=source))
+
+    def _stopped_by(self, cycle: LearningCycle, exc: BudgetExhausted) -> AllowanceSource:
+        assert self._tasks.plans is not None  # only plans have these budgets
+        return self._tasks.plans.stopped_by(self._tasks.get(self._lesson_task_id(cycle)), exc)
 
 
 def _check_shape(cycle: LearningCycle, data: CycleResponse) -> None:

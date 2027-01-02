@@ -11,7 +11,7 @@ from enum import Enum
 
 from app.agents.base import AgentOutputError
 from app.config.routing import ConfigError
-from app.observability.budget import BudgetExceededError
+from app.observability.budget import ALLOWANCE_SCOPES, BudgetExceededError
 from app.providers.core.errors import ProviderAuthenticationError, ProviderError, ProviderOfflineError
 from app.providers.llm.router import AllProvidersFailed
 from app.runtime.workflow.nodes import ReviewRejected
@@ -123,7 +123,7 @@ def classify(exc: BaseException, node_id: str | None) -> tuple[FailureCategory, 
     """(category, stage) of a failure raised by `node_id`."""
     stage = stage_of(node_id)
     chain = causes(exc)
-    if any(isinstance(e, BudgetExceededError) and e.scope == "account" for e in chain):
+    if any(isinstance(e, BudgetExceededError) and e.scope in ALLOWANCE_SCOPES for e in chain):
         return FailureCategory.ALLOWANCE, stage
     for kind, category in ((BudgetExceededError, FailureCategory.BUDGET), (ConfigError, FailureCategory.CONFIGURATION),
                            (ProviderError, FailureCategory.PROVIDER)):
