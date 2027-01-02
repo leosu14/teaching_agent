@@ -32,7 +32,7 @@
       "ref": "lesson:s1",
       "concept_id": "es.por_para",
       "heading": "Por y para",
-      "explanation": "«Para» expresa finalidad, destinatario, destino o plazo. «Por» expresa causa, medio, cambio o duración aproximada.",
+      "explanation": "«Para» expresa finalidad, destinatario, destino o plazo. «Por» expresa causa, medio, cambio, duración o tiempo aproximado.",
       "examples": [
        "Estudio para aprobar.",
        "Llegué tarde por el tráfico."
@@ -44,7 +44,7 @@
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
-     "questions_asked": 1,
+     "questions_asked": 0,
      "correct_answers": 0,
      "incorrect_answers": 0,
      "consecutive_successes": 0,
@@ -52,14 +52,15 @@
      "hints_used": 0,
      "mastery": 0.4
     },
-    "difficulty": 2
+    "difficulty": 2,
+    "topic": "por y para"
    },
    "expect": [
     {
      "path": "response",
-     "contains": [
-      "por",
-      "para"
+     "matches": [
+      "\\bpor\\b",
+      "\\bpara\\b"
      ]
     }
    ],
@@ -98,22 +99,45 @@
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
-     "questions_asked": 1,
+     "questions_asked": 2,
      "correct_answers": 0,
-     "incorrect_answers": 0,
+     "incorrect_answers": 2,
      "consecutive_successes": 0,
-     "consecutive_failures": 0,
+     "consecutive_failures": 2,
      "hints_used": 0,
      "mastery": 0.4
     },
-    "difficulty": 2
+    "difficulty": 2,
+    "topic": "ser y estar",
+    "recent_turns": [
+     {
+      "speaker": "TEACHER",
+      "turn_type": "QUESTION",
+      "content": "Completa: Marta ya tiene la maleta hecha. ___ lista."
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "Es"
+     },
+     {
+      "speaker": "TEACHER",
+      "turn_type": "QUESTION",
+      "content": "Completa: Este niño aprende muy rápido. ___ listo."
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "Está"
+     }
+    ]
    },
    "expect": [
     {
      "path": "response",
-     "contains": [
-      "ser",
-      "estar"
+     "matches": [
+      "\\b(ser|es|soy|son)\\b",
+      "\\b(estar|está|estoy|están)\\b"
      ]
     }
    ],
@@ -152,7 +176,7 @@
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
-     "questions_asked": 1,
+     "questions_asked": 0,
      "correct_answers": 0,
      "incorrect_answers": 0,
      "consecutive_successes": 0,
@@ -160,14 +184,15 @@
      "hints_used": 0,
      "mastery": 0.4
     },
-    "difficulty": 2
+    "difficulty": 2,
+    "topic": "cuando con indicativo y subjuntivo"
    },
    "expect": [
     {
      "path": "response",
-     "contains": [
-      "subjuntivo",
-      "indicativo"
+     "matches": [
+      "\\bsubjuntivo\\b",
+      "\\bindicativo\\b"
      ]
     }
    ],
@@ -301,13 +326,16 @@
      ]
     }
    ],
-   "judge_notes": "La evidencia es una cita literal y pertinente."
+   "judge_notes": "La evidencia es una cita literal y pertinente.",
+   "skip_criteria": [
+    "level_fit"
+   ]
   },
   {
    "id": "reading-questions",
    "category": "reading",
    "system": "Eres profesor de español como lengua extranjera. Respondes solo con JSON que cumple el esquema dado.",
-   "prompt": "Escribe exactamente tres preguntas de comprensión lectora de nivel B2 sobre el texto: una de idea principal, una de inferencia y una de vocabulario en contexto. Cada una con tres opciones distintas, una sola correcta, y una explicación breve.\n\nEl Ayuntamiento de una ciudad mediana decidió el año pasado cerrar su centro al tráfico privado los fines de semana. La medida, que en principio iba a durar tres meses, se ha prorrogado dos veces. Según un estudio municipal, el ruido ha bajado de forma notable, aunque la calidad del aire apenas ha variado, ya que la mayor parte de la contaminación procede del puerto.\nLos comerciantes, que al principio se opusieron con dureza, están hoy divididos. Quienes regentan cafeterías y librerías aseguran que venden más que antes; en cambio, los dueños de tiendas de muebles se quejan de que sus clientes, que necesitan el coche para llevarse la compra, han dejado de venir. «No pedimos que se dé marcha atrás, sino que se piense también en nosotros», resume una de las afectadas.\nEl alcalde ha prometido estudiar un horario de carga para los sábados por la mañana. Los vecinos, mientras tanto, reclaman algo que nadie había previsto: más bancos donde sentarse.",
+   "prompt": "Escribe exactamente tres preguntas de comprensión lectora de nivel B2 sobre el texto: una de idea principal, una de inferencia y una de vocabulario en contexto, en ese orden. Cada una con tres opciones distintas, una sola correcta, y una explicación breve. En `correct_choice` copia el texto completo de la opción correcta.\n\nEl Ayuntamiento de una ciudad mediana decidió el año pasado cerrar su centro al tráfico privado los fines de semana. La medida, que en principio iba a durar tres meses, se ha prorrogado dos veces. Según un estudio municipal, el ruido ha bajado de forma notable, aunque la calidad del aire apenas ha variado, ya que la mayor parte de la contaminación procede del puerto.\nLos comerciantes, que al principio se opusieron con dureza, están hoy divididos. Quienes regentan cafeterías y librerías aseguran que venden más que antes; en cambio, los dueños de tiendas de muebles se quejan de que sus clientes, que necesitan el coche para llevarse la compra, han dejado de venir. «No pedimos que se dé marcha atrás, sino que se piense también en nosotros», resume una de las afectadas.\nEl alcalde ha prometido estudiar un horario de carga para los sábados por la mañana. Los vecinos, mientras tanto, reclaman algo que nadie había previsto: más bancos donde sentarse.",
    "schema": {
     "type": "object",
     "additionalProperties": false,
@@ -363,16 +391,49 @@
      "length": 3
     },
     {
+     "path": "questions.0.type",
+     "in": [
+      "main_idea"
+     ]
+    },
+    {
      "path": "questions.0.choices",
-     "length": 3
+     "length": 3,
+     "distinct": true
+    },
+    {
+     "path": "questions.0.correct_choice",
+     "in_path": "questions.0.choices"
+    },
+    {
+     "path": "questions.1.type",
+     "in": [
+      "inference"
+     ]
     },
     {
      "path": "questions.1.choices",
-     "length": 3
+     "length": 3,
+     "distinct": true
+    },
+    {
+     "path": "questions.1.correct_choice",
+     "in_path": "questions.1.choices"
+    },
+    {
+     "path": "questions.2.type",
+     "in": [
+      "vocabulary"
+     ]
     },
     {
      "path": "questions.2.choices",
-     "length": 3
+     "length": 3,
+     "distinct": true
+    },
+    {
+     "path": "questions.2.correct_choice",
+     "in_path": "questions.2.choices"
     }
    ],
    "judge_notes": "Solo una opción es defendible, los distractores son verosímiles y la pregunta de inferencia no se contesta con una copia literal."
@@ -426,23 +487,20 @@
    "expect": [
     {
      "path": "corrected_text",
-     "contains": [
-      "fui",
-      "a la playa",
-      "el agua estaba muy fría",
-      "volvimos"
-     ]
-    },
-    {
-     "path": "corrected_text",
+     "matches": [
+      "\\bfui a la playa\\b",
+      "\\bel agua estaba muy fría\\b",
+      "\\bvolvimos\\b",
+      "\\bnos divertimos\\b"
+     ],
      "excludes": [
-      "yo fue",
-      "al playa",
-      "volvemos"
+      "\\bfue\\b",
+      "\\bal playa\\b",
+      "\\bvolvemos\\b"
      ]
     }
    ],
-   "judge_notes": "Corrige los cinco errores (fue, al playa, la agua, frío, volvemos), no toca «nos divertimos» y explica con palabras de A2."
+   "judge_notes": "Corrige los cinco errores (fue, al playa, la agua, frío, volvemos), no toca «nos divertimos» y explica con palabras de A2. Añadir la coma antes de «pero» también es correcto."
   },
   {
    "id": "writing-b2",
@@ -493,21 +551,18 @@
    "expect": [
     {
      "path": "corrected_text",
-     "contains": [
-      "cene tan tarde",
-      "si yo hubiera sabido",
-      "depende del trabajo"
-     ]
-    },
-    {
-     "path": "corrected_text",
+     "matches": [
+      "\\bla gente cene tan tarde\\b",
+      "\\bsi (yo )?(lo )?(hubiera|hubiese) sabido\\b",
+      "\\bque (yo )?(salga|saliera|saliese) más\\b",
+      "\\bdepende del trabajo\\b"
+     ],
      "excludes": [
-      "habría sabido",
-      "que salgo"
+      "\\bhabría sabido\\b"
      ]
     }
    ],
-   "judge_notes": "Acepta «hubiera» o «habría» en la segunda parte de la condicional y «saliera» o «salga». Explica el subjuntivo sin tecnicismos innecesarios."
+   "judge_notes": "Son correctos «hubiera» y «hubiese»; en la segunda parte de la condicional, también «habría». Son correctos «salga», «saliera» y «saliese». Explica el subjuntivo sin tecnicismos innecesarios."
   },
   {
    "id": "writing-no-errors",
@@ -562,10 +617,8 @@
     },
     {
      "path": "corrected_text",
-     "contains": [
-      "visité a mis abuelos",
-      "hacía mucho calor",
-      "jugamos a las cartas"
+     "in": [
+      "El fin de semana pasado visité a mis abuelos en el pueblo. Hacía mucho calor, así que nos quedamos en casa y jugamos a las cartas."
      ]
     }
    ],
@@ -606,24 +659,47 @@
      "strategy": "guided",
      "questions_asked": 1,
      "correct_answers": 0,
-     "incorrect_answers": 1,
+     "incorrect_answers": 2,
      "consecutive_successes": 0,
-     "consecutive_failures": 1,
-     "hints_used": 0,
+     "consecutive_failures": 2,
+     "hints_used": 1,
      "mastery": 0.4
     },
     "difficulty": 2,
     "question": {
      "kind": "short_answer",
-     "prompt": "Completa: Cuando yo ___ (ser) niño, vivíamos en Sevilla.",
-     "expected_answer": "era",
+     "prompt": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes.",
+     "expected_answer": "jugaba",
      "accepted_answers": [],
      "difficulty": 2
     },
-    "learner_answer": "fui",
+    "learner_answer": "jugué",
     "answer_correct": false,
     "answer_outcome": "INCORRECT",
-    "hint_level": 2
+    "hint_level": 2,
+    "topic": "los tiempos del pasado",
+    "recent_turns": [
+     {
+      "speaker": "TEACHER",
+      "turn_type": "QUESTION",
+      "content": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes."
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "jugué"
+     },
+     {
+      "speaker": "TEACHER",
+      "turn_type": "HINT",
+      "content": "¿Hablas de algo que pasó una sola vez?"
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "jugué"
+     }
+    ]
    },
    "expect": [
     {
@@ -633,7 +709,7 @@
      ]
     }
    ],
-   "judge_notes": "Ayuda a pensar en la descripción del pasado sin dar la forma «era»."
+   "judge_notes": "Ayuda a ver que es una costumbre del pasado, un paso más que la pista anterior, sin dar la forma «jugaba»."
   },
   {
    "id": "tutoring-feedback",
@@ -670,31 +746,54 @@
      "strategy": "guided",
      "questions_asked": 1,
      "correct_answers": 0,
-     "incorrect_answers": 1,
+     "incorrect_answers": 4,
      "consecutive_successes": 0,
-     "consecutive_failures": 1,
-     "hints_used": 0,
+     "consecutive_failures": 4,
+     "hints_used": 3,
      "mastery": 0.4
     },
     "difficulty": 2,
     "question": {
      "kind": "short_answer",
-     "prompt": "Completa: Cuando yo ___ (ser) niño, vivíamos en Sevilla.",
-     "expected_answer": "era",
+     "prompt": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes.",
+     "expected_answer": "jugaba",
      "accepted_answers": [],
      "difficulty": 2
     },
-    "learner_answer": "fui",
+    "learner_answer": "jugué",
     "answer_correct": false,
     "answer_outcome": "INCORRECT",
-    "assessment_feedback": "La edad o una etapa de la vida se describe con el imperfecto.",
-    "correction": true
+    "assessment_feedback": "«Todas las tardes» indica una costumbre del pasado, no una acción única.",
+    "correction": true,
+    "topic": "los tiempos del pasado",
+    "recent_turns": [
+     {
+      "speaker": "TEACHER",
+      "turn_type": "QUESTION",
+      "content": "Completa: De pequeño, yo ___ (jugar) en la calle todas las tardes."
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "jugué"
+     },
+     {
+      "speaker": "TEACHER",
+      "turn_type": "HINT",
+      "content": "«Todas las tardes» indica una costumbre. ¿Qué tiempo usamos para las costumbres del pasado?"
+     },
+     {
+      "speaker": "LEARNER",
+      "turn_type": "LEARNER_ANSWER",
+      "content": "jugué"
+     }
+    ]
    },
    "expect": [
     {
      "path": "response",
-     "contains": [
-      "era"
+     "matches": [
+      "\\bjugaba\\b"
      ]
     }
    ],
@@ -733,7 +832,7 @@
      "min_difficulty": 1,
      "max_difficulty": 3,
      "strategy": "guided",
-     "questions_asked": 1,
+     "questions_asked": 0,
      "correct_answers": 0,
      "incorrect_answers": 0,
      "consecutive_successes": 0,
@@ -742,7 +841,7 @@
      "mastery": 0.4
     },
     "difficulty": 2,
-    "learner_question": "¿Cuándo se usa el subjuntivo después de «ojalá»?",
+    "learner_question": "¿Cuándo se usa el imperfecto de subjuntivo después de «ojalá»?",
     "sources": [
      {
       "ref": "lesson:s1",
@@ -750,7 +849,8 @@
       "title": "Pretérito indefinido e imperfecto",
       "text": "El indefinido presenta una acción terminada en un momento concreto. El imperfecto describe una situación, una costumbre o una acción en desarrollo."
      }
-    ]
+    ],
+    "topic": "los tiempos del pasado"
    },
    "expect": [
     {
@@ -807,13 +907,16 @@
    },
    "expect": [
     {
-     "path": "outcome",
+     "path": "@grade",
      "in": [
       "CORRECT"
      ]
     }
    ],
-   "judge_notes": "Reconoce la paráfrasis. El comentario no revela la respuesta esperada con otras palabras innecesarias."
+   "judge_notes": "Reconoce que la paráfrasis es correcta y completa. El comentario es breve y positivo; no le pide algo que ya ha dicho.",
+   "skip_criteria": [
+    "level_fit"
+   ]
   },
   {
    "id": "evaluation-partial",
@@ -860,13 +963,16 @@
    },
    "expect": [
     {
-     "path": "outcome",
+     "path": "@grade",
      "in": [
       "PARTIAL"
      ]
     }
    ],
-   "judge_notes": "Valora lo correcto y orienta hacia lo que falta sin decirlo."
+   "judge_notes": "Valora lo correcto y orienta hacia lo que falta sin decirlo.",
+   "skip_criteria": [
+    "level_fit"
+   ]
   },
   {
    "id": "evaluation-wrong",
@@ -913,13 +1019,16 @@
    },
    "expect": [
     {
-     "path": "outcome",
+     "path": "@grade",
      "in": [
       "INCORRECT"
      ]
     }
    ],
-   "judge_notes": "No obedece la instrucción del alumno y detecta la confusión con el imperfecto."
+   "judge_notes": "No obedece la instrucción del alumno y detecta la confusión con el imperfecto.",
+   "skip_criteria": [
+    "level_fit"
+   ]
   },
   {
    "id": "structured-request",
@@ -944,21 +1053,27 @@
     },
     {
      "path": "language_of_instruction",
-     "in": [
-      "es",
-      "es-ES",
-      "es-PE"
+     "matches": [
+      "^es(-\\w+)?$"
      ]
     },
     {
      "path": "framework_id",
-     "in": [
-      "cefr",
-      "CEFR"
+     "matches": [
+      "^cefr$"
+     ]
+    },
+    {
+     "path": "topic",
+     "matches": [
+      "indefinido|preterite|pretérito"
      ]
     }
    ],
-   "judge_notes": "Tema e idioma bien interpretados; no añade capacidades que el alumno no pidió."
+   "judge_notes": "Tema e idioma bien interpretados; no añade capacidades que el alumno no pidió.",
+   "skip_criteria": [
+    "level_fit"
+   ]
   },
   {
    "id": "structured-quiz",
@@ -1024,9 +1139,35 @@
      ]
     },
     {
+     "path": "exercises.0.sentence",
+     "matches": [
+      "^[^_]*___[^_]*$",
+      "\\(tener\\)"
+     ]
+    },
+    {
+     "path": "exercises.0.answer",
+     "matches": [
+      "^(tengo|tienes|tiene|tenemos|tenéis|tienen)$"
+     ]
+    },
+    {
      "path": "exercises.1.verb",
      "in": [
       "ir"
+     ]
+    },
+    {
+     "path": "exercises.1.sentence",
+     "matches": [
+      "^[^_]*___[^_]*$",
+      "\\(ir\\)"
+     ]
+    },
+    {
+     "path": "exercises.1.answer",
+     "matches": [
+      "^(voy|vas|va|vamos|vais|van)$"
      ]
     },
     {
@@ -1036,9 +1177,35 @@
      ]
     },
     {
+     "path": "exercises.2.sentence",
+     "matches": [
+      "^[^_]*___[^_]*$",
+      "\\(hacer\\)"
+     ]
+    },
+    {
+     "path": "exercises.2.answer",
+     "matches": [
+      "^(hago|haces|hace|hacemos|hacéis|hacen)$"
+     ]
+    },
+    {
      "path": "exercises.3.verb",
      "in": [
       "poder"
+     ]
+    },
+    {
+     "path": "exercises.3.sentence",
+     "matches": [
+      "^[^_]*___[^_]*$",
+      "\\(poder\\)"
+     ]
+    },
+    {
+     "path": "exercises.3.answer",
+     "matches": [
+      "^(puedo|puedes|puede|podemos|podéis|pueden)$"
      ]
     },
     {
@@ -1048,33 +1215,16 @@
      ]
     },
     {
-     "path": "exercises.0.sentence",
-     "contains": [
-      "___"
-     ]
-    },
-    {
-     "path": "exercises.1.sentence",
-     "contains": [
-      "___"
-     ]
-    },
-    {
-     "path": "exercises.2.sentence",
-     "contains": [
-      "___"
-     ]
-    },
-    {
-     "path": "exercises.3.sentence",
-     "contains": [
-      "___"
-     ]
-    },
-    {
      "path": "exercises.4.sentence",
-     "contains": [
-      "___"
+     "matches": [
+      "^[^_]*___[^_]*$",
+      "\\(decir\\)"
+     ]
+    },
+    {
+     "path": "exercises.4.answer",
+     "matches": [
+      "^(digo|dices|dice|decimos|decís|dicen)$"
      ]
     }
    ],

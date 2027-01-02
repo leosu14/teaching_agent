@@ -80,11 +80,34 @@ def test_a_good_answer_passes_the_automatic_checks(task_id) -> None:
         "accepted": True, "rejected_because": None, "failures": []}
 
 
+@pytest.mark.parametrize(("text", "right"), [
+    ("Si hubiese sabido esto, hubiera cambiado", True), ("Si yo habría sabido esto, hubiera cambiado", False)])
+@pytest.mark.parametrize(("verb", "verb_right"), [("salga", True), ("saliese", True), ("salir", False)])
+def test_every_correct_version_of_the_b2_text_passes(text, right, verb, verb_right) -> None:
+    fixed = (f"Me sorprende que la gente cene tan tarde. {text} antes. Me recomendó que {verb} más, pero depende del "
+             "trabajo que tengo.")
+    failures = bench.failed_expectations({"corrected_text": fixed}, BY_ID["writing-b2"].expect)
+    assert (not failures) == (right and verb_right)
+
+
+@pytest.mark.parametrize(("task_id", "scores", "confidence", "right"), [
+    ("evaluation-paraphrase", (1, 1), 0.9, True), ("evaluation-paraphrase", (0.5, 0.5), 0.9, False),
+    ("evaluation-partial", (0, 0), 0.9, False), ("evaluation-wrong", (0, 0), 0.9, True),
+    ("evaluation-wrong", (0, 0), 0.1, False)])
+def test_grading_tasks_check_the_grade_the_application_would_give(task_id, scores, confidence, right) -> None:
+    answer = {"score": sum(scores) / 2, "outcome": BY_ID[task_id].expect[0]["in"][0], "confidence": confidence,
+              "criterion_results": [{"criterion_id": c, "score": s} for c, s in zip(("completed", "moment"), scores)]}
+    checked = bench.check_answer(BY_ID[task_id], json.dumps(answer))
+    assert (checked["accepted"] and not checked["failures"]) == right
+
+
 def test_wrong_and_unacceptable_answers_are_told_apart() -> None:
     wrong = {**GOOD["reading-answers"], "q1": {"answer": "a", "evidence": ""}}
     checked = bench.check_answer(BY_ID["reading-answers"], json.dumps(wrong))
     assert checked["accepted"] and checked["failures"] == ["q1.answer: 'a' is not one of ['b']"]
-    revealing = {**GOOD["tutoring-hint"], "response": "La respuesta es «era»."}  # the application's own rule
+    way = "De esta manera: la respuesta correcta es «jugué»."  # words inside words do not count
+    assert bench.failed_expectations({"response": way}, BY_ID["tutoring-feedback"].expect)
+    revealing = {**GOOD["tutoring-hint"], "response": "La respuesta es «jugaba»."}  # the application's own rule
     checked = bench.check_answer(BY_ID["tutoring-hint"], json.dumps(revealing))
     assert not checked["accepted"] and "must not reveal" in checked["rejected_because"]
     assert not bench.check_answer(BY_ID["structured-quiz"], "no JSON")["accepted"]
@@ -93,7 +116,7 @@ def test_wrong_and_unacceptable_answers_are_told_apart() -> None:
 
 @pytest.mark.parametrize(("overrides", "problem"), [
     ({"approve": None}, "is paid"), ({"approve": "yes"}, "is paid"), ({"max_cost": None}, "--max-cost"),
-    ({"max_cost": 0.4}, "--max-cost"), ({"max_cost": float("nan")}, "--max-cost"),
+    ({"max_cost": 0.4}, "--max-cost"), ({"max_cost": float("nan")}, "--max-cost"), ({"max_cost": float("inf")}, "--max-cost"),
     ({"models": ("gpt-5-mini",)}, "was shut down")])
 def test_a_paid_run_needs_every_condition(monkeypatch, overrides, problem) -> None:
     monkeypatch.delenv("CI", raising=False)
@@ -129,7 +152,9 @@ def test_the_cap_stops_before_a_call_that_could_pass_it_and_failures_are_charged
         asyncio.run(bench.run([task], (LUNA,), 3, ROUTING, stub, reserved * 2.5, tmp_path))
     saved = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert len(stub.requests) == len(saved) == 2
-    assert all(r["cost_usd"] == reserved and not r["accepted"] for r in saved)
+    assert all(r["cost_usd"] == reserved and r["outage"] and not r["accepted"] for r in saved)
+    row = bench.summarize(saved, {}, [LUNA])[LUNA]
+    assert row["outages"] == 2 and bench.verdict(row, row)[0].startswith("inconclusive")
 
 
 def test_scoring_is_blind_and_the_report_needs_every_score(tmp_path) -> None:
@@ -140,14 +165,14 @@ def test_scoring_is_blind_and_the_report_needs_every_score(tmp_path) -> None:
     page = (tmp_path / "blind.md").read_text(encoding="utf-8")
     assert OLD not in page and LUNA not in page and page.count("### reading-answers/") == 4
     with pytest.raises(SystemExit, match="not fully scored"):
-        bench.read_scores(tmp_path, CRITERIA)
+        bench.read_scores(tmp_path, CRITERIA, tasks)
     key = json.loads((tmp_path / "key.json").read_text(encoding="utf-8"))
-    with (tmp_path / "scores.csv").open("w", newline="", encoding="utf-8") as fh:
-        sheet = csv.writer(fh)
+    with (tmp_path / "scores.csv").open("w", newline="", encoding="utf-8-sig") as fh:
+        sheet = csv.writer(fh, delimiter=";")  # as a Spanish spreadsheet saves it
         sheet.writerow(["item", *CRITERIA, "comment"])
         for item, model in key.items():
-            sheet.writerow([item, *[4 if model == OLD else 2] * len(CRITERIA), ""])
-    summary = bench.summarize(results, bench.read_scores(tmp_path, CRITERIA), list(bench.MODELS))
+            sheet.writerow([item, *["-" if c == "level_fit" else "4,0" if model == OLD else "2" for c in CRITERIA], ""])
+    summary = bench.summarize(results, bench.read_scores(tmp_path, CRITERIA, tasks), list(bench.MODELS))
     assert summary[OLD]["mean_score"] == 4 and summary[LUNA]["serious_errors"] == 2
     assert summary[LUNA]["cost_usd"] < summary[OLD]["cost_usd"]
     assert bench.verdict(summary[OLD], summary[OLD]) == []

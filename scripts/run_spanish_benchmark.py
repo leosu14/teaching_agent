@@ -13,7 +13,7 @@ Agent tasks use the application's own prompts, schemas and checks; the others us
 models get the same text and limits, and the request parameters config/routing.toml sets for them. The run writes:
   results.json  every answer with its model, tokens, cost, latency and automatic checks
   blind.md      the answers as A and B in a random order, without model names, for a person to score
-  scores.csv    the scores to fill in, 1 to 5 per criterion
+  scores.csv    the scores to fill in, 1 to 5 per criterion ("-" where a criterion does not apply)
   key.json      which model A and B are: open it only after scoring
 """
 
@@ -23,8 +23,10 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import os
 import random
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -41,14 +43,16 @@ from app.agents.assessment.agent import SemanticGraderAgent  # noqa: E402
 from app.agents.base import Agent  # noqa: E402
 from app.agents.interpreter.agent import RequestInterpreterAgent  # noqa: E402
 from app.agents.teaching.agent import TeachingSessionAgent  # noqa: E402
+from app.assessment import classification, rubric as rubrics  # noqa: E402
 from app.config.providers import ProviderSettings  # noqa: E402
 from app.config.routing import RoutingConfig, RoutingTarget, load_routing  # noqa: E402
-from app.providers.core.errors import ProviderError  # noqa: E402
+from app.providers.core.errors import ProviderError, ProviderResponseError  # noqa: E402
 from app.providers.core.http import HttpClient  # noqa: E402
 from app.providers.llm.base import LLMMessage, LLMProvider, LLMRequest  # noqa: E402
 from app.providers.llm.openai_compatible import OpenAICompatibleLLMProvider  # noqa: E402
-from app.providers.llm.structured import parse_structured  # noqa: E402
+from app.providers.llm.structured import extract_json, parse_structured  # noqa: E402
 from app.providers.managed import CHARS_PER_TOKEN, llm_estimate, pricing_model  # noqa: E402
+from app.schemas.assessment import AssessmentConfig, SemanticGradeCandidate, SemanticGradingRequest  # noqa: E402
 from app.schemas.common import TokenUsage  # noqa: E402
 from app.schemas.lesson import InterpreterInput  # noqa: E402
 from app.schemas.teaching import GroundedAnswer  # noqa: E402
@@ -76,6 +80,7 @@ class Task:
     max_output_tokens: int
     expect: list[dict]
     judge_notes: str
+    skip_criteria: tuple[str, ...]
     output: type[BaseModel] | dict
     agent: Agent | None = None
     source: BaseModel | None = None
@@ -90,7 +95,8 @@ def load_tasks(path: Path = TASKS) -> tuple[dict, list[Task]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     tasks = []
     for t in raw["tasks"]:
-        common = {"id": t["id"], "category": t["category"], "expect": t["expect"], "judge_notes": t["judge_notes"]}
+        common = {"id": t["id"], "category": t["category"], "expect": t["expect"], "judge_notes": t["judge_notes"],
+                  "skip_criteria": tuple(t.get("skip_criteria", ()))}
         if "agent" not in t:
             tasks.append(Task(**common, system=t["system"], prompt=t["prompt"], schema=t["schema"], output=t["schema"],
                               max_output_tokens=t["max_output_tokens"]))
@@ -124,14 +130,31 @@ def failed_expectations(data: dict, expect: list[dict]) -> list[str]:
         except (KeyError, IndexError, ValueError, TypeError):
             failures.append(f"{e['path']}: missing")
             continue
-        text = str(value).casefold()
         if "in" in e and value not in e["in"]:
             failures.append(f"{e['path']}: {value!r} is not one of {e['in']}")
         if "length" in e and len(value) != e["length"]:
             failures.append(f"{e['path']}: {len(value)} items, not {e['length']}")
-        failures += [f"{e['path']}: lacks {w!r}" for w in e.get("contains", ()) if w.casefold() not in text]
-        failures += [f"{e['path']}: still has {w!r}" for w in e.get("excludes", ()) if w.casefold() in text]
+        if e.get("distinct") and len(set(value)) != len(value):
+            failures.append(f"{e['path']}: repeats an item")
+        if "in_path" in e and value not in _at(data, e["in_path"]):
+            failures.append(f"{e['path']}: {value!r} is not in {e['in_path']}")
+        failures += [f"{e['path']}: does not match {p!r}" for p in e.get("matches", ())
+                     if not re.search(p, str(value).strip(), re.IGNORECASE)]
+        failures += [f"{e['path']}: matches {p!r}" for p in e.get("excludes", ())
+                     if re.search(p, str(value).strip(), re.IGNORECASE)]
     return failures
+
+
+def final_grade(candidate: SemanticGradeCandidate, source: SemanticGradingRequest) -> str:
+    """The grade the application gives: recomputed from the criterion scores and the confidence, as the assessment
+    engine does. The model's own `outcome` is only advisory there."""
+    if candidate.insufficient_context:
+        return "UNCERTAIN"
+    config = AssessmentConfig()
+    total = rubrics.aggregate(source.rubric, {r.criterion_id: r.score for r in candidate.criterion_results})
+    return classification.classify(total.fraction, candidate.confidence, config=config, scale=source.rubric.scale,
+                                   correct_threshold=source.rubric.passing_threshold,
+                                   required_unmet=bool(total.required_unmet)).outcome.value
 
 
 def check_answer(task: Task, text: str) -> dict:
@@ -143,6 +166,8 @@ def check_answer(task: Task, text: str) -> dict:
     except ValueError as exc:  # pydantic's ValidationError and the agents' OutputRejected are ValueErrors
         return {"accepted": False, "rejected_because": str(exc)[:500], "failures": []}
     data = parsed.model_dump(mode="json") if isinstance(parsed, BaseModel) else parsed
+    if isinstance(parsed, SemanticGradeCandidate) and isinstance(task.source, SemanticGradingRequest):
+        data["@grade"] = final_grade(parsed, task.source)
     return {"accepted": True, "rejected_because": None, "failures": failed_expectations(data, task.expect)}
 
 
@@ -178,7 +203,7 @@ def live_problems(args: argparse.Namespace, settings: ProviderSettings, routing:
     problems = []
     if args.approve != APPROVAL:
         problems.append(f'a live run is paid: pass --approve "{APPROVAL}" once the run is approved')
-    if args.max_cost is None or not args.max_cost >= worst_case:  # also refuses NaN
+    if args.max_cost is None or not math.isfinite(args.max_cost) or args.max_cost < worst_case:
         problems.append(f"--max-cost must cover the worst case of every call, ${worst_case:.4f}")
     if os.environ.get("CI"):
         problems.append("a live run never starts in CI")
@@ -207,6 +232,13 @@ def model_params(models: tuple[str, ...], routing: RoutingConfig) -> dict[str, d
     return {m: {**(p.request_params if p else {}), "service_tier": "default"} for m, p in profiles.items()}
 
 
+def save(out: Path, results: list[dict]) -> None:
+    """Replace results.json in one step, ASCII only: a crash or an odd character never costs the paid answers."""
+    part = out / "results.json.part"
+    part.write_text(json.dumps(results, indent=1), encoding="utf-8")
+    part.replace(out / "results.json")
+
+
 async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing: RoutingConfig, provider: LLMProvider,
               max_cost: float, out: Path) -> list[dict]:
     """Every task on every model, one call at a time, saved after each: a stopped run keeps what was paid for."""
@@ -219,12 +251,15 @@ async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing:
                 if spent + reserved > max_cost:
                     raise SystemExit(f"stopped before {task.id} on {model}: ${spent:.4f} is charged and the next call "
                                      f"could pass ${max_cost}. The answers so far are in {out}")
-                row: dict = {"task": task.id, "category": task.category, "repeat": repeat, "model": model}
+                row: dict = {"task": task.id, "category": task.category, "repeat": repeat, "model": model,
+                             "outage": False}
                 started = time.perf_counter()
                 try:
                     answer = await provider.generate(task.request(model))
                 except ProviderError as exc:
-                    row |= {"error": str(exc)[:500], "accepted": False, "failures": [], "cost_usd": reserved}
+                    # A refusal or an unusable reply is the model's own failure; anything else says nothing about it.
+                    row |= {"error": str(exc)[:500], "accepted": False, "failures": [], "cost_usd": reserved,
+                            "outage": not isinstance(exc, ProviderResponseError)}
                 else:
                     priced = pricing_model(model, answer.model) if answer.usage.input_tokens else None
                     cost = routing.cost(model, answer.usage) if priced else reserved
@@ -234,11 +269,19 @@ async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing:
                 row["latency_s"] = round(time.perf_counter() - started, 2)
                 spent += row["cost_usd"]
                 results.append(row)
-                (out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+                save(out, results)
     return results
 
 
 # --- blind scoring ---------------------------------------------------------------------------------------------
+
+
+def _uniform(text: str) -> str:
+    """The same layout for every model: how an answer is formatted would give its author away."""
+    try:
+        return json.dumps(json.loads(extract_json(text)), ensure_ascii=False, indent=1)
+    except ValueError:
+        return text
 
 
 def write_blind(results: list[dict], tasks: list[Task], rubric: dict, models: tuple[str, ...], out: Path,
@@ -247,15 +290,17 @@ def write_blind(results: list[dict], tasks: list[Task], rubric: dict, models: tu
     answers = {(r["task"], r["repeat"], r["model"]): r for r in results}
     criteria = rubric["criteria"]
     key: dict[str, str] = {}
-    page = ["# Spanish benchmark: blind scoring", "", f"Score each answer in scores.csv. {rubric['scale']}", ""]
+    page = ["# Spanish benchmark: blind scoring", "", "Score every empty cell of scores.csv, and leave each \"-\" (the criterion does not apply). "
+            f"{rubric['scale']}", ""]
     page += [f"- **{name}**: {text}" for name, text in criteria.items()]
-    with (out / "scores.csv").open("w", newline="", encoding="utf-8") as fh:
+    with (out / "scores.csv").open("w", newline="", encoding="utf-8-sig") as fh:  # a spreadsheet then reads the accents
         sheet = csv.writer(fh)
         sheet.writerow(["item", *criteria, "comment"])
         for task_id, repeat in dict.fromkeys((r["task"], r["repeat"]) for r in results):
             task = by_id[task_id]
-            shown = (json.dumps(task.source.model_dump(mode="json", exclude_defaults=True), ensure_ascii=False,
-                                indent=1) if task.source is not None else task.prompt)
+            asked = (json.dumps(task.source.model_dump(mode="json"), ensure_ascii=False, indent=1)
+                     if task.source is not None else task.prompt)
+            shown = f"{task.system.strip()}\n\n{asked}"
             page += ["", f"## {task_id}, round {repeat}", "", f"Look for: {task.judge_notes}", "", "````", shown,
                      "````"]
             for label, model in zip("ABCDEFGH", rng.sample(models, len(models))):
@@ -264,21 +309,28 @@ def write_blind(results: list[dict], tasks: list[Task], rubric: dict, models: tu
                     continue
                 item = f"{task_id}/{repeat}/{label}"
                 key[item] = model
-                sheet.writerow([item, *[""] * (len(criteria) + 1)])
-                page += ["", f"### {item}", "", "````", row["text"], "````"]
-    (out / "blind.md").write_text("\n".join(page) + "\n", encoding="utf-8")
+                sheet.writerow([item, *["-" if c in task.skip_criteria else "" for c in criteria], ""])
+                page += ["", f"### {item}", "", "````", _uniform(row["text"]), "````"]
+    (out / "blind.md").write_text("\n".join(page) + "\n", encoding="utf-8", errors="replace")
     (out / "key.json").write_text(json.dumps(key, indent=1), encoding="utf-8")
 
 
-def read_scores(out: Path, criteria: list[str]) -> dict[str, list[dict[str, float]]]:
-    """Model -> its scored answers. Every answer must be scored on every criterion: a gap would favour a model."""
+def read_scores(out: Path, criteria: list[str], tasks: list[Task]) -> dict[str, list[dict[str, float]]]:
+    """Model -> its scored answers. Every answer must be scored on every criterion of its task: a gap would favour a
+    model. Accepts what a spreadsheet saves: commas or semicolons, decimal commas, a byte order mark."""
+    skipped = {t.id: t.skip_criteria for t in tasks}
     key = json.loads((out / "key.json").read_text(encoding="utf-8"))
     scores: dict[str, list[dict[str, float]]] = {m: [] for m in key.values()}
     seen = set()
-    with (out / "scores.csv").open(newline="", encoding="utf-8") as fh:
-        for line in csv.DictReader(fh):
+    with (out / "scores.csv").open(newline="", encoding="utf-8-sig") as fh:
+        header = fh.readline()
+        fh.seek(0)
+        for line in csv.DictReader(fh, delimiter=";" if ";" in header else ","):
+            if line["item"] in seen:
+                raise SystemExit(f"scores.csv: {line['item']} is there twice")
+            wanted = [c for c in criteria if c not in skipped[line["item"].split("/")[0]]]
             try:
-                row = {c: float(line[c]) for c in criteria}
+                row = {c: float(line[c].replace(",", ".")) for c in wanted}
             except ValueError:
                 raise SystemExit(f"scores.csv: {line['item']} is not fully scored") from None
             if not all(1 <= v <= 5 for v in row.values()):
@@ -294,13 +346,16 @@ def summarize(results: list[dict], scores: dict[str, list[dict[str, float]]], mo
     out = {}
     for model in models:
         rows = [r for r in results if r["model"] == model]
-        marks = scores[model]
+        marks = scores.get(model, [])
+        unusable = sum("error" in r and not r["outage"] for r in rows)
+        means = {c: [m[c] for m in marks if c in m] for c in dict.fromkeys(c for m in marks for c in m)}
         out[model] = {
-            "calls": len(rows), "accepted": sum(r["accepted"] for r in rows),
+            "calls": len(rows), "outages": sum(r["outage"] for r in rows),
+            "accepted": sum(r["accepted"] for r in rows),
             "accepted_and_right": sum(r["accepted"] and not r["failures"] for r in rows),
-            "mean_score": round(sum(sum(m.values()) / len(m) for m in marks) / len(marks), 2) if marks else None,
-            "by_criterion": {c: round(sum(m[c] for m in marks) / len(marks), 2) for c in marks[0]} if marks else {},
-            "serious_errors": sum(min(m["correctness"], m["accuracy"]) <= 2 for m in marks),
+            "mean_score": sum(sum(m.values()) / len(m) for m in marks) / len(marks) if marks else None,
+            "by_criterion": {c: round(sum(v) / len(v), 2) for c, v in means.items()},
+            "serious_errors": sum(min(m["correctness"], m["accuracy"]) <= 2 for m in marks) + unusable,
             "input_tokens": sum(r.get("input_tokens", 0) for r in rows),
             "output_tokens": sum(r.get("output_tokens", 0) for r in rows),
             "cost_usd": round(sum(r["cost_usd"] for r in rows), 6),
@@ -311,15 +366,15 @@ def summarize(results: list[dict], scores: dict[str, list[dict[str, float]]], mo
 def verdict(current: dict, candidate: dict) -> list[str]:
     """Why the candidate does not pass the thresholds fixed before the run (an empty list: it passes)."""
     reasons = []
-    if candidate["calls"] != current["calls"]:
-        reasons.append("the run is incomplete: the models did not get the same calls")
+    if candidate["calls"] != current["calls"] or candidate["outages"] or current["outages"]:
+        return ["inconclusive: the run stopped early, or calls failed for reasons outside the models; run it again"]
     if candidate["accepted"] < current["accepted"]:
         reasons.append("fewer answers the application accepts")
     if candidate["accepted_and_right"] < current["accepted_and_right"] - 1:
         reasons.append("more than one fewer answer passes the automatic checks")
     if candidate["mean_score"] is None or current["mean_score"] is None:
         reasons.append("a model has no scored answer")
-    elif candidate["mean_score"] < current["mean_score"] - 0.25:
+    elif candidate["mean_score"] < current["mean_score"] - 0.25 - 1e-9:
         reasons.append("the mean score is more than 0.25 lower")
     if candidate["serious_errors"] > current["serious_errors"]:
         reasons.append("more answers with a serious language or content error (2 or less)")
@@ -342,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.report is not None:
         results = json.loads((args.report / "results.json").read_text(encoding="utf-8"))
         models = list(dict.fromkeys(r["model"] for r in results))
-        summary = summarize(results, read_scores(args.report, list(rubric["criteria"])), models)
+        summary = summarize(results, read_scores(args.report, list(rubric["criteria"]), tasks), models)
         print(json.dumps(summary, indent=1))
         for model in models[1:]:
             reasons = verdict(summary[models[0]], summary[model])
@@ -369,9 +424,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     out = REPO_ROOT / "var" / "spanish-benchmark" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out.mkdir(parents=True)
-    results = asyncio.run(run(tasks, args.models, args.repeats, routing,
-                              openai_provider(settings, args.models, routing), args.max_cost, out))
-    write_blind(results, tasks, rubric, args.models, out, random.SystemRandom())
+    try:
+        asyncio.run(run(tasks, args.models, args.repeats, routing, openai_provider(settings, args.models, routing),
+                        args.max_cost, out))
+    finally:  # an interrupted run can still be read and scored
+        if (out / "results.json").exists():
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))
+            write_blind(results, tasks, rubric, args.models, out, random.SystemRandom())
     print(f"charged ${sum(r['cost_usd'] for r in results):.4f}. Score {out / 'blind.md'} in scores.csv, then run "
           f"--report {out}")
     return 0

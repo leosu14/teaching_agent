@@ -41,8 +41,8 @@ long_context_above_tokens = 272000
 long_context_input_factor = 2.0
 long_context_output_factor = 1.5
 
-# The model Luna replaces, for the Spanish comparison (scripts/run_spanish_benchmark.py). Cached input is counted at
-# the full input price. https://developers.openai.com/api/docs/models/gpt-4.1-mini, read 2027-01-01.
+# The model Luna replaces: it prices the Spanish comparison (scripts/run_spanish_benchmark.py), and any deployment on
+# this model that sets no LLM_*_PRICE_PER_MTOK. Cached input is counted at the full input price. https://developers.openai.com/api/docs/models/gpt-4.1-mini, read 2027-01-01.
 [pricing."gpt-4.1-mini"]
 input_per_mtok = 0.40
 output_per_mtok = 1.60

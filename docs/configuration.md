@@ -243,6 +243,8 @@ names, for a person to score from 1 to 5 on a fixed rubric. Luna passes when, ag
 
 - the application accepts at least as many of its answers, and at most one fewer passes the automatic checks;
 - its mean score is at most 0.25 lower;
-- it has no more answers scored 2 or less for correct Spanish or for accurate content.
+- it has no more answers scored 2 or less for correct Spanish or for accurate content, counting refusals.
+
+A run that stopped early, or had calls fail for reasons outside the models, is inconclusive.
 
 With 32 answers per model this finds clear differences, not small ones.
