@@ -112,7 +112,29 @@ function loading(text) {
     h("div", { class: "skeleton-row" }, [1, 2, 3].map(() => h("span", { class: "skeleton block" }))))];
 }
 
+// What ran out when it is not the learner's own allowance: the class's, which the teacher's workspace holds, or the
+// learner's share of it. Nothing is said about the teacher's plan or its numbers.
+function sharedOut(source) {
+  return source === "workspace" ? tr("plans.class_out") : source === "student_limit" ? tr("plans.limit_out") : null;
+}
+
+// What the API says when this month's allowance is used up, or the plan lacks something: what still works, and when it
+// starts again. A learner is never sent to buy a plan. Null for any other error.
+function planRefusal(body) {
+  const kind = body && body.error;
+  if (kind !== "PlanAllowanceExhausted" && kind !== "PlanFeatureUnavailable") return null;
+  const used = kind === "PlanAllowanceExhausted";
+  const shared = used && sharedOut(body.source); // neither shared nor with a `plan`: someone else's own allowance
+  return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
+    h("strong", {}, used ? shared || (body.plan ? label("allowance_out", body.allowance) : tr("plans.payer_out")) : tr("plans.locked", { feature: label("feature", body.feature) })),
+    used ? h("p", {}, shared ? tr("plans.own_apart") : label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) }),
+      shared && body.allowance === "lessons" ? [" ", label("class_still", "lessons")] : null) : null);
+}
+
 function errorBox(err) {
+  const refused = planRefusal(err && err.body);
+  if (refused) return refused;
+  if (err && err.body && err.body.error === "AccountDisabled") return h("div", { class: "error", role: "alert", "data-testid": "error" }, tr("error.disabled"));
   const status = err && err.status;
   const text = KNOWN_ERRORS.has(status) ? tr(`error.${status}`)
     : status ? tr("error.unexpected", { status: String(status) }) : tr("error.unreachable");
@@ -1239,6 +1261,30 @@ function stepper(cycle, compact) {
   }));
 }
 
+// What a session paused by an allowance says. The pause outlasts the month, a larger plan and the class itself, so the
+// plan as it is now decides, not the pause: what is used up and until when, or to try again.
+async function pausedTexts(cycle) {
+  const { source, at } = cycle.failure;
+  const plan = await get("/me/plan");
+  const again = tr("plans.again", { date: fmtDate(plan.period.end) });
+  const isOut = (a) => a.limit !== null && a.remaining <= 0;
+  if (!sharedOut(source)) {
+    const out = plan.allowances.filter((a) => a.key !== "speech_characters" && isOut(a));
+    return out.length ? [...out.map((a) => label("allowance_out", a.key)), again] : [tr("plans.go_on")];
+  }
+  if (new Date(at) < new Date(plan.period.start)) return [tr("plans.new_month")];
+  const goal = (await get(`${L()}/goals`)).find((g) => g.goal_id === cycle.action.goal_id);
+  const room = plan.classes.find((c) => c.learner_id === app.learnerId && goal && c.class_id === goal.metadata.class_id);
+  if (!room) return [tr("plans.maybe_room")]; // no longer in the class: not its work any more
+  if (source === "student_limit") {
+    const out = room.allowances.filter(isOut).map((a) => a.key);
+    if (!out.length) return [tr("plans.maybe_room")];
+    return [sharedOut(source), again, tr("plans.own_apart"), ...(out.includes("lessons") ? [label("class_still", "lessons")] : [])];
+  }
+  // `available` is the class's tutoring only: when that has room, its lessons may still be what ran out
+  return [...(room.available ? [tr("plans.class_was_out"), tr("plans.maybe_room")] : [sharedOut(source)]), again, tr("plans.own_apart")];
+}
+
 async function cycleBody(cycle, lessonLink) {
   const id = cycle.cycle_id;
   if (cycle.status === "RUNNING") {
@@ -1260,13 +1306,19 @@ async function cycleBody(cycle, lessonLink) {
         },
       },
     }, tr(teacher ? "cycle.check_again" : "cycle.try_again"));
+    const usedUp = !teacher && cycle.failure && cycle.failure.category === "PlanAllowanceExhausted";
+    const which = h("p", { class: "muted small" }); // once the plan is read: what is used up and until when, or that it is not any more
+    if (usedUp) {
+      pausedTexts(cycle).then((texts) => which.replaceChildren(I18N.textNode(join(" ", ...texts)))).catch(() => null);
+    }
     const message = teacher ? tr("cycle.teacher_text")
+      : usedUp ? tr("plans.paused")
       : cycle.failure && cycle.failure.message ? server(cycle.failure.message) : tr("cycle.problem");
     return h("div", { class: "card state-card", "data-testid": teacher ? "awaiting-teacher" : "blocked" },
       h("span", { class: "state-icon" }, icon(teacher ? "clock" : "alert")),
       h("h2", { text: tr(teacher ? "state.teacher" : "cycle.paused") }),
       h("p", { class: teacher ? "notice info" : "notice", text: message }),
-      teacher ? h("p", { class: "muted small" }, tr("cycle.meanwhile")) : null,
+      teacher ? h("p", { class: "muted small" }, tr("cycle.meanwhile")) : usedUp ? which : null,
       feedback, h("div", { class: "row" }, button, teacher ? h("a", { class: "button secondary", href: "#/history" }, tr("cycle.open_history")) : null));
   }
   if (cycle.status === "FAILED") {
@@ -1498,6 +1550,10 @@ async function renderLesson(lessonId) {
 async function renderProgress() {
   const show = painter();
   show(loading());
+  const usage = h("div", {}); // filled when the plan is read: the page never waits for it (404: no plans here)
+  get("/me/plan", { allow: [404] }).then((r) => {
+    if (r.status !== 404) usage.replaceChildren(h("section", { "aria-labelledby": "usage-title" }, sectionHead(tr("plans.this_month"), "usage-title"), usageCard(r.data)));
+  }).catch(() => null);
   let progress, profile, goals;
   try {
     [progress, profile, goals] = await Promise.all([get(`${L()}/progress`), get(L()), get(`${L()}/goals`)]);
@@ -1530,7 +1586,37 @@ async function renderProgress() {
       concepts(tr("progress.due"), progress.due_for_review, "due", tr("progress.due_none"), "review")),
     curricula.filter(([, c]) => c).map(([g, cur]) => h("section", { "aria-label": g.title }, sectionHead(g.title, null), pathCard(cur))),
     h("section", { "aria-labelledby": "feedback-title" }, sectionHead(tr("progress.checks_title"), "feedback-title"), checksCard(profile)),
+    usage,
     h("section", { "aria-labelledby": "data-title" }, sectionHead(tr("data.title"), "data-title"), dataCard()));
+}
+
+// One allowance or limit as a line: what is used of it, and when nothing is left, what still works.
+function allowanceItem(a, name, outBadge, still) {
+  const taken = a.used + a.reserved;
+  const out = a.limit !== null && a.remaining <= 0;
+  return h("li", { "data-testid": "usage-allowance", "data-allowance": a.key },
+    h("div", { class: "row spread" }, h("strong", {}, name), out ? h("span", { class: "badge warn" }, outBadge) : null),
+    a.limit ? meter(taken / a.limit, false, name) : null,
+    h("span", { class: "muted small" }, a.limit === null ? tr("plans.used_only", { used: taken }) : tr("plans.used", { used: taken, limit: a.limit })),
+    out ? h("p", { class: "small" }, still) : null);
+}
+
+// What is left this month (GET /me/plan), and when it starts again: the learner's own allowance, for practice they
+// start themselves, and for each class their own share of the teacher's workspace. Of the workspace itself only whether
+// it has run out is said: its plan and its numbers are the teacher's. Lessons are read, not heard, in this app, so
+// narration is left out; searches are made for a lesson, so they show only when they are what is missing.
+function usageCard(plan) {
+  const shown = plan.allowances.filter((a) => a.key !== "speech_characters" && (a.key !== "searches" || (a.limit !== null && a.remaining <= 0)));
+  const classes = plan.classes.filter((c) => c.learner_id === app.learnerId);
+  return h("div", { class: "card", "data-testid": "usage" },
+    classes.map((c) => h("section", { class: "usage-part", "aria-label": c.name, "data-testid": "usage-class" },
+      h("h3", {}, tr("plans.class_work", { name: c.name })),
+      c.available ? null : h("p", { class: "notice small", "data-testid": "class-out" }, tr("plans.class_out")),
+      h("ul", { class: "item-list" }, c.allowances.map((a) => allowanceItem(a, label("class_allowance", a.key), tr("plans.limit_reached"), label("class_still", a.key)))))),
+    classes.length > 1 ? h("p", { class: "muted small", "data-testid": "same-teacher" }, tr("plans.same_teacher")) : null,
+    h("section", { class: "usage-part", "data-testid": "usage-own" }, classes.length ? h("h3", {}, tr("plans.own_practice")) : null,
+      h("ul", { class: "item-list" }, shown.map((a) => allowanceItem(a, label("allowance", a.key), tr("plans.out"), label("learner_still", a.key))))),
+    h("p", { class: "muted small" }, tr("plans.again", { date: fmtDate(plan.period.end) })));
 }
 
 // A goal's path: its objectives in order, as steps done, current and still to come.
