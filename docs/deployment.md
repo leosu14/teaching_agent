@@ -86,7 +86,8 @@ tables of teacher review (Important item 2); `0004_class_assignments` adds the `
 `assignment_learners` tables of class assignments (Important item 3; nothing to backfill: existing goals are not
 assigned); `0005_teaching_turn_lease` adds the two nullable teaching-turn lease columns to `teaching_sessions`
 (issue #66 PR 1; nothing to backfill: no session holds a lease); `0009_identity_foundation` adds the six account
-tables, empty (no existing table is changed and nobody gets an account). `python -m app.storage.migrate`:
+tables, empty (no existing table is changed and nobody gets an account); `0010_learner_records` adds the empty table
+that gives each learner record its school (see below). `python -m app.storage.migrate`:
 
 - `upgrade`: an empty database gets the whole schema; a database at an older revision is upgraded; a database that
   an earlier version made with `create_all` (no `alembic_version` table) is adopted: the tables and the columns of
@@ -119,6 +120,37 @@ Going forward again is the normal release: `upgrade` finds the account tables an
 `--drop-empty-tables` also removes the six tables, and is refused, with nothing changed, while any of them holds a row;
 it is never needed for the rollback. `step-back` refuses to pass a revision that does not declare itself `additive`
 (all before 0009): those need a backup or a fix forward. It never touches a learning table.
+Stepping back past several revisions undoes none of their other rules: a deployment that came from before PR 111 must
+not return to that version once an assignment with a teaching language exists (see
+[PR 111](#upgrading-to-assignment-teaching-languages-pr-111)).
+
+### Assigning existing learners to schools
+
+From revision 0010 on, a learner record belongs to one school ([security](security.md#schools-are-isolated-by-learner-record)).
+A deployment whose gateway sends no tenant (`TA_GATEWAY_TENANT_CLAIM` unset) has nothing to do. One that does must
+assign the learners it already has, or they can sign in but find no data, and their teachers do not see them:
+
+1. While the old version still runs, have teachers decide the lessons waiting for their approval if any learner has
+   classes of several schools: a review in a class of a school the learner is not assigned to can no longer be decided.
+   Then stop `api` and `worker` and run `migrate`.
+2. `python -m app.services.learner_schools` counts the unassigned learners. It writes nothing without `--apply`.
+3. `--one-school --apply` assigns those whose known classes are all of one school: the classes they are in, and those
+   their lesson reviews, grade overrides and assignments name. A class they left without any of these leaves no trace,
+   so **use it only if the deployment has never had learners of a second school**.
+   `--no-class SCHOOL --apply` assigns those no class names: use it only if the deployment has only ever had that
+   school. Decide each of the others by hand: `--learner ID=SCHOOL --apply`. `--list` prints their ids, which may be
+   personal data.
+4. Start the new `api` and `worker`.
+
+An assignment is final and gives that school's teachers the learner's whole history, including work done for another
+school. Leave a learner unassigned when that would be wrong: nobody can read them then, and nothing is lost.
+
+Integrations that address `/learners/{id}` must take the id from `GET /me`: a new learner of a school has an id of its own.
+
+`step-back` undoes 0010 only while no school's learner has started since (the version before cannot find their records),
+and only while the records are all of one school or all of none (it would let a teacher read another school's work).
+Otherwise it is refused: fix forward. New learners of a second school must
+not be created while old and new versions run side by side, because the old one does not check schools.
 
 ### Identity inventory
 
@@ -563,5 +595,5 @@ shared-state rows ([Shared state](#shared-state)), and provider answers kept for
   (PR 2), and GET routes that write nothing with the required sweeper (PR 3).
 - No metrics or alerting yet; `/health` and `check` are the readiness signals.
 - The login proxy is the deployment's choice and is not part of the image.
-- **One school only.** Do not onboard a second real school: see the open cross-school gap in
-  [security](security.md#open-high-priority-learning-data-is-not-isolated-between-schools).
+- **One school until released and decided.** Do not onboard a second real school before the conditions in
+  [security](security.md#schools-are-isolated-by-learner-record) are met.

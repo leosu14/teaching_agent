@@ -546,7 +546,8 @@ function renderNoLearner() {
 function renderLearnerPicker(ids) {
   show(pageHeader(null, tr("picker.title")), h("div", { class: "card" },
     h("ul", { class: "pick-list" }, ids.map((id) => h("li", {},
-      h("button", { type: "button", class: "secondary", on: { click: () => useLearner(id) } }, id))))));
+      h("button", { type: "button", class: "secondary", on: { click: () => useLearner(id) } },
+        (app.me.sign_in_ids || {})[id] || id))))));
 }
 
 function renderOnboarding() {

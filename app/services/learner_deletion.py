@@ -14,7 +14,7 @@ refuses stays queued and the sweeper tries it again until it is done, so the del
 having to retry; the receipt says how many are still pending.
 
 Kept on purpose: the spend ledger (ids and amounts, never content), so budgets and daily caps still count what was
-spent (app/schemas/privacy.py)."""
+spent (app/schemas/privacy.py), and which school an id belongs to that the operator assigned to one."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from datetime import datetime
 
 from app.artifacts.service import ArtifactService
 from app.schemas.common import utcnow
-from app.schemas.privacy import LearnerDataDeletion
+from app.schemas.privacy import RETAINED_RECORDS, LearnerDataDeletion
 from app.storage.repositories import ObjectPurge, SqlLearnerDataRepository
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,8 @@ class LearnerDeletionService:
         # The learner id is not logged: the log line records that a deletion happened, not whose data it was.
         logger.info("learner data deleted: %d records, %d objects, %d shared objects kept, %d objects pending",
                     sum(records.values()), objects.deleted, objects.kept_shared, objects.pending)
-        return LearnerDataDeletion(learner_id=learner_id, deleted_at=self._clock(), records=records,
+        retained = [*RETAINED_RECORDS, *(["learner_records"] if self.repository.keeps_record(learner_id) else [])]
+        return LearnerDataDeletion(learner_id=learner_id, deleted_at=self._clock(), records=records, retained=retained,
                                    objects_deleted=objects.deleted, objects_kept_shared=objects.kept_shared,
                                    objects_pending=objects.pending)
 

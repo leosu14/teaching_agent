@@ -59,6 +59,7 @@ def create_task(body: CreateTask, response: Response, p: Principal = Depends(pri
     owner = a.check(body.learner_id)
     view = accepted(response, c.task_service.enqueue_task(request=body.request, learner_id=body.learner_id,
                                                           user_id=p.user_id, idempotency_key=idempotency_key))
+    a.stored(owner)
     # a retry under the same key can answer with a lesson that already ran and is held (issue #97): as GET /tasks/{id}
     return withheld(view, owner, a, c)
 

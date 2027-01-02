@@ -20,7 +20,7 @@ from app.storage.migrate import (
     upgrade,
 )
 from app.storage.orm import Base
-from tests.identity_fixtures import ACCOUNT_TABLES, NOW, T, add_existing_people, contents
+from tests.identity_fixtures import NEW_TABLES, NOW, T, add_existing_people, contents
 
 
 def url(tmp_path, name="db") -> str:
@@ -45,7 +45,7 @@ def diffs(u: str) -> list:
         engine.dispose()
 
 
-HEAD = "0009_identity_foundation"  # the newest revision: the account tables
+HEAD = "0010_learner_records"  # the newest revision: the school of each learner record
 BEFORE_ACCOUNTS = "0008_spend_idempotency_index"
 
 
@@ -319,10 +319,10 @@ def _add_account(u: str) -> None:
 def test_0009_adds_empty_tables_and_changes_no_existing_row(tmp_path) -> None:
     u = url(tmp_path)
     before = _at_0008_with_people(u)
-    assert not set(ACCOUNT_TABLES) & set(before)
+    assert not set(NEW_TABLES) & set(before)
     assert upgrade(u).after == HEAD and diffs(u) == []
     after = _contents(u)
-    assert {t: after.pop(t) for t in ACCOUNT_TABLES} == dict.fromkeys(ACCOUNT_TABLES, [])  # no account is made
+    assert {t: after.pop(t) for t in NEW_TABLES} == dict.fromkeys(NEW_TABLES, [])  # no account is made
     assert after == before
 
 
@@ -339,7 +339,7 @@ def test_stepping_back_lets_the_previous_version_start_and_keeps_the_accounts(tm
         dispose(create_db(u, "migrations"))
     assert revision(u) == BEFORE_ACCOUNTS
     after = _contents(u)
-    assert len(after["users"]) == 1 and {t: rows for t, rows in after.items() if t not in ACCOUNT_TABLES} == before
+    assert len(after["users"]) == 1 and {t: rows for t, rows in after.items() if t not in NEW_TABLES} == before
     assert upgrade(u).after == HEAD and diffs(u) == [] and _contents(u) == after
 
 
@@ -438,3 +438,55 @@ def test_the_step_back_command(tmp_path, monkeypatch, capsys) -> None:
     assert main(["step-back", "--to", BEFORE_ACCOUNTS]) == 0
     assert f"stepped back from {HEAD} to {BEFORE_ACCOUNTS}" in capsys.readouterr().out
     assert main(["step-back", "--to", BEFORE_ACCOUNTS]) == 1 and revision(u) == BEFORE_ACCOUNTS
+
+
+# --- revision 0010: the school of each learner record ----------------------------------------------------------------
+
+
+def _records(u: str, *schools: str) -> None:
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        for i, school in enumerate(schools):
+            conn.execute(T["learner_records"].insert().values(learner_id=f"l{i}", external_id=f"l{i}", tenant_id=school,
+                                                              created_at=NOW))
+    engine.dispose()
+
+
+def test_0010_cannot_be_undone_once_two_schools_have_learners(tmp_path) -> None:
+    """The version before would let a teacher of one school read a shared learner's work in the other."""
+    u = url(tmp_path)
+    upgrade(u)
+    _records(u, "school-a", "school-a")
+    step_back(u, "0009_identity_foundation")
+    upgrade(u)
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE learner_records SET tenant_id = '' WHERE learner_id = 'l1'"))
+    engine.dispose()
+    for to in ("0009_identity_foundation", BEFORE_ACCOUNTS):
+        with pytest.raises(StepBackRefused, match="more than one school"):
+            step_back(u, to)
+    assert revision(u) == HEAD and len(_contents(u)["learner_records"]) == 2
+
+
+def test_0010_cannot_be_undone_once_a_record_has_an_id_of_its_own(tmp_path) -> None:
+    """The version before would sign its learner in to an empty account."""
+    u = url(tmp_path)
+    upgrade(u)
+    _records(u, "school-a")
+    engine = create_engine(u)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE learner_records SET external_id = 'ana'"))
+    engine.dispose()
+    with pytest.raises(StepBackRefused, match="cannot find"):
+        step_back(u, "0009_identity_foundation")
+    assert revision(u) == HEAD
+
+
+def test_0010_is_dropped_only_while_empty(tmp_path) -> None:
+    u = url(tmp_path)
+    upgrade(u)
+    _records(u, "school-a")
+    with pytest.raises(StepBackRefused, match="holds data"):
+        step_back(u, "0009_identity_foundation", drop_empty_tables=True)
+    assert len(_contents(u)["learner_records"]) == 1

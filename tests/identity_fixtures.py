@@ -13,6 +13,7 @@ from app.storage.orm import Base
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 ACCOUNT_TABLES = ("users", "user_identities", "user_roles", "teacher_profiles", "student_profiles",
                   "user_preferences")
+NEW_TABLES = (*ACCOUNT_TABLES, "learner_records")  # since revision 0008, which the tests start from
 T = Base.metadata.tables
 
 

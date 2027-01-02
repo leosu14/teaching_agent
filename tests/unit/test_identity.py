@@ -206,7 +206,8 @@ def test_accounts_change_no_request_and_requests_make_no_account(container) -> N
     container.identity.grant_role(user.user_id, PlatformRole.TEACHER)
     container.identity.disable(user.user_id)
     with client_for(container, "ana", user_id=user.user_id) as c:  # the principal decides: no role, not disabled
-        assert c.get("/me").json() == {"user_id": user.user_id, "learner_ids": ["ana"], "roles": []}
+        assert c.get("/me").json() == {"user_id": user.user_id, "learner_ids": ["ana"], "roles": [],
+                                        "sign_in_ids": {"ana": "ana"}}
         assert c.post("/classes", json={"name": "x"}).status_code == 403
         assert c.put("/learners/ana", json={"display_name": "Ana", "preferences": {}}).status_code == 200
         assert c.delete("/learners/ana").status_code == 200  # learning data only: the account stays

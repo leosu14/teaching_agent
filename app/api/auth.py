@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -33,6 +34,7 @@ from app.observability.redaction import register_secret
 AUTHOR = "author"  # may register assessment items (with their answer keys and rubrics) on lessons in scope
 TEACHER = "teacher"  # may create classes and read (never change) the data of the learners on their rosters
 ROLES = frozenset({AUTHOR, TEACHER})
+MAX_ID = 128  # what the columns that store these ids hold
 
 
 @dataclass(frozen=True)
@@ -40,16 +42,24 @@ class Principal:
     """An authenticated caller. `learner_ids` is the learner scope: the learners whose data this caller may read and
     change (a learner has their own id; a guardian may have several). A `teacher` also reads, but never changes, the
     learners on the rosters of their classes (app/api/authorization.py); the gateway does not list those. Nothing
-    outside the two exists for them."""
+    outside the two exists for them.
+
+    An authenticator lists the learner ids of the sign-in; the authorization boundary replaces them with the caller's
+    records in their own school, and keeps in `external_ids` which id each record came from."""
 
     user_id: str
     learner_ids: frozenset[str] = field(default_factory=frozenset)
     roles: frozenset[str] = field(default_factory=frozenset)
     tenant_id: str | None = None
+    external_ids: Mapping[str, str] = field(default_factory=dict, compare=False)
 
     def __post_init__(self) -> None:
         if not self.user_id:
             raise ValueError("a principal needs a user id")
+        if self.tenant_id == "":
+            raise ValueError("a tenant id cannot be empty; leave it out for no tenant")
+        if any(len(i) > MAX_ID for i in (self.user_id, self.tenant_id or "", *self.learner_ids)):
+            raise ValueError(f"an id is longer than {MAX_ID} characters")
         if unknown := self.roles - ROLES:
             raise ValueError(f"unknown roles: {sorted(unknown)}")
 

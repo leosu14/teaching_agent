@@ -273,3 +273,10 @@ def test_learner_profile_view_drops_the_answers_it_was_graded_against() -> None:
     assert "hablé" not in json.dumps(view, ensure_ascii=False)
     assert view["mistakes"][0]["answer"] == "hablaba" and view["assessments"][0]["evaluations"][0]["correct"] is False
     assert profile.mistakes[0].expected == "hablé"  # the stored profile keeps it
+
+
+@pytest.mark.parametrize("ids", [{"user_id": "u" * 129}, {"user_id": "u", "tenant_id": "t" * 129},
+                                 {"user_id": "u", "learner_ids": frozenset({"l" * 129})}])
+def test_an_id_too_long_to_store_is_refused(ids) -> None:
+    with pytest.raises(ValueError, match="longer than 128"):
+        Principal(**ids)

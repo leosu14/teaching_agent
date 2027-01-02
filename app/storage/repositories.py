@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import String, and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -26,6 +26,7 @@ from app.schemas.assessment import (
     AttemptExists,
     AttemptOutcome,
     ItemConflict,
+    rubric_key,
 )
 from app.schemas.assignment import AssignmentLearner, ClassAssignment, MaterializedState
 from app.schemas.classroom import ClassMember, Classroom
@@ -85,6 +86,7 @@ from app.schemas.teaching import (
     TurnLease,
     TurnLeaseLost,
 )
+from app.storage.learner_records import deletion_lock_key, keeps_school, of_class_school
 from app.storage.orm import (
     ObjectDeletionRow,
     ObjectHoldRow,
@@ -103,6 +105,7 @@ from app.storage.orm import (
     CurriculumRow,
     CurriculumVersionRow,
     EventRow,
+    LearnerRecordRow,
     LearnerRow,
     LearningEventRow,
     LearningEvidenceRow,
@@ -184,17 +187,13 @@ def _guard(s: Session) -> None:
         raise LearnerDataGone()
 
 
-def _deletion_lock_key(learner_id: str) -> str:
-    return f"learner-data-deletion:{learner_id}"
-
-
 def _guard_lock(s: Session) -> None:
     """The learner's deletion lock, shared, for a write made for them (PostgreSQL; a no-op without a guard). Taken
     again in the same transaction it is simply held twice, until the commit."""
     guard = learner_guard()
     if guard is not None and s.get_bind().dialect.name == "postgresql":
         s.execute(text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
-                  {"key": _deletion_lock_key(guard.learner_id)})
+                  {"key": deletion_lock_key(guard.learner_id)})
 
 
 # The event-order lock's key: the two-key form of PostgreSQL's advisory locks, a key space apart from the one-key
@@ -1079,12 +1078,13 @@ class SqlAssessmentRepository:
                              .order_by(AssessmentItemRow.item_id))
             return [AssessmentItem.model_validate_json(r.body) for r in rows]
 
-    def save_rubric(self, rubric: AssessmentRubric) -> bool:
-        return self._save(AssessmentRubricRow, rubric.rubric_id, rubric, rubric_id=rubric.rubric_id)
+    def save_rubric(self, rubric: AssessmentRubric, school: str = "") -> bool:
+        key = rubric_key(rubric.rubric_id, school)
+        return self._save(AssessmentRubricRow, key, rubric, rubric_id=key)
 
-    def rubric(self, rubric_id: str) -> AssessmentRubric | None:
+    def rubric(self, rubric_id: str, school: str = "") -> AssessmentRubric | None:
         with self._sessions() as s:
-            row = s.get(AssessmentRubricRow, rubric_id)
+            row = s.get(AssessmentRubricRow, rubric_key(rubric_id, school))
             return AssessmentRubric.model_validate_json(row.body) if row else None
 
     def add_attempt(self, attempt: AssessmentAttempt, grade: AssessmentGrade,
@@ -1750,7 +1750,11 @@ class SqlClassRepository:
     """Classes and their rosters. A join reads the class by its code under a row lock and inserts the membership in
     the same transaction, so a join never lands after a rotation that retired the code it used (PostgreSQL: the
     rotation's UPDATE waits for the lock; SQLite serializes writers). The roster's primary key makes a join
-    idempotent, also when two joins race."""
+    idempotent, also when two joins race.
+
+    School isolation: a membership counts only when the learner record belongs to the class's school
+    (`of_class_school`), in every roster read here. Rosters from before learner records can hold others; those give
+    nobody access."""
 
     def __init__(self, sessions: sessionmaker[Session]) -> None:
         self._sessions = sessions
@@ -1788,7 +1792,8 @@ class SqlClassRepository:
         require approval (None when none does)."""
         with self._sessions() as s:
             return s.scalars(select(ClassMemberRow.class_id).join(ClassRow, ClassRow.class_id == ClassMemberRow.class_id)
-                             .where(ClassMemberRow.learner_id == learner_id, ClassRow.lesson_approval.is_(True))
+                             .where(ClassMemberRow.learner_id == learner_id, ClassRow.lesson_approval.is_(True),
+                                    of_class_school(ClassMemberRow.learner_id, ClassRow.tenant_id))
                              .order_by(ClassMemberRow.joined_at, ClassMemberRow.class_id).limit(1)).first()
 
     def join(self, join_code_hash: str, learner_id: str, at: datetime,
@@ -1802,6 +1807,8 @@ class SqlClassRepository:
                 if row is None:
                     return None
                 _guard(s)
+                if not s.scalar(select(of_class_school(literal(learner_id), literal(row.tenant_id, String)))):
+                    return None  # a record of another school never goes on this class's roster
                 classroom = self._class(row)
                 existing = s.get(ClassMemberRow, (row.class_id, learner_id))
                 if existing is not None:
@@ -1838,30 +1845,36 @@ class SqlClassRepository:
 
     def members(self, class_id: str) -> list[ClassMember]:
         with self._sessions() as s:
-            rows = s.scalars(select(ClassMemberRow).where(ClassMemberRow.class_id == class_id)
+            rows = s.scalars(select(ClassMemberRow).join(ClassRow, ClassRow.class_id == ClassMemberRow.class_id)
+                             .where(ClassMemberRow.class_id == class_id,
+                                    of_class_school(ClassMemberRow.learner_id, ClassRow.tenant_id))
                              .order_by(ClassMemberRow.joined_at, ClassMemberRow.learner_id))
             return [self._member(r) for r in rows]
 
     def member(self, class_id: str, learner_id: str) -> ClassMember | None:
         with self._sessions() as s:
-            row = s.get(ClassMemberRow, (class_id, learner_id))
+            row = s.scalars(select(ClassMemberRow).join(ClassRow, ClassRow.class_id == ClassMemberRow.class_id)
+                            .where(ClassMemberRow.class_id == class_id, ClassMemberRow.learner_id == learner_id,
+                                   of_class_school(ClassMemberRow.learner_id, ClassRow.tenant_id))).first()
             return self._member(row) if row is not None else None
 
     def enrollments(self, learner_id: str) -> list[tuple[Classroom, ClassMember]]:
         with self._sessions() as s:
             rows = s.execute(select(ClassRow, ClassMemberRow).join(ClassMemberRow,
                                                                    ClassMemberRow.class_id == ClassRow.class_id)
-                             .where(ClassMemberRow.learner_id == learner_id)
+                             .where(ClassMemberRow.learner_id == learner_id,
+                                    of_class_school(ClassMemberRow.learner_id, ClassRow.tenant_id))
                              .order_by(ClassMemberRow.joined_at, ClassRow.class_id))
             return [(self._class(c), self._member(m)) for c, m in rows]
 
     def teaches(self, teacher_id: str, tenant_id: str | None, learner_id: str) -> bool:
-        """Whether `learner_id` is on the roster of a class of this teacher, in this tenant."""
+        """Whether `learner_id` is on the roster of a class of this teacher, in this tenant, and is a record of it."""
         with self._sessions() as s:
             found = s.execute(select(ClassMemberRow.class_id).join(ClassRow,
                                                                    ClassRow.class_id == ClassMemberRow.class_id)
                               .where(ClassMemberRow.learner_id == learner_id, ClassRow.teacher_id == teacher_id,
-                                     _tenant_is(tenant_id)).limit(1)).first()
+                                     _tenant_is(tenant_id),
+                                     of_class_school(ClassMemberRow.learner_id, ClassRow.tenant_id)).limit(1)).first()
             return found is not None
 
     @staticmethod
@@ -2134,6 +2147,7 @@ ERASED_TABLES = (
     "interaction_evidence", "teaching_requests", "teaching_outbox", "assessment_items", "assessment_attempts",
     "assessment_grades", "learning_cycles", "learning_cycle_slots", "learning_cycle_requests", "class_members",
     "object_holds", "lesson_releases", "grade_overrides", "assignment_learners", "research_cache",
+    "learner_records",
 )
 # Not learner data, or kept on purpose: classes, their assignments (which name no learner) and rubrics belong to
 # teachers and authors; the spend ledger holds ids
@@ -2299,6 +2313,9 @@ class SqlLearnerDataRepository:
                                     (GradeOverrideRow, "grade_overrides"), (AssignmentLearnerRow, "assignment_learners"),
                                     (ResearchCacheRow, "research_cache"), (LearnerRow, "learners")):
                 run(table, delete(row_type).where(row_type.learner_id == learner_id))
+            # Which school an assigned id belongs to outlives its data, so that no other sign-in can come to own it.
+            run("learner_records", delete(LearnerRecordRow).where(LearnerRecordRow.learner_id == learner_id,
+                                                                  ~keeps_school()))
             now = self._clock()
             queued = []
             for uri, content_hash in uris.items():  # deleted after the commit, once nothing points at them
@@ -2363,6 +2380,12 @@ class SqlLearnerDataRepository:
                     row.next_attempt_at = self._clock() + _retry_wait(row.attempts)
             return "pending"
 
+    def keeps_record(self, learner_id: str) -> bool:
+        """Whether a deletion leaves which school the id belongs to (an id the operator assigned)."""
+        with self._sessions() as s:
+            return s.scalar(select(LearnerRecordRow.learner_id).where(LearnerRecordRow.learner_id == learner_id,
+                                                                      keeps_school())) is not None
+
     def holds_data(self, learner_id: str) -> bool:
         """Whether any row of `ERASED_TABLES` is still the learner's (tests and the deletion's own check)."""
         with self._sessions() as s:
@@ -2372,6 +2395,9 @@ class SqlLearnerDataRepository:
             direct = (LearnerRow, LearningEvidenceRow, LearningEventRow, ClassMemberRow, LearningCycleSlotRow,
                       AssignmentLearnerRow, ResearchCacheRow)
             if any(s.scalar(select(func.count()).select_from(r).where(r.learner_id == learner_id)) for r in direct):
+                return True
+            if s.scalar(select(func.count()).select_from(LearnerRecordRow).where(
+                    LearnerRecordRow.learner_id == learner_id, ~keeps_school())):
                 return True
             return any(s.scalar(select(func.count()).select_from(EventRow)
                                 .where(EventRow.body.like(pattern, escape="\\")))
@@ -2391,7 +2417,7 @@ class SqlLearnerDataRepository:
             s.execute(update(LearnerRow).where(LearnerRow.learner_id == learner_id).values(version=LearnerRow.version))
         elif dialect == "postgresql":
             s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                      {"key": _deletion_lock_key(learner_id)})
+                      {"key": deletion_lock_key(learner_id)})
         s.execute(select(TaskRow.task_id).where(TaskRow.learner_id == learner_id).order_by(TaskRow.task_id)
                   .with_for_update())
         s.execute(select(LearnerRow.learner_id).where(LearnerRow.learner_id == learner_id).with_for_update())

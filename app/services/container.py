@@ -108,6 +108,7 @@ from app.services.class_dashboard import ClassDashboardService
 from app.services.assignments import AssignmentService
 from app.services.classes import ClassService
 from app.services.curriculum import CurriculumService
+from app.services.learner_schools import LearnerRecordService
 from app.services.learners import LearnerService
 from app.services.artifact_content import ArtifactContentService
 from app.services.identity import IdentityService
@@ -127,6 +128,7 @@ from app.services.learning_cycles import LearningCycleService
 from app.services.teaching import TeachingSessionService
 from app.storage.db import STORE_OUTAGES, create_db, dispose
 from app.storage.identity import SqlIdentityRepository
+from app.storage.learner_records import SqlLearnerRecordRepository
 from app.storage.object_store import FilesystemObjectStore
 from app.providers.storage.s3 import S3ObjectStore
 from app.storage.repositories import (
@@ -454,6 +456,7 @@ class Container:
     artifact_content: ArtifactContentService
     lesson_reading: LessonReadingService  # the learner-safe text of a lesson (the student app's lesson player)
     learner_deletion: LearnerDeletionService  # deletes everything stored about a learner (MVP item 9)
+    learner_records: LearnerRecordService  # which school each learner record belongs to
     identity: IdentityService  # accounts (no route or access check uses them yet)
     courses: list[CourseSummary]  # the courses TA_COURSES loads (empty: the fixture knowledge base)
     catalog: CatalogService
@@ -685,6 +688,7 @@ def build_container(
                                 store_errors=STORE_OUTAGES)
     jobs = SqlTaskJobRepository(sessions, clock)
     learner_repo = SqlLearnerRepository(sessions, clock)
+    learner_record_repo = SqlLearnerRecordRepository(sessions, clock)
     class_repo = SqlClassRepository(sessions)
     lesson_releases = LessonReleaseService(SqlLessonReleaseRepository(sessions), class_repo, task_repo, artifacts,
                                            memory, events, clock)
@@ -710,7 +714,7 @@ def build_container(
         SqlAssessmentRepository(sessions, clock), AgentSemanticGrader(agents, tools, router, events), artifacts=artifacts,
         memory=memory, knowledge=RetrieverKnowledgeBase(retriever), curriculum=curriculum_service,
         tasks=task_service, events=events, config=assessment_config, spend=spend, budgets=budgets,
-        overrides=grade_overrides)
+        overrides=grade_overrides, school_of=learner_record_repo.school)
     assessment_port.bind(assessment_service)
     teaching_service = TeachingSessionService(
         SqlTeachingRepository(sessions, clock), TeachingRuntime(agents, tools, router, events), artifacts=artifacts,
@@ -765,6 +769,7 @@ def build_container(
         lesson_reading=LessonReadingService(artifacts=artifacts, tasks=task_service, teaching=teaching_service,
                                             assessment=assessment_service, content=artifact_content),
         learner_deletion=learner_deletion,
+        learner_records=LearnerRecordService(learner_record_repo),
         identity=IdentityService(SqlIdentityRepository(sessions), clock),
         courses=courses,
         catalog=CatalogService(agents, registry, router, planner, frameworks, providers.registry, providers.selector),

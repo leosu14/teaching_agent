@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from app.learner.memory import UnknownLearner
 from app.schemas.learner import LearnerProfileInput
+from app.storage.learner_records import SqlLearnerRecordRepository
 from app.services.classes import ClassNotFound
 
 
@@ -34,6 +35,11 @@ def test_a_learner_joins_with_the_code_and_the_teacher_then_teaches_them(classes
     assert [m.learner_id for m in view.learners] == ["a"]
 
 
+def of_school(classes, learner_id: str, tenant_id: str) -> None:
+    """Record the school of an existing learner, as the operator does."""
+    SqlLearnerRecordRepository(classes.repository._sessions).assign({learner_id: tenant_id})
+
+
 def test_wrong_retired_and_foreign_tenant_codes_are_not_found(classes) -> None:
     made = classes.create(teacher_id="t1", tenant_id=None, name="Mine")
     with pytest.raises(ClassNotFound):
@@ -47,6 +53,9 @@ def test_wrong_retired_and_foreign_tenant_codes_are_not_found(classes) -> None:
         classes.join("b", elsewhere.join_code, tenant_id=None)
     with pytest.raises(ClassNotFound):
         classes.join("b", elsewhere.join_code, tenant_id="school-c")
+    with pytest.raises(ClassNotFound):  # a personal record never goes on a school's roster
+        classes.join("b", elsewhere.join_code, tenant_id="school-b")
+    of_school(classes, "b", "school-b")
     classes.join("b", elsewhere.join_code, tenant_id="school-b")
     assert classes.teaches(teacher_id="t1", tenant_id="school-b", learner_id="b")
     assert not classes.teaches(teacher_id="t1", tenant_id=None, learner_id="b")

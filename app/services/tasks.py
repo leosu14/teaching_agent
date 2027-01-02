@@ -18,6 +18,7 @@ from app.runtime.workflows.lesson_evaluation import WORKFLOW_ID as EVALUATION_WO
 from app.runtime.workflows.lesson_generation import WORKFLOW_ID as LESSON_WORKFLOW
 from app.schemas.artifact import Artifact
 from app.schemas.common import new_id
+from app.schemas.learner_record import is_derived
 from app.schemas.lease import learner_writes
 from app.schemas.events import Event
 from app.schemas.job import JobConflict, JobKind, TaskJob
@@ -69,7 +70,9 @@ class TaskService:
                       idempotency_key: str | None) -> tuple[Task, TaskJob | None]:
         task_id = None
         if idempotency_key is not None:
-            digest = hashlib.sha256(json.dumps(["task", user_id, idempotency_key]).encode()).hexdigest()
+            # A school's record has keys of its own: one account repeating a key in another school names another task.
+            scope = ["task", user_id, idempotency_key] + ([learner_id] if is_derived(learner_id) else [])
+            digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
             task_id = f"task_{digest[:24]}"
         existed = task_id is not None and self._exists(task_id)
         task_id = task_id or new_id("task")
