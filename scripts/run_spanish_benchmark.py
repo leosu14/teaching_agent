@@ -1,0 +1,381 @@
+"""Compare text models on fixed Spanish teaching tasks (fixtures/benchmark_es/tasks.json).
+
+    python scripts/run_spanish_benchmark.py                       # the plan and its cost: no network, no key needed
+    python scripts/run_spanish_benchmark.py --live --max-cost 0.25 --approve "APPROVE PAID SPANISH BENCHMARK"
+    python scripts/run_spanish_benchmark.py --report var/spanish-benchmark/<run>      # after scoring blind.md
+
+A live run is paid, and starts only with the exact approval phrase, a cap that covers the worst case of every call,
+TEACHING_AGENT_MODE=production and OPENAI_API_KEY; never in CI. Each call is sent once: no retries, so the cap holds
+and a model's first answer is what is compared. Every call reserves its highest cost first, and a failed one is
+charged that reservation.
+
+Agent tasks use the application's own prompts, schemas and checks; the others use the fixed prompts in the file. Both
+models get the same text and limits, and the request parameters config/routing.toml sets for them. The run writes:
+  results.json  every answer with its model, tokens, cost, latency and automatic checks
+  blind.md      the answers as A and B in a random order, without model names, for a person to score
+  scores.csv    the scores to fill in, 1 to 5 per criterion
+  key.json      which model A and B are: open it only after scoring
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import random
+import sys
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from app.agents.assessment.agent import SemanticGraderAgent  # noqa: E402
+from app.agents.base import Agent  # noqa: E402
+from app.agents.interpreter.agent import RequestInterpreterAgent  # noqa: E402
+from app.agents.teaching.agent import TeachingSessionAgent  # noqa: E402
+from app.config.providers import ProviderSettings  # noqa: E402
+from app.config.routing import RoutingConfig, RoutingTarget, load_routing  # noqa: E402
+from app.providers.core.errors import ProviderError  # noqa: E402
+from app.providers.core.http import HttpClient  # noqa: E402
+from app.providers.llm.base import LLMMessage, LLMProvider, LLMRequest  # noqa: E402
+from app.providers.llm.openai_compatible import OpenAICompatibleLLMProvider  # noqa: E402
+from app.providers.llm.structured import parse_structured  # noqa: E402
+from app.providers.managed import CHARS_PER_TOKEN, llm_estimate, pricing_model  # noqa: E402
+from app.schemas.common import TokenUsage  # noqa: E402
+from app.schemas.lesson import InterpreterInput  # noqa: E402
+from app.schemas.teaching import GroundedAnswer  # noqa: E402
+
+TASKS = REPO_ROOT / "fixtures" / "benchmark_es" / "tasks.json"
+ROUTING = REPO_ROOT / "config" / "routing.toml"
+OPENAI = "https://api.openai.com/v1"  # fixed: the prices and shutdown dates are OpenAI's own
+MODELS = ("gpt-4.1-mini", "gpt-6-luna")  # the current model first, then the candidate
+APPROVAL = "APPROVE PAID SPANISH BENCHMARK"
+REPEATS = 2
+EXPECTED_OUTPUT_TOKENS = 500  # an assumption, for the expected cost only; the cap uses the worst case
+AGENTS: dict[str, type[Agent]] = {"teaching_session": TeachingSessionAgent, "semantic_grader": SemanticGraderAgent,
+                                  "request_interpreter": RequestInterpreterAgent}
+
+
+@dataclass(frozen=True)
+class Task:
+    """One task, ready to send: the same for every model."""
+
+    id: str
+    category: str
+    system: str
+    prompt: str
+    schema: dict
+    max_output_tokens: int
+    expect: list[dict]
+    judge_notes: str
+    output: type[BaseModel] | dict
+    agent: Agent | None = None
+    source: BaseModel | None = None
+
+    def request(self, model: str) -> LLMRequest:
+        return LLMRequest(model=model, system=self.system, messages=[LLMMessage(role="user", content=self.prompt)],
+                          response_schema=self.schema, max_output_tokens=self.max_output_tokens, agent_id="benchmark")
+
+
+def load_tasks(path: Path = TASKS) -> tuple[dict, list[Task]]:
+    """(the scoring rubric, the tasks)"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    tasks = []
+    for t in raw["tasks"]:
+        common = {"id": t["id"], "category": t["category"], "expect": t["expect"], "judge_notes": t["judge_notes"]}
+        if "agent" not in t:
+            tasks.append(Task(**common, system=t["system"], prompt=t["prompt"], schema=t["schema"], output=t["schema"],
+                              max_output_tokens=t["max_output_tokens"]))
+            continue
+        agent = AGENTS[t["agent"]]()
+        # The interpreter's model input is not the input its run() takes (it looks the learner up first).
+        source = (InterpreterInput if t["agent"] == "request_interpreter" else agent.spec.input_model).model_validate(
+            t["input"])
+        output = GroundedAnswer if getattr(source, "stage", None) == "answer" else agent.spec.output_model
+        schema = output.model_json_schema()
+        tasks.append(Task(**common, system=agent.system_prompt, output=output, schema=schema, agent=agent,
+                          source=source, prompt=agent._render(source.model_dump(mode="json"), schema),
+                          max_output_tokens=agent.spec.max_output_tokens))
+    return raw["rubric"], tasks
+
+
+# --- automatic checks ------------------------------------------------------------------------------------------
+
+
+def _at(data: Any, path: str) -> Any:
+    for part in path.split("."):
+        data = data[int(part)] if isinstance(data, list) else data[part]
+    return data
+
+
+def failed_expectations(data: dict, expect: list[dict]) -> list[str]:
+    failures = []
+    for e in expect:
+        try:
+            value = _at(data, e["path"])
+        except (KeyError, IndexError, ValueError, TypeError):
+            failures.append(f"{e['path']}: missing")
+            continue
+        text = str(value).casefold()
+        if "in" in e and value not in e["in"]:
+            failures.append(f"{e['path']}: {value!r} is not one of {e['in']}")
+        if "length" in e and len(value) != e["length"]:
+            failures.append(f"{e['path']}: {len(value)} items, not {e['length']}")
+        failures += [f"{e['path']}: lacks {w!r}" for w in e.get("contains", ()) if w.casefold() not in text]
+        failures += [f"{e['path']}: still has {w!r}" for w in e.get("excludes", ()) if w.casefold() in text]
+    return failures
+
+
+def check_answer(task: Task, text: str) -> dict:
+    """Whether the application would accept the answer (schema, then the agent's own rules), and what it got wrong."""
+    try:
+        parsed = parse_structured(text, task.output)
+        if task.agent is not None and task.source is not None:
+            task.agent.check(parsed, task.source)
+    except ValueError as exc:  # pydantic's ValidationError and the agents' OutputRejected are ValueErrors
+        return {"accepted": False, "rejected_because": str(exc)[:500], "failures": []}
+    data = parsed.model_dump(mode="json") if isinstance(parsed, BaseModel) else parsed
+    return {"accepted": True, "rejected_because": None, "failures": failed_expectations(data, task.expect)}
+
+
+# --- cost --------------------------------------------------------------------------------------------------------
+
+
+def reserve(task: Task, model: str, routing: RoutingConfig) -> float:
+    cost = llm_estimate(task.request(model), routing.cost).cost_usd
+    if cost is None:
+        raise SystemExit(f"{model} has no price in {ROUTING}")
+    return cost
+
+
+def projection(tasks: list[Task], models: tuple[str, ...], repeats: int, routing: RoutingConfig) -> dict[str, dict]:
+    out = {}
+    for model in models:
+        tokens_in = sum(-(-(len(t.system) + len(t.prompt) + len(json.dumps(t.schema))) // CHARS_PER_TOKEN)
+                        for t in tasks) * repeats
+        tokens_out = sum(min(EXPECTED_OUTPUT_TOKENS, t.max_output_tokens) for t in tasks) * repeats
+        out[model] = {"calls": len(tasks) * repeats, "expected_input_tokens": tokens_in,
+                      "expected_output_tokens": tokens_out,
+                      "expected_usd": routing.cost(model, TokenUsage(input_tokens=tokens_in,
+                                                                     output_tokens=tokens_out)),
+                      "worst_case_usd": sum(reserve(t, model, routing) for t in tasks) * repeats}
+    return out
+
+
+# --- the live run -----------------------------------------------------------------------------------------------
+
+
+def live_problems(args: argparse.Namespace, settings: ProviderSettings, routing: RoutingConfig, worst_case: float,
+                  today: date) -> list[str]:
+    problems = []
+    if args.approve != APPROVAL:
+        problems.append(f'a live run is paid: pass --approve "{APPROVAL}" once the run is approved')
+    if args.max_cost is None or not args.max_cost >= worst_case:  # also refuses NaN
+        problems.append(f"--max-cost must cover the worst case of every call, ${worst_case:.4f}")
+    if os.environ.get("CI"):
+        problems.append("a live run never starts in CI")
+    if settings.offline:
+        problems.append("offline mode: set TEACHING_AGENT_MODE=production")
+    if settings.openai_api_key is None:
+        problems.append("OPENAI_API_KEY is not set")
+    for model in args.models:
+        profile = routing.profile(RoutingTarget(provider="openai", model=model))
+        if profile is not None and profile.shutdown is not None and today >= profile.shutdown:
+            problems.append(f"{model} was shut down on {profile.shutdown}: it can no longer be compared")
+    return problems
+
+
+def openai_provider(settings: ProviderSettings, models: tuple[str, ...], routing: RoutingConfig) -> LLMProvider:
+    assert settings.openai_api_key is not None
+    key = settings.openai_api_key.get_secret_value()
+    http = HttpClient(provider="openai", base_url=OPENAI, headers={"Authorization": f"Bearer {key}"}, secrets=(key,),
+                      timeout_seconds=settings.llm_timeout_seconds, offline=settings.offline)
+    return OpenAICompatibleLLMProvider(http, model_params=model_params(models, routing))
+
+
+def model_params(models: tuple[str, ...], routing: RoutingConfig) -> dict[str, dict]:
+    """What the application sends each model, and the Standard tier for all: the configured prices are Standard's."""
+    profiles = {m: routing.profile(RoutingTarget(provider="openai", model=m)) for m in models}
+    return {m: {**(p.request_params if p else {}), "service_tier": "default"} for m, p in profiles.items()}
+
+
+async def run(tasks: list[Task], models: tuple[str, ...], repeats: int, routing: RoutingConfig, provider: LLMProvider,
+              max_cost: float, out: Path) -> list[dict]:
+    """Every task on every model, one call at a time, saved after each: a stopped run keeps what was paid for."""
+    results: list[dict] = []
+    spent = 0.0
+    for repeat in range(1, repeats + 1):
+        for task in tasks:
+            for model in models:
+                reserved = reserve(task, model, routing)
+                if spent + reserved > max_cost:
+                    raise SystemExit(f"stopped before {task.id} on {model}: ${spent:.4f} is charged and the next call "
+                                     f"could pass ${max_cost}. The answers so far are in {out}")
+                row: dict = {"task": task.id, "category": task.category, "repeat": repeat, "model": model}
+                started = time.perf_counter()
+                try:
+                    answer = await provider.generate(task.request(model))
+                except ProviderError as exc:
+                    row |= {"error": str(exc)[:500], "accepted": False, "failures": [], "cost_usd": reserved}
+                else:
+                    priced = pricing_model(model, answer.model) if answer.usage.input_tokens else None
+                    cost = routing.cost(model, answer.usage) if priced else reserved
+                    row |= {"text": answer.text, "reported_model": answer.model, "stop_reason": answer.stop_reason,
+                            "input_tokens": answer.usage.input_tokens, "output_tokens": answer.usage.output_tokens,
+                            "cost_usd": cost, **check_answer(task, answer.text)}
+                row["latency_s"] = round(time.perf_counter() - started, 2)
+                spent += row["cost_usd"]
+                results.append(row)
+                (out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    return results
+
+
+# --- blind scoring ---------------------------------------------------------------------------------------------
+
+
+def write_blind(results: list[dict], tasks: list[Task], rubric: dict, models: tuple[str, ...], out: Path,
+                rng: random.Random) -> None:
+    by_id = {t.id: t for t in tasks}
+    answers = {(r["task"], r["repeat"], r["model"]): r for r in results}
+    criteria = rubric["criteria"]
+    key: dict[str, str] = {}
+    page = ["# Spanish benchmark: blind scoring", "", f"Score each answer in scores.csv. {rubric['scale']}", ""]
+    page += [f"- **{name}**: {text}" for name, text in criteria.items()]
+    with (out / "scores.csv").open("w", newline="", encoding="utf-8") as fh:
+        sheet = csv.writer(fh)
+        sheet.writerow(["item", *criteria, "comment"])
+        for task_id, repeat in dict.fromkeys((r["task"], r["repeat"]) for r in results):
+            task = by_id[task_id]
+            shown = (json.dumps(task.source.model_dump(mode="json", exclude_defaults=True), ensure_ascii=False,
+                                indent=1) if task.source is not None else task.prompt)
+            page += ["", f"## {task_id}, round {repeat}", "", f"Look for: {task.judge_notes}", "", "````", shown,
+                     "````"]
+            for label, model in zip("ABCDEFGH", rng.sample(models, len(models))):
+                row = answers.get((task_id, repeat, model))
+                if row is None or "text" not in row:  # nothing to read: it counts as not accepted, not as a score
+                    continue
+                item = f"{task_id}/{repeat}/{label}"
+                key[item] = model
+                sheet.writerow([item, *[""] * (len(criteria) + 1)])
+                page += ["", f"### {item}", "", "````", row["text"], "````"]
+    (out / "blind.md").write_text("\n".join(page) + "\n", encoding="utf-8")
+    (out / "key.json").write_text(json.dumps(key, indent=1), encoding="utf-8")
+
+
+def read_scores(out: Path, criteria: list[str]) -> dict[str, list[dict[str, float]]]:
+    """Model -> its scored answers. Every answer must be scored on every criterion: a gap would favour a model."""
+    key = json.loads((out / "key.json").read_text(encoding="utf-8"))
+    scores: dict[str, list[dict[str, float]]] = {m: [] for m in key.values()}
+    seen = set()
+    with (out / "scores.csv").open(newline="", encoding="utf-8") as fh:
+        for line in csv.DictReader(fh):
+            try:
+                row = {c: float(line[c]) for c in criteria}
+            except ValueError:
+                raise SystemExit(f"scores.csv: {line['item']} is not fully scored") from None
+            if not all(1 <= v <= 5 for v in row.values()):
+                raise SystemExit(f"scores.csv: {line['item']} has a score outside 1 to 5")
+            scores[key[line["item"]]].append(row)
+            seen.add(line["item"])
+    if missing := sorted(key.keys() - seen):
+        raise SystemExit(f"scores.csv: no row for {missing}")
+    return scores
+
+
+def summarize(results: list[dict], scores: dict[str, list[dict[str, float]]], models: list[str]) -> dict[str, dict]:
+    out = {}
+    for model in models:
+        rows = [r for r in results if r["model"] == model]
+        marks = scores[model]
+        out[model] = {
+            "calls": len(rows), "accepted": sum(r["accepted"] for r in rows),
+            "accepted_and_right": sum(r["accepted"] and not r["failures"] for r in rows),
+            "mean_score": round(sum(sum(m.values()) / len(m) for m in marks) / len(marks), 2) if marks else None,
+            "by_criterion": {c: round(sum(m[c] for m in marks) / len(marks), 2) for c in marks[0]} if marks else {},
+            "serious_errors": sum(min(m["correctness"], m["accuracy"]) <= 2 for m in marks),
+            "input_tokens": sum(r.get("input_tokens", 0) for r in rows),
+            "output_tokens": sum(r.get("output_tokens", 0) for r in rows),
+            "cost_usd": round(sum(r["cost_usd"] for r in rows), 6),
+            "mean_latency_s": round(sum(r["latency_s"] for r in rows) / len(rows), 2)}
+    return out
+
+
+def verdict(current: dict, candidate: dict) -> list[str]:
+    """Why the candidate does not pass the thresholds fixed before the run (an empty list: it passes)."""
+    reasons = []
+    if candidate["calls"] != current["calls"]:
+        reasons.append("the run is incomplete: the models did not get the same calls")
+    if candidate["accepted"] < current["accepted"]:
+        reasons.append("fewer answers the application accepts")
+    if candidate["accepted_and_right"] < current["accepted_and_right"] - 1:
+        reasons.append("more than one fewer answer passes the automatic checks")
+    if candidate["mean_score"] is None or current["mean_score"] is None:
+        reasons.append("a model has no scored answer")
+    elif candidate["mean_score"] < current["mean_score"] - 0.25:
+        reasons.append("the mean score is more than 0.25 lower")
+    if candidate["serious_errors"] > current["serious_errors"]:
+        reasons.append("more answers with a serious language or content error (2 or less)")
+    return reasons
+
+
+# --- command line ----------------------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Compare text models on fixed Spanish teaching tasks.")
+    parser.add_argument("--models", nargs="+", default=list(MODELS), help="the current model, then the candidates")
+    parser.add_argument("--repeats", type=int, default=REPEATS, choices=range(1, 6))
+    parser.add_argument("--live", action="store_true", help="send the calls (paid)")
+    parser.add_argument("--max-cost", type=float, help="USD this run may be charged")
+    parser.add_argument("--approve", help="the approval phrase of a paid run")
+    parser.add_argument("--report", type=Path, metavar="RUN", help="summarize a scored run")
+    args = parser.parse_args(argv)
+    rubric, tasks = load_tasks()
+    if args.report is not None:
+        results = json.loads((args.report / "results.json").read_text(encoding="utf-8"))
+        models = list(dict.fromkeys(r["model"] for r in results))
+        summary = summarize(results, read_scores(args.report, list(rubric["criteria"])), models)
+        print(json.dumps(summary, indent=1))
+        for model in models[1:]:
+            reasons = verdict(summary[models[0]], summary[model])
+            print(f"{model} against {models[0]}: " + ("passes" if not reasons else "does not pass: " + "; ".join(reasons)))
+        return 0
+
+    args.models = tuple(dict.fromkeys(args.models))
+    routing = load_routing(ROUTING)
+    plan = projection(tasks, args.models, args.repeats, routing)
+    worst_case = sum(p["worst_case_usd"] for p in plan.values())
+    for t in tasks:
+        print(f"{t.category:<11}{t.id:<24}max {t.max_output_tokens} output tokens")
+    for model, p in plan.items():
+        print(f"{model}: {p['calls']} calls, about {p['expected_input_tokens']} input and "
+              f"{p['expected_output_tokens']} output tokens: expected ${p['expected_usd']:.4f}, "
+              f"at most ${p['worst_case_usd']:.4f}")
+    print(f"total: expected ${sum(p['expected_usd'] for p in plan.values()):.4f}, at most ${worst_case:.4f}")
+    if not args.live:
+        print("plan only: nothing was sent")
+        return 0
+    settings = ProviderSettings(llm_routes={})
+    if problems := live_problems(args, settings, routing, worst_case, datetime.now(timezone.utc).date()):
+        print("not started:\n  - " + "\n  - ".join(problems), file=sys.stderr)
+        return 2
+    out = REPO_ROOT / "var" / "spanish-benchmark" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out.mkdir(parents=True)
+    results = asyncio.run(run(tasks, args.models, args.repeats, routing,
+                              openai_provider(settings, args.models, routing), args.max_cost, out))
+    write_blind(results, tasks, rubric, args.models, out, random.SystemRandom())
+    print(f"charged ${sum(r['cost_usd'] for r in results):.4f}. Score {out / 'blind.md'} in scores.csv, then run "
+          f"--report {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
