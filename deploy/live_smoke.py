@@ -40,9 +40,9 @@ scope over all work that never resets), with a price for every paid capability (
 start otherwise). Cleanup runs on success, failure, its own deadline (--deadline-minutes) and SIGINT/SIGTERM (a
 cancelled GitHub Actions run); the workflow's `if: always()` steps repeat it and then run `verify-clean`.
 
-The speech provider is TTS_PROVIDER: `google`, or `openai` when it is unset.
+The speech provider is Google (TTS_PROVIDER=google): OpenAI ends every speech model this run could use on 2027-01-06.
 
-The provider keys are read from deploy/secrets/openai_api_key and deploy/secrets/tavily_api_key, and for Google speech
+The provider keys are read from deploy/secrets/openai_api_key and deploy/secrets/tavily_api_key, and
 deploy/secrets/google_tts_credentials, the service account's JSON key (the workflow writes them from the `staging`
 environment's secrets). They are never printed: failure output is redacted, and a key found anywhere fails the run naming only the variable and the place. The rehearsal writes fake keys to the same files.
 
@@ -66,7 +66,7 @@ import traceback
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
@@ -91,10 +91,9 @@ MAX_CEILING_USD = 5.00  # a dispatch can never ask for more than this
 # the paid one (the workflow's `approve_paid_run` input). Neither has a default that lets a paid run start.
 SPANISH_CEILING_USD = 2.00
 SPANISH_APPROVAL = "APPROVE PAID SPANISH RUN"
-KEY_FILES = {"OPENAI_API_KEY": "openai_api_key", "TAVILY_API_KEY": "tavily_api_key"}
-GOOGLE_KEY = ("GOOGLE_TTS_CREDENTIALS", "google_tts_credentials")  # needed only for Google speech
-# OpenAI ends every speech model this run can use on this day (app/config/billing.py).
-OPENAI_TTS_SHUTDOWN = date(2027, 1, 6)
+KEY_FILES = {"OPENAI_API_KEY": "openai_api_key", "TAVILY_API_KEY": "tavily_api_key",
+             "GOOGLE_TTS_CREDENTIALS": "google_tts_credentials"}
+GOOGLE_KEY = "GOOGLE_TTS_CREDENTIALS"
 # The live run's lesson: one unit of the pilot course (TA_COURSES=spanish-a1-b1).
 LIVE_COURSE = "spanish-a1-b1"
 LIVE_PROFILE = {
@@ -121,14 +120,11 @@ CYCLE_SECONDS = 1500  # how long one request of the cycle may take, lesson gener
 CYCLE_REQUEST_SECONDS = 330  # one HTTP request: above the gateway's own read timeout (300 s)
 SESSION_ANSWERS = 4  # graded answers before the learner stops the session, so a long one cannot run on
 # The prices and caps a live run needs, from the `staging` environment's variables (not secrets).
-LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "IMAGE_PRICE_PER_IMAGE",
-                   "SEARCH_PRICE_PER_REQUEST")
+LIVE_PRICE_VARS = ("LLM_INPUT_PRICE_PER_MTOK", "LLM_OUTPUT_PRICE_PER_MTOK", "GOOGLE_TTS_PRICE_PER_MCHAR",
+                   "IMAGE_PRICE_PER_IMAGE", "SEARCH_PRICE_PER_REQUEST")
 # The billing parameters a live run pins rather than leaving to a vendor default (app/config/billing.py checks the
 # combination at startup and refuses one the prices cannot bound).
-LIVE_BILLING_VARS = ("IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
-# What each speech provider adds to those: (its price, its billing parameter).
-SPEECH_VARS = {"openai": ("TTS_PRICE_PER_MCHAR", "TTS_MODEL"),
-               "google": ("GOOGLE_TTS_PRICE_PER_MCHAR", "GOOGLE_TTS_VOICES")}
+LIVE_BILLING_VARS = ("GOOGLE_TTS_VOICES", "IMAGE_MODEL", "IMAGE_QUALITY", "IMAGE_SIZE")
 # The rehearsal prices its mock TTS, images and search too (the mock LLM models are priced in config/routing.toml),
 # so every paid capability is charged to the run-wide cap exactly as in a live run. Arbitrary test values, not any
 # vendor's rates: the live run's prices come from the `staging` environment (docs/deployment.md).
@@ -189,29 +185,6 @@ def positive_price(environ: dict[str, str], name: str) -> str | None:
     return None
 
 
-def utc_today() -> date:
-    return datetime.now(timezone.utc).date()
-
-
-def speech_provider(environ: Mapping[str, str]) -> str:
-    return environ.get("TTS_PROVIDER", "").strip().lower() or "openai"
-
-
-def speech_problems(environ: dict[str, str]) -> list[str]:
-    provider = speech_provider(environ)
-    if provider not in SPEECH_VARS:
-        return [f"TTS_PROVIDER={provider!r} is not a speech provider of this run (one of: "
-                f"{', '.join(sorted(SPEECH_VARS))})"]
-    price, parameter = SPEECH_VARS[provider]
-    problems = [p for p in (positive_price(environ, price),) if p]
-    if not environ.get(parameter, "").strip():
-        problems.append(f"{parameter} is not set (it fixes what a request is billed; the prices are for it)")
-    if provider == "openai" and utc_today() >= OPENAI_TTS_SHUTDOWN:
-        problems.append(f"OpenAI shut down its speech models on {OPENAI_TTS_SHUTDOWN.isoformat()}: set TTS_PROVIDER to "
-                        "google")
-    return problems
-
-
 def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                       language: str | None = None) -> dict[str, str]:
     """The non-secret configuration of the stack. Fails closed (ConfigProblem) on a missing or invalid price, model
@@ -230,7 +203,7 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                 "IMAGE_MODEL": "", "IMAGE_QUALITY": "", "IMAGE_SIZE": "", "IMAGE_INPUT_PRICE_PER_MTOK": "",
                 "IMAGE_OUTPUT_PRICE_PER_MTOK": "", "GOOGLE_TTS_VOICES": "", "GOOGLE_TTS_PRICE_PER_MCHAR": "",
                 # the rehearsal's fake key is mounted too, so the leak scan covers it
-                "GOOGLE_TTS_CREDENTIALS_FILE": f"/run/secrets/{GOOGLE_KEY[1]}",
+                "GOOGLE_TTS_CREDENTIALS_FILE": f"/run/secrets/{KEY_FILES[GOOGLE_KEY]}",
                 **MOCK_PRICES}
     problems = [p for p in (positive_price(environ, v) for v in LIVE_PRICE_VARS) if p]
     if not environ.get("LLM_MODEL", "").strip():
@@ -238,8 +211,8 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
     for var in LIVE_BILLING_VARS:
         if not environ.get(var, "").strip():
             problems.append(f"{var} is not set (it fixes what a request is billed; the prices are for it)")
-    problems += speech_problems(environ)
-    speech = speech_provider(environ)
+    if environ.get("TTS_PROVIDER", "").strip().lower() != "google":
+        problems.append("TTS_PROVIDER must be google: OpenAI ends every speech model this run could use on 2027-01-06")
     if environ.get("IMAGE_MODEL", "").strip().startswith("gpt-image"):
         image_input = positive_price(environ, "IMAGE_INPUT_PRICE_PER_MTOK")
         if image_input:
@@ -250,17 +223,16 @@ def stack_environment(*, mock: bool, max_cost: float, environ: dict[str, str],
                                            "IMAGE_PRICE_PER_IMAGE is only the reservation)")
     caps = environ.get("TA_VENDOR_CAPS", "")
     declared = {e.partition("=")[0].strip().lower() for e in caps.split(",") if "=" in e}
-    for vendor in ("openai", "tavily", *(("google",) if speech == "google" else ())):
+    for vendor in ("openai", "tavily", "google"):
         if vendor not in declared:
             problems.append(f"TA_VENDOR_CAPS must declare the cap set in the {vendor} console (vendor=USD per month)")
     if problems:
         raise ConfigProblem("the live run is not configured:\n  - " + "\n  - ".join(problems))
-    used = SPEECH_VARS[speech]  # the other provider's variables go in empty, whatever `staging` still holds
-    speech_env = {v: environ[v].strip() if v in used else "" for names in SPEECH_VARS.values() for v in names}
-    speech_env["GOOGLE_TTS_CREDENTIALS_FILE"] = f"/run/secrets/{GOOGLE_KEY[1]}" if speech == "google" else ""
-    return {**env, **speech_env, "TEACHING_AGENT_MODE": "production", "TA_COURSES": LIVE_COURSE, "TA_VENDOR_CAPS": caps,
+    return {**env, "TTS_MODEL": "", "TTS_PRICE_PER_MCHAR": "",  # OpenAI's, whatever `staging` still holds
+            "GOOGLE_TTS_CREDENTIALS_FILE": f"/run/secrets/{KEY_FILES[GOOGLE_KEY]}",
+            "TEACHING_AGENT_MODE": "production", "TA_COURSES": LIVE_COURSE, "TA_VENDOR_CAPS": caps,
             "LLM_PROVIDER": "openai", "LLM_MODEL": environ["LLM_MODEL"].strip(),
-            "TTS_PROVIDER": speech, "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
+            "TTS_PROVIDER": "google", "IMAGE_PROVIDER": "openai", "SEARCH_PROVIDER": "tavily",
             "IMAGE_INPUT_PRICE_PER_MTOK": environ.get("IMAGE_INPUT_PRICE_PER_MTOK", "").strip(),
             "IMAGE_OUTPUT_PRICE_PER_MTOK": environ.get("IMAGE_OUTPUT_PRICE_PER_MTOK", "").strip(),
             **{v: environ[v].strip() for v in (*LIVE_PRICE_VARS, *LIVE_BILLING_VARS)}}
@@ -294,7 +266,7 @@ def private_key_lines(raw: str) -> list[str]:
             raise ValueError
         return lines
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise ConfigProblem(f"{GOOGLE_KEY[0]}: deploy/secrets/{GOOGLE_KEY[1]} is not a service account's JSON key"
+        raise ConfigProblem(f"{GOOGLE_KEY}: deploy/secrets/{KEY_FILES[GOOGLE_KEY]} is not a service account's JSON key"
                             ) from None
 
 
@@ -304,14 +276,11 @@ class Keys:
     parts: tuple[str, ...] = ()  # pieces of a key that are redacted as well
 
     @classmethod
-    def load(cls, *, mock: bool, google: bool = False) -> Keys:
-        """The live keys from deploy/secrets/ (written by the workflow), or fake ones the rehearsal writes there.
-        `google`: the live run uses Google speech, so its key is needed too."""
+    def load(cls, *, mock: bool) -> Keys:
+        """The live keys from deploy/secrets/ (written by the workflow), or fake ones the rehearsal writes there."""
         SECRETS.mkdir(parents=True, exist_ok=True)
         values = {}
-        if not mock and not google:  # compose mounts the file in every run
-            (SECRETS / GOOGLE_KEY[1]).touch()
-        for var, name in (*KEY_FILES.items(), *((GOOGLE_KEY,) if mock or google else ())):
+        for var, name in KEY_FILES.items():
             path = SECRETS / name
             if mock:
                 path.write_text(f"fake-{name}-{secrets.token_urlsafe(24)}", encoding="utf-8")
@@ -322,9 +291,9 @@ class Keys:
             values[var] = path.read_text(encoding="utf-8").strip()
             if len(values[var]) < 8:
                 raise ConfigProblem(f"{var}: deploy/secrets/{name} is too short to be a key")
-        if not google:
+        if mock:
             return cls(values)
-        lines = private_key_lines(values[GOOGLE_KEY[0]])
+        lines = private_key_lines(values[GOOGLE_KEY])
         values["GOOGLE_TTS_PRIVATE_KEY"] = lines[len(lines) // 2]
         return cls(values, tuple(lines))
 
@@ -1323,7 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
             environment = stack_environment(mock=args.mock, max_cost=run.max_cost, environ=dict(os.environ),
                                             language=run.language)
             run.review_key, run.review_private_key = review_recipient(mock=args.mock, environ=dict(os.environ))
-            run.keys = Keys.load(mock=args.mock, google=not args.mock and speech_provider(os.environ) == "google")
+            run.keys = Keys.load(mock=args.mock)
         except ConfigProblem as exc:
             print(f"live smoke: {exc}", file=sys.stderr)
             code = 2

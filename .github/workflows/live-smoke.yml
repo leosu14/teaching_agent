@@ -12,10 +12,8 @@
 # It never runs on a push or a pull request, and it is not a required check of the `main` ruleset.
 #
 # The `staging` environment holds:
-#   secrets    OPENAI_API_KEY, TAVILY_API_KEY, and GOOGLE_TTS_CREDENTIALS for Google speech
-#   variables  TTS_PROVIDER (google, or openai when unset, whose speech models end on 2027-01-06).
-#              google: GOOGLE_TTS_VOICES, GOOGLE_TTS_PRICE_PER_MCHAR. openai: TTS_MODEL (per-character: tts-1 or
-#              tts-1-hd), TTS_PRICE_PER_MCHAR;
+#   secrets    OPENAI_API_KEY, TAVILY_API_KEY, GOOGLE_TTS_CREDENTIALS (the Google service account's JSON key)
+#   variables  TTS_PROVIDER=google, GOOGLE_TTS_VOICES, GOOGLE_TTS_PRICE_PER_MCHAR;
 #              LLM_MODEL, IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZE,
 #              and their prices in each model's billing units (docs/deployment.md, "Prices"):
 #              LLM_INPUT_PRICE_PER_MTOK, LLM_OUTPUT_PRICE_PER_MTOK, IMAGE_PRICE_PER_IMAGE,
@@ -100,16 +98,15 @@ jobs:
           mkdir -p deploy/secrets
           printf '%s' "$OPENAI_API_KEY" > deploy/secrets/openai_api_key
           printf '%s' "$TAVILY_API_KEY" > deploy/secrets/tavily_api_key
-          printf '%s' "$GOOGLE_TTS_CREDENTIALS" > deploy/secrets/google_tts_credentials  # empty without Google speech
+          printf '%s' "$GOOGLE_TTS_CREDENTIALS" > deploy/secrets/google_tts_credentials
           chmod 0644 deploy/secrets/openai_api_key deploy/secrets/tavily_api_key deploy/secrets/google_tts_credentials  # read by the containers' user
-      - name: Live smoke run (gateway, API, worker, PostgreSQL, S3, OpenAI, Tavily, Google speech if chosen)
+      - name: Live smoke run (gateway, API, worker, PostgreSQL, S3, OpenAI, Tavily, Google speech)
         timeout-minutes: ${{ inputs.assignment_language == 'es' && 55 || 35 }}
         env:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_INPUT_PRICE_PER_MTOK: ${{ vars.LLM_INPUT_PRICE_PER_MTOK }}
           LLM_OUTPUT_PRICE_PER_MTOK: ${{ vars.LLM_OUTPUT_PRICE_PER_MTOK }}
           TTS_PROVIDER: ${{ vars.TTS_PROVIDER }}
-          TTS_PRICE_PER_MCHAR: ${{ vars.TTS_PRICE_PER_MCHAR }}
           GOOGLE_TTS_VOICES: ${{ vars.GOOGLE_TTS_VOICES }}
           GOOGLE_TTS_PRICE_PER_MCHAR: ${{ vars.GOOGLE_TTS_PRICE_PER_MCHAR }}
           IMAGE_PRICE_PER_IMAGE: ${{ vars.IMAGE_PRICE_PER_IMAGE }}
@@ -119,7 +116,6 @@ jobs:
           IMAGE_SIZE: ${{ vars.IMAGE_SIZE }}
           SEARCH_PRICE_PER_REQUEST: ${{ vars.SEARCH_PRICE_PER_REQUEST }}
           TA_VENDOR_CAPS: ${{ vars.TA_VENDOR_CAPS }}
-          TTS_MODEL: ${{ vars.TTS_MODEL }}
           IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
           REVIEW_PUBLIC_KEY: ${{ vars.REVIEW_PUBLIC_KEY }}
         run: |

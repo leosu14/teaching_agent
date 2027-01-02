@@ -21,6 +21,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.config.billing import retired_tts_problem
 from app.config.google import DEFAULT_VOICES, credential_secrets, parse_service_account, voice_language
 from app.config.routing import ConfigError, ModelPricing, RoutingConfig, RoutingTarget
 from app.schemas.common import ModelTier
@@ -354,6 +355,9 @@ class ProviderSettings(BaseSettings):
             if self.credential(cap, provider)[0] is None:
                 problems.append(f"{var}='{provider}' needs a credential: set {' or '.join(known[provider])}")
 
+        if "openai" in self.chain(Capability.TTS) and not self.offline:  # as the fallback too
+            retired = retired_tts_problem(self.tts_model, self.tts_base_url or self.openai_base_url)
+            problems += [retired] if retired else []
         if "google" in self.chain(Capability.TTS):
             problems += self._google_tts_problems()
         if self.llm_provider and self.llm_provider != MOCK and not self.llm_model:

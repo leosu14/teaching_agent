@@ -12,7 +12,6 @@ from __future__ import annotations
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.config.billing import tts_shutdown
 from app.config.providers import KNOWN_PROVIDERS, MOCK, ProviderSettings
 from app.schemas.providers import Capability
 from app.schemas.usage import TaskBudget
@@ -104,9 +103,4 @@ def production_readiness(providers: ProviderSettings, required: set[Capability])
         elif provider == MOCK:
             problems.append(f"{var}='mock' is a mock: production mode needs a real {capability.value} provider "
                             f"(one of {real})")
-    if Capability.TTS in required and "openai" in providers.chain(Capability.TTS):
-        ending = tts_shutdown(providers.tts_model, providers.tts_base_url or providers.openai_base_url)
-        if ending:  # before the text is paid for, not when the narration fails
-            message, over = ending
-            (problems if over and providers.primary(Capability.TTS) == "openai" else warnings).append(message)
     return problems, warnings

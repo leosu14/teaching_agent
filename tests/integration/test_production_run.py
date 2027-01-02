@@ -50,7 +50,7 @@ async def answer(sheet: DiagnosticQuestionSheet) -> DiagnosticAnswers:
 
 def production_settings(tmp_path, *, budget: dict | None = None, **providers) -> Settings:
     values = dict(teaching_agent_mode="production", teaching_agent_offline=False, llm_routes={}, llm_provider="openai", llm_model="gpt-test",
-                  openai_api_key=FAKE_KEY, tts_provider="openai", image_provider="openai", search_provider="tavily",
+                  openai_api_key=FAKE_KEY, tts_provider="openai", tts_model="speech-x", image_provider="openai", search_provider="tavily",
                   search_api_key=SEARCH_KEY, tts_languages="es-ES,en-US")
     values.update(providers)
     return Settings(data_dir=tmp_path / "data", log_json=False, providers=ProviderSettings(**values),

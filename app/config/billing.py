@@ -28,7 +28,6 @@ Mock providers are free, and billed per character and per image in the rehearsal
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 
 MOCK = "mock"
@@ -36,11 +35,9 @@ MOCK = "mock"
 # OpenAI speech models billed per input character (dated snapshots of them included).
 OPENAI_TTS_PER_CHARACTER = ("tts-1", "tts-1-hd", "tts-1-1106", "tts-1-hd-1106")
 OPENAI_TTS_DEFAULT = "gpt-4o-mini-tts"  # app/providers/tts/openai.py, DEFAULT_MODEL
-# OpenAI's announced end of these speech models and their snapshots, read 2027-01-01, announced 2026-10-01
-# (https://developers.openai.com/api/docs/deprecations). Its named replacement runs on another API and may not speak the
-# text word for word.
-OPENAI_TTS_ANNOUNCED = date(2026, 10, 1)
-OPENAI_TTS_SHUTDOWN = date(2027, 1, 6)
+# OpenAI ends these speech models and their snapshots on 2027-01-06
+# (https://developers.openai.com/api/docs/deprecations, read 2027-01-02). Its named replacement runs on another API and
+# may not speak the text word for word.
 OPENAI_TTS_RETIRED = ("tts-1", "gpt-4o-mini-tts")
 
 OPENAI_IMAGE_DEFAULT = "gpt-image-1"  # app/providers/image/openai.py, DEFAULT_MODEL
@@ -52,22 +49,13 @@ OPENAI_IMAGE_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 
 
-def utc_today() -> date:
-    return datetime.now(timezone.utc).date()
-
-
-def tts_shutdown(model: str | None, base_url: str) -> tuple[str, bool] | None:
-    """(message, whether the date has come) when OpenAI ends the configured speech model; None for another model or
-    another server that speaks OpenAI's API."""
+def retired_tts_problem(model: str | None, base_url: str) -> str | None:
+    """Why the configured OpenAI speech model may not be selected; None for another model or another server that speaks
+    OpenAI's API. Refused before the shutdown day too: a deployment started on one of them would stop speaking on it."""
     name = model or OPENAI_TTS_DEFAULT
     if urlsplit(base_url).hostname != "api.openai.com" or not name.startswith(OPENAI_TTS_RETIRED):
         return None
-    today = utc_today()
-    if today < OPENAI_TTS_ANNOUNCED:
-        return None
-    over = today >= OPENAI_TTS_SHUTDOWN
-    return (f"OpenAI {'shut down' if over else 'shuts down'} the speech model '{name}' on "
-            f"{OPENAI_TTS_SHUTDOWN.isoformat()}: set TTS_PROVIDER=google"), over
+    return f"OpenAI ends the speech model '{name}' on 2027-01-06: set TTS_PROVIDER=google"
 
 
 def image_family(model: str) -> str | None:

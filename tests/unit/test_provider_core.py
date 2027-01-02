@@ -207,6 +207,7 @@ def test_provider_settings_load_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("LLM_REVIEWER_PROVIDER", "anthropic")
     monkeypatch.setenv("LLM_REVIEWER_MODEL", "claude-review")
     monkeypatch.setenv("TTS_PROVIDER", "openai")
+    monkeypatch.setenv("TTS_MODEL", "speech-x")
     monkeypatch.setenv("TTS_TIMEOUT_SECONDS", "12.5")
     monkeypatch.setenv("SEARCH_REQUESTS_PER_MINUTE", "30")
     monkeypatch.setenv("SEARCH_INCLUDE_DOMAINS", "wikipedia.org, britannica.com")

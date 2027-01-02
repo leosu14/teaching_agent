@@ -145,9 +145,11 @@ attempt counts against the UTC day it was reserved on, even when it is settled a
 
 ### Speech
 
-**Why Google.** OpenAI ends `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06 ([deprecations](https://developers.openai.com/api/docs/deprecations)). From that day a
-production run on them is refused before any text is paid for; before it, the dry run, the deployment check and each
-start warn. OpenAI's named replacement uses another API and may not speak the text word for word.
+**Why Google.** OpenAI ends `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06
+([deprecations](https://developers.openai.com/api/docs/deprecations)). With one of them as `TTS_MODEL`, or with none set
+(the default is `gpt-4o-mini-tts`), the deployment check fails and the API, the worker and a production run do not start,
+also when it is only the fallback and also before that day. Nothing falls back from Google to OpenAI speech. OpenAI's
+named replacement uses another API and may not speak the text word for word.
 
 **Characters.** Each speech request reserves its exact characters before it is sent, and so does each retry. A try that
 may have been billed (a timeout, a 500, unusable audio) keeps its characters; one that Google refused (429, 503) gives
@@ -169,9 +171,8 @@ SELECT metric, settled, reserved FROM spend_counters WHERE scope_key = 'provider
 Costs there are at the full price. Google's invoice is lower while the billing account has free characters left, and
 Google may start its month in another time zone.
 
-**The service account.** In a Google Cloud project with billing and the Text-to-Speech API on, create a service account
-used for nothing else, without roles in other projects, and give the application its JSON key as a secret file. Set a
-budget alert and lower the API's quota in the Google console: an alert alone stops nothing. The key never leaves the
+**The service account.** The steps, and the free health check, are in [deployment](deployment.md#live-smoke-run)
+("Setting up Google speech"). The application gets the JSON key as a secret file. The key never leaves the
 application: it signs a one-hour token for this API only.
 
 **Text.** What is spoken is the planned text, unchanged, and the subtitles are the same text timed to the measured

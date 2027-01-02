@@ -4,7 +4,7 @@ Skipped unless RUN_LIVE_E2E=true and production mode is configured with credenti
 LIVE_E2E_MAX_COST (USD, default 1.00) on top of tight unit limits; CI never runs it.
 
     RUN_LIVE_E2E=true LIVE_E2E_MAX_COST=0.50 TEACHING_AGENT_MODE=production LLM_PROVIDER=openai LLM_MODEL=... \\
-        OPENAI_API_KEY=... TTS_PROVIDER=openai IMAGE_PROVIDER=openai SEARCH_PROVIDER=tavily TAVILY_API_KEY=... \\
+        OPENAI_API_KEY=... TTS_PROVIDER=google GOOGLE_TTS_CREDENTIALS=... IMAGE_PROVIDER=openai SEARCH_PROVIDER=tavily TAVILY_API_KEY=... \\
         pytest tests/live -s
 """
 

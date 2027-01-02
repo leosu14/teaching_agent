@@ -10,9 +10,8 @@
 x-live-env: &live-env
   OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
   TAVILY_API_KEY_FILE: /run/secrets/tavily_api_key
-  # Set only when the run has Google's key: the secret file is empty in a run on OpenAI speech.
   GOOGLE_TTS_CREDENTIALS_FILE: ${GOOGLE_TTS_CREDENTIALS_FILE:-}
-  # Providers: OpenAI (LLM, images), OpenAI or Google (TTS) and Tavily (search) in a live run; the offline mocks in the
+  # Providers: OpenAI (LLM, images), Google (TTS) and Tavily (search) in a live run; the offline mocks in the
   # rehearsal (TEACHING_AGENT_MODE=offline, *_PROVIDER=mock), which reads the same key files holding fake values.
   LLM_PROVIDER: ${LLM_PROVIDER:-}
   LLM_MODEL: ${LLM_MODEL:-}

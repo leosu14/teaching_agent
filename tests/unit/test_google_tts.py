@@ -6,14 +6,14 @@ from __future__ import annotations
 
 import base64
 import json
-import logging
 import threading
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import httpx
 import jwt
 import pytest
 
+from app.agents.video.agent import subtitle_cues
 from app.config.google import DEFAULT_VOICES, parse_service_account
 from app.config.production import production_readiness
 from app.config.providers import ProviderSettings
@@ -26,6 +26,7 @@ from app.observability.scope import ExecutionScope, UsageLedger, active_scope
 from app.observability.spend import TOTAL_SCOPE, task_account
 from app.providers.core.errors import (
     ProviderAuthenticationError,
+    ProviderError,
     ProviderInvalidRequest,
     ProviderResponseError,
 )
@@ -37,7 +38,9 @@ from app.schemas.production import ProductionTask
 from app.schemas.providers import Capability
 from app.schemas.spend import SpendState
 from app.schemas.usage import BudgetDefaults, TaskBudget
+from app.schemas.video import AudioTrack, VideoConfig
 from app.services.container import build_container
+from app.services import deployment
 from app.services.deployment import summarize
 from app.storage.db import create_db, dispose
 from app.storage.repositories import SqlSpendRepository
@@ -72,6 +75,55 @@ async def test_the_exact_text_the_locale_and_the_voice_are_sent() -> None:
     assert result.usage.cost_usd is None  # Google reports no cost: none is invented
     probe = probe_audio(result.content)
     assert (result.duration, result.sample_rate, result.channels) == (probe.duration, 24000, 1)
+
+
+async def test_the_request_and_the_token_are_the_ones_googles_own_client_sends() -> None:
+    """`official` was recorded offline from google-cloud-texttospeech 2.38.0 (REST) and google-auth 2.63.7, with a
+    throwaway key. This is the closest check possible without calling Google."""
+    official = {"method": "POST", "url": "https://texttospeech.googleapis.com/v1/text:synthesize",
+                "type": "application/json", "token": {"typ": "JWT", "alg": "RS256", "kid": "the key's id"},
+                "body": {"input": {"text": "¡Hola!"}, "voice": {"languageCode": "es-ES", "name": "es-ES-Standard-E"},
+                         "audioConfig": {"audioEncoding": "LINEAR16", "speakingRate": 1.0, "sampleRateHertz": 24000}},
+                "claims": {"iss": "the account", "sub": "the account", "aud": "https://texttospeech.googleapis.com/"}}
+    fake = FakeGoogleSpeech()
+    await google_tts(fake).synthesize(speech("¡Hola!"))
+    [sent] = fake.requests
+    scheme, token = sent.headers["authorization"].split()
+    account = json.loads(google_credentials())
+    header, claims = jwt.get_unverified_header(token), jwt.decode(token, options={"verify_signature": False})
+    assert scheme == "Bearer" and claims.pop("exp") - claims.pop("iat") == 3600
+    assert header.pop("kid") == account["private_key_id"] and {claims.pop("iss"), claims.pop("sub")} == {
+        account["client_email"]}
+    assert {"method": sent.method, "url": str(sent.url), "type": sent.headers["content-type"],
+            "token": {**header, "kid": "the key's id"}, "body": json.loads(sent.content),
+            "claims": {"iss": "the account", "sub": "the account", **claims}} == official
+
+
+TRICKY = {
+    "punctuation": "¿De verdad? ¡Claro que sí! —dijo ella—; «quizá», (tal vez)... 'sí' \"no\" …",
+    "accents": "El pingüino, la cigüeña y el ñandú comían maíz; José oyó el camión. ÁÉÍÓÚÜÑ áéíóúüñ",
+    "decomposed-accents": "El nin\u0303o comio\u0301 aqui\u0301.",
+    "numbers": "El 6/1/2027 a las 18:30 pagué 1.234,56 € (un 21 % más): el 3.º de 10 kg, -5 °C y 2½ tazas.",
+    "markup": "Usa <break time='3s'/> & <b>negrita</b> \\n {llaves} [corchetes] *asterisco*",
+    "symbols": "correo@ejemplo.es #tema 5+3=8 50 $ ✓ 😀",
+    "line-breaks": "Primera línea.\n\n  Segunda\tlínea.",
+    "long": " ".join(f"Frase número {n}: el niño comió maíz en Cádiz." for n in range(95)),
+}
+
+
+@pytest.mark.parametrize("text", TRICKY.values(), ids=TRICKY)
+async def test_every_text_is_spoken_unchanged_and_its_subtitles_keep_every_word_within_the_audio(text: str) -> None:
+    fake = FakeGoogleSpeech()
+    assert len(text.encode()) <= 5000
+    result = await google_tts(fake).synthesize(speech(text))
+    assert fake.texts() == [text] and result.usage.characters == len(text)
+    track = AudioTrack(track_id="a1", artifact_id="art_1", slide_id="s1", uri="u", checksum="c",
+                       media_type="audio/wav", asset_duration=result.duration, start_time=2.5,
+                       end_time=round(2.5 + result.duration, 3), duration=result.duration)
+    cues = subtitle_cues(track, text, "es", VideoConfig())
+    assert " ".join(" ".join(c.text for c in cues).split()) == " ".join(text.split())
+    assert cues[0].start_time == 2.5 and cues[-1].end_time == track.end_time
+    assert all(a.end_time == b.start_time for a, b in zip(cues, cues[1:]))
 
 
 async def test_a_lesson_in_es_is_spoken_by_the_first_spanish_voice_with_its_locale() -> None:
@@ -173,8 +225,8 @@ def without(name: str) -> str:
     ({"google_tts_voices": "es-ES-Standard-E,es-ES-Neural2-A"}, "not: es-ES-Neural2-A"),
     ({"google_tts_voices": ","}, "GOOGLE_TTS_VOICES must list"),
     ({"tts_model": "tts-1"}, "unset it"),
-    ({"tts_fallback_provider": "openai"}, "cannot combine"),
-    ({"tts_provider": "openai", "tts_fallback_provider": "google"}, "cannot combine"),
+    ({"tts_fallback_provider": "openai", "tts_model": "speech-x"}, "cannot combine"),
+    ({"tts_provider": "openai", "tts_model": "speech-x", "tts_fallback_provider": "google"}, "cannot combine"),
 ])
 def test_a_missing_or_wrong_setting_is_named_and_no_secret_is_shown(change: dict, problem: str) -> None:
     settings = google_settings(**change)
@@ -408,25 +460,63 @@ async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_t
     assert first.run_key == added.run_key != other.run_key  # only the voice that narrates the lesson counts
 
 
-# --- the OpenAI speech shutdown -----------------------------------------------------------------------------------------
+# --- OpenAI's ending speech models ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("today", "model", "where"), [
-    (date(2027, 1, 5), "tts-1", "warnings"), (date(2027, 1, 6), "tts-1", "problems"),
-    (date(2027, 1, 6), "tts-1-hd", "problems"), (date(2027, 1, 6), None, "problems"),  # the default model ends too
-    (date(2027, 1, 6), "some-later-model", None),
-])
-def test_openai_speech_is_refused_for_a_production_run_from_its_shutdown_day(monkeypatch, caplog, tmp_path, today,
-                                                                             model, where) -> None:
-    monkeypatch.setattr("app.config.billing.utc_today", lambda: today)
-    settings = google_settings(tts_provider="openai", tts_model=model)
-    problems, warnings = production_readiness(settings, {Capability.TTS})
-    said = {"problems": problems, "warnings": warnings}
-    for kind, messages in said.items():
-        assert any("set TTS_PROVIDER=google" in m for m in messages) == (kind == where)
-    assert production_readiness(google_settings(), {Capability.TTS}) == ([], [])
+@pytest.mark.parametrize("model", [None, "tts-1", "tts-1-hd", "tts-1-1106", "gpt-4o-mini-tts",
+                                   "gpt-4o-mini-tts-2025-12-15"])
+@pytest.mark.parametrize("selected", ["primary", "fallback"])
+def test_an_ending_openai_speech_model_cannot_be_selected(tmp_path, model, selected) -> None:
+    chain = ({"tts_provider": "openai"} if selected == "primary"
+             else {"tts_provider": "mock", "tts_fallback_provider": "openai"})
+    settings = google_settings(**chain, tts_model=model)
+    [problem] = settings.problems()
+    assert f"'{model or 'gpt-4o-mini-tts'}'" in problem and "set TTS_PROVIDER=google" in problem
+    assert problem in production_readiness(settings, {Capability.TTS})[0]  # a production run
+    app = Settings(data_dir=tmp_path, log_json=False, providers=settings)
+    assert any(problem in p for p in deployment.check(app).problems)  # the deployment check
+    with pytest.raises(ConfigError, match="set TTS_PROVIDER=google"):  # the API and the worker
+        build_container(app)
     compatible = settings.model_copy(update={"tts_base_url": "https://speech.example/v1"})
-    assert production_readiness(compatible, {Capability.TTS}) == ([], [])  # another vendor's server
-    with caplog.at_level(logging.WARNING):  # a running deployment still starts, and says so
-        build_container(Settings(data_dir=tmp_path, log_json=False, providers=settings)).close()
-    assert ("set TTS_PROVIDER=google" in caplog.text) == (where is not None)
+    assert compatible.problems() == []  # another vendor's server
+
+
+async def test_a_google_failure_is_never_answered_by_openai(tmp_path, monkeypatch) -> None:
+    """Every OpenAI speech setting is present except the selection; Google is down, then refuses, then times out."""
+    app = Settings(data_dir=tmp_path, log_json=False, providers=google_settings(
+        tts_api_key="sk-speech-0123456789", tts_price_per_mchar=15.0, tts_max_attempts=1))
+    c = build_container(app)
+    try:
+        assert [p.name for p in c.providers.tts.providers] == ["google"]
+        assert c.providers.selector.select(Capability.TTS).fallbacks == ()
+        [adapter] = c.providers.tts.providers
+        fake = FakeGoogleSpeech()
+        for failure in (httpx.Response(503, json={}), httpx.Response(403, json={}), httpx.ReadTimeout("slow")):
+            fake.fail = [failure] * 5
+            monkeypatch.setattr(adapter, "_http", google_tts(fake)._http)
+            with pytest.raises(ProviderError) as failed:
+                await c.providers.tts.synthesize(speech())
+            assert "openai" not in str(failed.value).lower()
+        assert {r.url.host for r in fake.requests} == {"texttospeech.googleapis.com"}
+    finally:
+        c.close()
+
+
+# --- the speech health check of a deployment ------------------------------------------------------------------------------
+
+
+def test_the_deployment_check_signs_in_and_finds_every_voice_without_speaking(monkeypatch) -> None:
+    fake = FakeGoogleSpeech()
+    monkeypatch.setattr("app.services.container.google_tts", lambda settings: google_tts(fake))
+    settings = app_settings()
+    assert deployment._speech_health(settings) == []
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/voices")]
+    fake.offered = ("es-ES-Standard-F", "es-ES-Standard-G", "es-ES-Standard-H")
+    [missing] = deployment._speech_health(settings)
+    assert "does not offer" in missing and "es-ES-Standard-E" in missing
+    fake.fail.append(httpx.Response(403, json={"error": {"message": "Cloud Text-to-Speech API has not been used"}}))
+    [refused] = deployment._speech_health(settings)
+    assert "has not been used" in refused and PRIVATE_KEY_LINE not in refused
+    requests = len(fake.requests)
+    assert deployment._speech_health(Settings(providers=ProviderSettings(llm_routes={}))) == []
+    assert len(fake.requests) == requests

@@ -39,7 +39,7 @@ KEY = "sk-prod-test-0123456789abcdef"
 
 def real(**over) -> ProviderSettings:
     values = dict(teaching_agent_mode="production", teaching_agent_offline=False, llm_routes={},
-                  llm_provider="openai", llm_model="gpt-test", openai_api_key=KEY, tts_provider="openai",
+                  llm_provider="openai", llm_model="gpt-test", openai_api_key=KEY, tts_provider="openai", tts_model="speech-x",
                   image_provider="openai", search_provider="tavily", search_api_key="tvly-0123456789abcdef")
     values.update(over)
     return ProviderSettings(**values)

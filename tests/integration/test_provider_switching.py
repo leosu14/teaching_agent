@@ -28,7 +28,7 @@ from tests.fake_vendors import FAKE_KEY, FakeAnthropic, FakeChatModel, FakeOpenA
 
 def real_settings(tmp_path, **overrides) -> Settings:
     values = dict(teaching_agent_mode="production", teaching_agent_offline=False, llm_routes={}, llm_provider="openai", llm_model="gpt-test",
-                  openai_api_key=FAKE_KEY, tts_provider="openai", image_provider="openai", search_provider="tavily",
+                  openai_api_key=FAKE_KEY, tts_provider="openai", tts_model="speech-x", image_provider="openai", search_provider="tavily",
                   search_api_key="tvly-test-0123456789abcdef", tts_languages="es-ES,en-US")
     values.update(overrides)
     return Settings(data_dir=tmp_path / "data", log_json=False, providers=ProviderSettings(**values))
