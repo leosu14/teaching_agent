@@ -187,7 +187,7 @@ def test_one_sign_in_cannot_name_two_users_but_a_user_can_have_two(sessions) -> 
     assert repo.by_identity("https://school.example", "s").user_id == "u1" and len(repo.identities("u1")) == 2
 
 
-def test_the_account_tables_point_only_at_users_and_nothing_points_at_them(sessions) -> None:
+def test_the_account_tables_point_only_at_users_and_no_learning_table_points_at_them(sessions) -> None:
     found = inspect(sessions.kw["bind"])
     for name in Base.metadata.tables:
         targets = {fk["referred_table"] for fk in found.get_foreign_keys(name)}
@@ -195,7 +195,9 @@ def test_the_account_tables_point_only_at_users_and_nothing_points_at_them(sessi
             assert targets == (set() if name == "users" else {"users"}), name
             assert "learner_id" not in {c["name"] for c in found.get_columns(name)}
         else:
-            assert not targets & set(ACCOUNT_TABLES), name
+            # only what belongs to an account itself (its plan and usage), never a learning table
+            assert not targets & set(ACCOUNT_TABLES) or name in ("subscriptions", "subscription_changes",
+                                                                  "usage_events"), name
 
 
 # --- PR 1 changes nothing for requests ------------------------------------------------------------------------------

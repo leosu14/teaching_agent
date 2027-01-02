@@ -28,6 +28,7 @@ from app.agents.video.agent import VideoAgent
 from app.agents.visual.agent import VisualAgent
 from app.artifacts.service import ArtifactService
 from app.config.providers import ProviderSettings, apply_llm_overrides
+from app.config.plans import load_plans
 from app.config.routing import ConfigError, RoutingConfig, load_routing
 from app.config.settings import Settings
 from app.content.course import CourseError, load_courses
@@ -111,6 +112,7 @@ from app.services.curriculum import CurriculumService
 from app.services.learners import LearnerService
 from app.services.artifact_content import ArtifactContentService
 from app.services.identity import IdentityService
+from app.services.plans import PlanService
 from app.services.learner_deletion import LearnerDeletionService
 from app.services.lesson_reading import LessonReadingService
 from app.services.releases import LessonReleaseService
@@ -127,6 +129,7 @@ from app.services.learning_cycles import LearningCycleService
 from app.services.teaching import TeachingSessionService
 from app.storage.db import STORE_OUTAGES, create_db, dispose
 from app.storage.identity import SqlIdentityRepository
+from app.storage.plans import SqlPlanRepository
 from app.storage.object_store import FilesystemObjectStore
 from app.providers.storage.s3 import S3ObjectStore
 from app.storage.repositories import (
@@ -454,7 +457,8 @@ class Container:
     artifact_content: ArtifactContentService
     lesson_reading: LessonReadingService  # the learner-safe text of a lesson (the student app's lesson player)
     learner_deletion: LearnerDeletionService  # deletes everything stored about a learner (MVP item 9)
-    identity: IdentityService  # accounts (no route or access check uses them yet)
+    identity: IdentityService  # accounts (no access check uses them yet; plans are theirs)
+    plans: PlanService | None  # plans and monthly allowances (None: TA_PLANS_ENABLED is off)
     courses: list[CourseSummary]  # the courses TA_COURSES loads (empty: the fixture knowledge base)
     catalog: CatalogService
     production: ProductionService
@@ -679,20 +683,27 @@ def build_container(
         generated_video=settings.generated_video_config(),
     )
     planner = WorkflowPlanner([lesson_template(options), evaluation_template(), curriculum_template()], router, agents)
+    identity = IdentityService(SqlIdentityRepository(sessions), clock)
+    jobs = SqlTaskJobRepository(sessions, clock)
+    class_repo, assignment_repo = SqlClassRepository(sessions), SqlAssignmentRepository(sessions, clock)
+    plans = None
+    if settings.plans_enabled:
+        budgets = PlanService.without_generated_media(budgets)
+        plans = PlanService(SqlPlanRepository(sessions, clock), load_plans(settings.plans_file), identity,
+                            issuer=settings.account_issuer, tasks=task_repo, jobs=jobs, spend=spend,
+                            classes=class_repo, assignments=assignment_repo, goal=SqlGoalRepository(sessions, clock).get)
     orchestrator = Orchestrator(tasks=task_repo, engine=WorkflowEngine(agents, tools, router), planner=planner,
                                 agents=agents, tools=tools, router=router, events=events, observers=observers,
                                 spend=spend, budgets=budgets, clock=clock, results=results,
-                                store_errors=STORE_OUTAGES)
-    jobs = SqlTaskJobRepository(sessions, clock)
+                                store_errors=STORE_OUTAGES, account_scopes=plans.task_scope if plans else None)
     learner_repo = SqlLearnerRepository(sessions, clock)
-    class_repo = SqlClassRepository(sessions)
     lesson_releases = LessonReleaseService(SqlLessonReleaseRepository(sessions), class_repo, task_repo, artifacts,
                                            memory, events, clock)
     grade_overrides = SqlGradeOverrideRepository(sessions)
     task_service = TaskService(orchestrator, task_repo, event_repo, artifacts, jobs=jobs,
                                job_max_attempts=settings.job_max_attempts,
                                has_profile=lambda learner_id: learner_repo.get(learner_id) is not None,
-                               releases=lesson_releases)
+                               releases=lesson_releases, plans=plans)
     learner_deletion = LearnerDeletionService(SqlLearnerDataRepository(sessions, clock), artifacts, clock)
     task_worker = TaskWorker(jobs, task_service, poll_seconds=settings.worker_poll_seconds,
                              retry_backoff_seconds=settings.job_retry_backoff_seconds,
@@ -702,7 +713,8 @@ def build_container(
                                                  purge_objects=learner_deletion.purge_due,
                                                  shared_state=SharedStateSweeper(rate_limits, stream_store,
                                                                                  cache_store).sweep,
-                                                 provider_results=results.sweep),
+                                                 provider_results=results.sweep,
+                                                 usage=plans.reconcile if plans else None),
                              sweep_seconds=settings.worker_sweep_seconds)
     learner_service = LearnerService(memory, RetrieverKnowledgeBase(retriever), pedagogy, strategies)
     curriculum_service = CurriculumService(memory, RetrieverKnowledgeBase(retriever), curriculum, task_service, events)
@@ -710,13 +722,13 @@ def build_container(
         SqlAssessmentRepository(sessions, clock), AgentSemanticGrader(agents, tools, router, events), artifacts=artifacts,
         memory=memory, knowledge=RetrieverKnowledgeBase(retriever), curriculum=curriculum_service,
         tasks=task_service, events=events, config=assessment_config, spend=spend, budgets=budgets,
-        overrides=grade_overrides)
+        overrides=grade_overrides, plans=plans)
     assessment_port.bind(assessment_service)
     teaching_service = TeachingSessionService(
         SqlTeachingRepository(sessions, clock), TeachingRuntime(agents, tools, router, events), artifacts=artifacts,
         memory=memory, knowledge=RetrieverKnowledgeBase(retriever), curriculum=curriculum_service,
         tasks=task_service, events=events, assessment=assessment_service, config=settings.teaching_config(),
-        spend=spend, budgets=budgets)
+        spend=spend, budgets=budgets, plans=plans)
     learning_cycle_service = LearningCycleService(
         SqlLearningCycleRepository(sessions, clock), curriculum=curriculum_service, tasks=task_service,
         teaching=teaching_service, memory=memory, artifacts=artifacts, events=events, event_log=event_repo,
@@ -729,7 +741,7 @@ def build_container(
         batch=settings.sweep_batch)
     artifact_content = ArtifactContentService(artifacts)
     classes = ClassService(class_repo, memory, clock)
-    assignments = AssignmentService(SqlAssignmentRepository(sessions, clock), class_repo, memory, curriculum_service,
+    assignments = AssignmentService(assignment_repo, class_repo, memory, curriculum_service,
                                     courses=courses, events=events, clock=clock)
     curriculum_service.goal_lock = assignments.locks  # D7: what a learner may change on an assigned goal
     stream_limits = StreamLimits(max_seconds=settings.stream_max_seconds, poll_seconds=settings.stream_poll_seconds,
@@ -765,7 +777,8 @@ def build_container(
         lesson_reading=LessonReadingService(artifacts=artifacts, tasks=task_service, teaching=teaching_service,
                                             assessment=assessment_service, content=artifact_content),
         learner_deletion=learner_deletion,
-        identity=IdentityService(SqlIdentityRepository(sessions), clock),
+        identity=identity,
+        plans=plans,
         courses=courses,
         catalog=CatalogService(agents, registry, router, planner, frameworks, providers.registry, providers.selector),
         production=ProductionService(settings=settings, events=events, registry=providers.registry,

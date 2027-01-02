@@ -26,6 +26,7 @@ SENTINEL = "SENTINEL-ANSWER-KEY-41f7"  # the registered item's answer key: no le
 FORBIDDEN_KEYS = {"expected_answer", "accepted_answers", "acceptable_answers", "answer_key", "correct_answer",
                   "reference_answer", "known_errors", "workflow", "provider_requests", "node_states", "uri"}
 PUBLIC = {("GET", "/health")}
+PLANS = ("/plans", "/me/plan", "/me/usage/history", "/me/workspace/usage")  # 404 for everyone here: plans are off (tests/e2e/test_plans_api.py)
 NOT_FOUND = {"error": "NotFound", "detail": "not found"}
 
 
@@ -98,6 +99,7 @@ def routes(ids: dict) -> list[tuple[str, str, dict | None]]:
     return [
         ("GET", "/providers", None), ("GET", "/agents", None), ("GET", "/tools", None),
         ("GET", "/me", None), ("GET", "/courses", None),
+        *(("GET", path, None) for path in PLANS),
         ("PUT", f"/learners/{lid}", {"display_name": "hijacked"}),
         ("GET", f"/learners/{lid}", None),
         ("GET", f"/learners/{lid}/progress", None),
@@ -268,6 +270,9 @@ def test_learner_a_reaches_their_own_resources_without_internal_state(world) -> 
                 assert r.status_code in (403, 404), (path, r.text)
                 continue
             if path.endswith("/content"):  # a cycle artifact: its type is not servable (app/services/artifact_content.py)
+                assert (r.status_code, r.json()) == (404, NOT_FOUND), path
+                continue
+            if path in PLANS:
                 assert (r.status_code, r.json()) == (404, NOT_FOUND), path
                 continue
             assert r.status_code == 200, (path, r.text)

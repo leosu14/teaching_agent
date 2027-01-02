@@ -23,6 +23,7 @@ What a killed worker leaves behind, and who recovers it:
   past their expiry in database time, of keys no admission has counted since (`shared_state`).
 - Paid provider answers kept for a checkpoint that has since committed, or never will (app/providers/core/results.py):
   those of finished tasks, and those a failed task left unused for a week, are deleted (`provider_results`).
+- A place in a monthly allowance still held by work that stopped is settled (`usage`, app/services/plans.py).
 - A stranded task whose learner's data is deleted meanwhile gets no job: the recovery is a write for the learner, and
   is refused like any other once their rows are gone.
 
@@ -61,6 +62,7 @@ class SweepReport:
     objects_deleted: int = 0  # queued object deletions done on this pass
     objects_pending: int = 0  # queued object deletions the store refused again
     results_deleted: int = 0  # stored provider results no run needs any more (app/providers/core/results.py)
+    usage_settled: int = 0  # usage events settled for work that had stopped
     shared_state: object = None  # what the shared-state step deleted (app/storage/shared_state.py, SharedStateSweep)
 
 
@@ -69,7 +71,8 @@ class TaskSweeper:
                  idle: timedelta = TASK_LEASE, batch: int = 100,
                  purge_objects: Callable[[], ObjectPurge] | None = None,
                  shared_state: Callable[[], object] | None = None,
-                 provider_results: Callable[[], int] | None = None) -> None:
+                 provider_results: Callable[[], int] | None = None,
+                 usage: Callable[[], int] | None = None) -> None:
         self._tasks = tasks
         self._jobs = jobs
         self._service = service
@@ -78,6 +81,7 @@ class TaskSweeper:
         self._purge_objects = purge_objects
         self._shared_state = shared_state
         self._provider_results = provider_results
+        self._usage = usage
 
     def sweep(self) -> SweepReport:
         """One pass. Safe to run from several processes at once: each task gets at most one active job. Which leases
@@ -118,6 +122,8 @@ class TaskSweeper:
             report.shared_state = self._shared_state()
         if self._provider_results is not None:
             report.results_deleted = self._provider_results()
+        if self._usage is not None:
+            report.usage_settled = self._usage()
         return report
 
 

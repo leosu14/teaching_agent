@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import threading
 from collections.abc import Callable, Coroutine, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +23,17 @@ from app.schemas.lease import learner_writes
 from app.schemas.events import Event
 from app.schemas.job import JobConflict, JobKind, TaskJob
 from app.schemas.lesson import DiagnosticAnswers, LessonRequest
+from app.schemas.plans import UsageKind
 from app.schemas.review import WITHDRAWN_MESSAGE, LessonHeld, ReleaseStatus
 from app.schemas.task import Task, TaskStatus
+from app.services.plans import Charge, PlanService, counted
 from app.services.releases import LessonReleaseService
 from app.runtime.tasks.state_machine import InvalidTransition
 from app.storage.repositories import NotFound, SqlEventRepository, SqlTaskJobRepository, SqlTaskRepository
 
 __all__ = ["JobConflict", "TaskBusy", "TaskService"]
+
+logger = logging.getLogger(__name__)
 
 
 class TaskService:
@@ -39,11 +44,14 @@ class TaskService:
     def __init__(self, orchestrator: Orchestrator, tasks: SqlTaskRepository, events: SqlEventRepository,
                  artifacts: ArtifactService, jobs: SqlTaskJobRepository | None = None,
                  job_max_attempts: int = 3, has_profile: Callable[[str], bool] | None = None,
-                 releases: LessonReleaseService | None = None) -> None:
+                 releases: LessonReleaseService | None = None, plans: PlanService | None = None) -> None:
         self._orchestrator = orchestrator
         # Lesson approval (Important item 2): a lesson task created for a learner in a class that approves lessons
         # gets its PENDING release in the creating request; an evaluation of a held lesson is refused.
         self.releases = releases
+        # Monthly allowances (app/services/plans.py; None: plans are off). A lesson or evaluation is counted before its
+        # task exists (PlanAllowanceExhausted: nothing is created or spent), and settled by how the task ends.
+        self.plans = plans
         # Whether a learner has a profile row: a lesson may be queued before onboarding (no profile yet), and then a
         # missing learner row is not a deletion (`learner_writes(profile=False)`). Without it, assumed so.
         self._has_profile = has_profile or (lambda learner_id: True)
@@ -73,10 +81,14 @@ class TaskService:
             task_id = f"task_{digest[:24]}"
         existed = task_id is not None and self._exists(task_id)
         task_id = task_id or new_id("task")
-        if not existed:  # a retry of an earlier request keeps what was decided for it then
-            self._request_release(task_id, learner_id)
-        task = self._orchestrator.create_task(request=request, learner_id=learner_id, user_id=user_id,
-                                              task_id=task_id)
+        # A retry of a request that was not queued yet is counted here again (one event either way); one whose task ran
+        # keeps its outcome.
+        new = not existed or self._tasks.get(task_id).status == TaskStatus.CREATED
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id)) if new else nullcontext():
+            if not existed:  # a retry of an earlier request keeps what was decided for it then
+                self._request_release(task_id, learner_id)
+            task = self._orchestrator.create_task(request=request, learner_id=learner_id, user_id=user_id,
+                                                  task_id=task_id)
         if idempotency_key is not None and (task.request != request or task.learner_id != learner_id or task.user_id != user_id):
             raise JobConflict(task.task_id)
         if idempotency_key is not None and task.status != TaskStatus.CREATED:  # a retry of a request that already ran
@@ -130,7 +142,7 @@ class TaskService:
         # Before the enqueue: a job can be claimed as soon as it is stored.
         if self.withdrawn(task_id):
             raise LessonHeld(WITHDRAWN_MESSAGE)
-        with self._writes(task.learner_id, task_id):
+        with self._writes(task.learner_id, task_id), self._recounted(task):
             job = self._enqueue(task_id, JobKind.RESUME, {})
             # Again for a departure since that check: its settling ran before this job was stored, or failed.
             if self.withdrawn(task_id):
@@ -184,22 +196,57 @@ class TaskService:
 
     async def create_and_run(self, *, request: str, learner_id: str, user_id: str) -> Task:
         task_id = new_id("task")
-        self._request_release(task_id, learner_id)
-        task = self._stop_if_withdrawn(self._orchestrator.create_task(
-            request=request, learner_id=learner_id, user_id=user_id, task_id=task_id))
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id)):
+            self._request_release(task_id, learner_id)
+            task = self._stop_if_withdrawn(self._orchestrator.create_task(
+                request=request, learner_id=learner_id, user_id=user_id, task_id=task_id))
         if task.status == TaskStatus.CANCELLED:
             return task
-        return await self._orchestrator.run(task.task_id)
+        return await self.run(task.task_id)
 
     def create_lesson(self, *, lesson_request: LessonRequest, learner_id: str, user_id: str,
                       metadata: dict | None = None) -> Task:
         """A lesson task whose request is already structured (no interpretation step). `metadata` may carry the
         task's budget."""
         task_id = new_id("task")
-        self._request_release(task_id, learner_id)
-        return self._stop_if_withdrawn(self._orchestrator.create_planned_task(
-            request=lesson_request.raw_request, learner_id=learner_id, user_id=user_id, workflow_id=LESSON_WORKFLOW,
-            lesson_request=lesson_request, inputs={}, metadata=metadata, task_id=task_id))
+        with self._counted(UsageKind.LESSON, task_id, self._charge(user_id, learner_id, metadata)):
+            self._request_release(task_id, learner_id)
+            return self._stop_if_withdrawn(self._orchestrator.create_planned_task(
+                request=lesson_request.raw_request, learner_id=learner_id, user_id=user_id,
+                workflow_id=LESSON_WORKFLOW, lesson_request=lesson_request, inputs={}, metadata=metadata,
+                task_id=task_id))
+
+    # --- monthly allowances (app/services/plans.py) -----------------------------------------------------------------
+
+    def _charge(self, user_id: str, learner_id: str, metadata: dict | None = None) -> Charge:
+        """Who pays for a new lesson: the teacher's workspace for an assigned one, else `user_id`."""
+        return self.plans.lesson_charge(user_id, learner_id, metadata) if self.plans is not None else Charge(user_id)
+
+    def _counted(self, kind: UsageKind, task_id: str, charge: Charge):
+        """Takes a place for the lesson or evaluation created in the block. It stays held until the task ends."""
+        return counted(self.plans, charge, kind, task_id, task_id=task_id, settle=False,
+                       gone=lambda: not self._exists(task_id))
+
+    def _recounted(self, task: Task):
+        """A failed lesson or evaluation gave its place back, and so may one that was never run: running it takes one
+        again (PlanAllowanceExhausted). One that still has its place keeps it."""
+        workflow = task.plan.workflow_id if task.plan is not None else LESSON_WORKFLOW  # failed before it was planned
+        kind = {LESSON_WORKFLOW: UsageKind.LESSON, EVALUATION_WORKFLOW: UsageKind.EVALUATION}.get(workflow)
+        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None \
+                or self.plans.holds(task.task_id):
+            return nullcontext()
+        made = kind == UsageKind.LESSON and not self.plans.own_lesson(task.task_id)
+        return self._counted(kind, task.task_id, self._charge(task.user_id, task.learner_id, task.metadata)
+                             if made else self.plans.charge_on(task))
+
+    def _settled(self, task: Task) -> Task:
+        """After anything that can end a task. A failure here never fails the work: the sweeper settles it later."""
+        if self.plans is not None:
+            try:
+                self.plans.task_ended(task)
+            except Exception as exc:  # noqa: BLE001 - see above
+                logger.warning("task %s: its usage could not be settled: %s", task.task_id, type(exc).__name__)
+        return task
 
     def _exists(self, task_id: str) -> bool:
         try:
@@ -229,7 +276,7 @@ class TaskService:
         task = await self._orchestrator.stop(task_id)
         if task.status == TaskStatus.CANCELLED:
             self._job_store().cancel_queued(task_id)
-        return task
+        return self._settled(task)
 
     def stop_withdrawn_now(self, task_id: str) -> Task | None:
         """`stop_withdrawn` for synchronous callers (the sweeper)."""
@@ -264,7 +311,8 @@ class TaskService:
 
     async def run(self, task_id: str) -> Task:
         """Execute a created task until it completes, waits, pauses or fails."""
-        return await self._orchestrator.run(task_id)
+        with self._recounted(self._tasks.get(task_id)):
+            return self._settled(await self._orchestrator.run(task_id))
 
     async def submit_assessment_for(self, learner_id: str, task_id: str, answers: DiagnosticAnswers) -> Task:
         task = self._tasks.get(task_id)
@@ -282,12 +330,12 @@ class TaskService:
         task = self._tasks.get(task_id)
         if task.status != TaskStatus.WAITING or task.waiting is None:
             raise InvalidTransition(f"task {task_id} is not waiting for answers")
-        return await self._orchestrator.submit_input(task_id, task.waiting.node_id, payload)
+        return self._settled(await self._orchestrator.submit_input(task_id, task.waiting.node_id, payload))
 
     async def start_evaluation(self, lesson_task_id: str, *, user_id: str) -> Task:
         """Start the post-lesson evaluation of a completed lesson task. Runs until it waits for answers."""
         task = self.create_evaluation(lesson_task_id, user_id=user_id)
-        return await self._orchestrator.run(task.task_id)
+        return await self.run(task.task_id)
 
     def create_evaluation(self, lesson_task_id: str, *, user_id: str, metadata: dict | None = None) -> Task:
         """The evaluation task of a completed lesson task, created but not run (`metadata`: e.g. a learning cycle's
@@ -297,15 +345,19 @@ class TaskService:
             raise InvalidTransition(f"task {lesson_task_id} is not a completed lesson")
         if self.releases is not None:
             self.releases.check(lesson_task_id)  # a held lesson is not evaluated (LessonHeld, 409)
-        return self._orchestrator.create_planned_task(
-            request=f"Evaluate lesson {lesson_task_id}", learner_id=lesson.learner_id, user_id=user_id,
-            workflow_id=EVALUATION_WORKFLOW, lesson_request=lesson.plan.lesson_request,
-            inputs={LESSON_TASK: lesson_task_id}, metadata=metadata,
-        )
+        task_id = new_id("task")
+        charge = self.plans.charge_on(lesson, user_id=user_id) if self.plans is not None else Charge(user_id)
+        with self._counted(UsageKind.EVALUATION, task_id, charge):
+            return self._orchestrator.create_planned_task(
+                request=f"Evaluate lesson {lesson_task_id}", learner_id=lesson.learner_id, user_id=user_id,
+                workflow_id=EVALUATION_WORKFLOW, lesson_request=lesson.plan.lesson_request,
+                inputs={LESSON_TASK: lesson_task_id}, metadata=metadata, task_id=task_id,
+            )
 
     async def resume(self, task_id: str, *, run_id: str | None = None) -> Task:
         """`run_id`: see `Orchestrator.resume` (a RESUME job passes its id, so its retry repeats no run that ended)."""
-        return await self._orchestrator.resume(task_id, run_id=run_id)
+        with self._recounted(self._tasks.get(task_id)):
+            return self._settled(await self._orchestrator.resume(task_id, run_id=run_id))
 
     def invalidate(self, task_id: str, node_ids: list[str]) -> list[str]:
         return self._orchestrator.invalidate(task_id, node_ids)
@@ -343,7 +395,7 @@ class TaskService:
         if on_work:
             _run_sync(self._orchestrator.release(task_id))
             task = self._tasks.get(task_id)
-        return task
+        return self._settled(task)
 
     def get(self, task_id: str) -> Task:
         return self._tasks.get(task_id)

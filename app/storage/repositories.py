@@ -2142,10 +2142,11 @@ ERASED_TABLES = (
 # The shared state's bookkeeping (issue #66 PR 2) holds no learner data: a provider's rate-limit window and slots, and
 # the open stream slots (a hash of the principal and an expiry, gone when the stream closes or the slot expires).
 # The account tables (app/storage/identity.py) are the person, not what they learned: they name no learner, and deleting
-# learning data does not delete an account.
+# learning data does not delete an account. So are its plan and its usage events (app/storage/plans.py): ids, kinds,
+# months and amounts; deleting a lesson does not give its place in the month back.
 KEPT_TABLES = ("classes", "class_assignments", "assessment_rubrics", "object_deletions", "rate_limit_starts",
                "rate_limit_slots", "stream_slots", "users", "user_identities", "user_roles", "teacher_profiles",
-               "student_profiles", "user_preferences") + RETAINED_RECORDS
+               "student_profiles", "user_preferences", "subscriptions", "subscription_changes", "usage_events") + RETAINED_RECORDS
 CONTENT_ADDRESSED = "objects/sha256/"  # app/artifacts/service.py: media stored once and shared by identical bytes
 _CHUNK = 500  # ids per IN list
 OBJECT_RETRY = timedelta(seconds=30)  # the first wait before an object deletion that failed is tried again

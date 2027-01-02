@@ -222,13 +222,30 @@ implemented, tested and enabled. The account tables below do not change this. Th
 ### Accounts (not used for access yet)
 
 `users`, `user_identities`, `user_roles`, `teacher_profiles`, `student_profiles` and `user_preferences` (revision 0009)
-are the foundation for accounts. No route reads or writes them: the `Principal` still comes from the authenticator
-alone, so a stored role, profile or `disabled` status gives and removes no access today. Their rules for later use:
+are the foundation for accounts. Only plans use them (`TA_PLANS_ENABLED`, off, and refused in production): a disabled
+account is then refused work that counts (403). They decide no access to data: the `Principal` still comes from the authenticator
+alone, so a stored role or profile gives no access today. Their rules for later use:
 
 - The server makes the user id. A sign-in is matched only by its exact issuer and subject, never by a name or an email
   address (none is stored), and never connects to an existing learner, teacher or user id.
 - Only a row of `user_roles` is a role. Profiles and preferences are not, and an unknown stored role is an error.
 - Accounts are disabled, not deleted, and no foreign key cascades.
+
+### Plans
+
+`TA_PLANS_ENABLED=true` with `TA_DEPLOYMENT=production` stops startup, until the isolation above has been reviewed. The
+plan is read from `subscriptions` for the authenticated principal; no body, query or header names one, and no route
+changes one. `/me/plan` and `/me/usage/history` answer for the caller only.
+
+Who pays for assigned work is decided from stored rows only: the assignment's record for that learner and goal, the
+class's roster and its teacher, and only while the goal still has the assigned targets (`PlanService.charge`). A goal that merely names an assignment in its metadata is the
+learner's own. So a student reaches the allowance of a teacher only through work assigned to them in a class they are
+in, and never another teacher's or school's; the roster check is the one that school isolation tightens. A student sees
+their own share and whether the class has anything left, never the teacher's plan, limits or totals. A fair-use limit
+can differ between plans, so `GET /plans` gives those limits to teachers only. `/me/workspace/usage` lists the learners
+of the caller's own classes in the caller's own school. One teacher account with classes in two schools has one
+allowance for both; that must be separated before the School plan exists. An allowance limits what an account may
+spend; it grants no access to any learner.
 
 ### Teacher review
 

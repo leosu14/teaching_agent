@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     # refuses to start while a real vendor in use has none declared, so the step cannot be forgotten.
     vendor_caps: str = ""
     routing_file: Path = REPO_ROOT / "config" / "routing.toml"
+    # Plans and monthly allowances (app/services/plans.py, docs/configuration.md). Off: nothing is counted or refused,
+    # and the plan routes answer 404. Refused in production until the accounts' data isolation is reviewed.
+    plans_enabled: bool = False
+    plans_file: Path = REPO_ROOT / "config" / "plans.toml"  # what each plan includes
+    account_issuer: str = Field(default="gateway", min_length=1, max_length=200)  # who signs the callers in
 
     # LLM, TTS, image and search providers: unprefixed variables (LLM_PROVIDER, TTS_PROVIDER, ...), see
     # app/config/providers.py. Every capability defaults to its mock provider.
@@ -436,6 +441,9 @@ class Settings(BaseSettings):
         elif self.auth_gateway_secret is None or len(self.auth_gateway_secret.get_secret_value()) < 32:
             problems.append("TA_AUTH_GATEWAY_SECRET (or TA_AUTH_GATEWAY_SECRET_FILE) must be set, at least 32 "
                             "characters")
+        if self.plans_enabled:
+            problems.append("TA_PLANS_ENABLED must be false: plans are not open to real users yet (the isolation between "
+                            "accounts has to be reviewed first)")
         if self.worker_embedded:
             problems.append("TA_WORKER_EMBEDDED must be false: the worker runs as its own process")
         if self.dev_live_reload:

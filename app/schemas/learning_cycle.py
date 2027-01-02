@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 from app.schemas.common import Schema
 from app.schemas.curriculum import NextLearningAction
 from app.schemas.lesson import LearnerAnswer
+from app.schemas.plans import AllowanceSource
 from app.schemas.teaching import LearnerInputKind, PublicQuestion, TeachingTurn
 
 
@@ -99,6 +100,7 @@ class CycleFailure(Schema):
     message: str = Field(max_length=500)
     step_id: str | None = None
     category: str | None = None  # the child task's failure category (ProviderError, BudgetExceededError, ...)
+    source: AllowanceSource | None = None  # category PlanAllowanceExhausted: whose allowance it was
     at: datetime
 
 

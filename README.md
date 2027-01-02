@@ -231,6 +231,7 @@ development tokens and the test mechanism.
 | GET | `/lessons/{lesson_id}/reading` | The lesson's teaching text for the learner: no exercise, check question or narration, and no sentence that states an answer they are graded on or the answer of a question open for them (409 until the lesson is complete) |
 | GET | `/me` | The caller: user id, learner ids, roles |
 | GET | `/courses` | The courses `TA_COURSES` loads (subject, framework, levels, topics; no probes or answers) |
+| GET | `/plans`, `/me/plan`, `/me/usage/history`, `/me/workspace/usage` | What each plan includes, the caller's own plan, allowances and monthly usage, and for a teacher what each student used (404 unless `TA_PLANS_ENABLED`, which production refuses) |
 | POST/GET | `/classes` | Create a class with its join code / the caller's classes and rosters (`teacher` role) |
 | GET | `/classes/{id}` | A class of the caller and its roster |
 | POST | `/classes/{id}/join-code` | A new join code (the old one stops working; the roster stays) |

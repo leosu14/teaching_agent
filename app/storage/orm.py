@@ -589,3 +589,52 @@ class UserPreferencesRow(Base):
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
+# --- plans (app/schemas/plans.py) ------------------------------------------------------------------------------------
+# An account's plan and its counted lessons and tutoring actions. They name accounts and random task ids, never a
+# learner. The monthly totals are in spend_counters, under the scope `account:{user_id}:{YYYY-MM}`.
+
+
+class SubscriptionRow(Base):
+    """An account's plan. An account without a row is on the default plan. No payment state is kept here."""
+
+    __tablename__ = "subscriptions"
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), primary_key=True)
+    plan: Mapped[str] = mapped_column(String(16))
+    source: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SubscriptionChangeRow(Base):
+    """Append-only: every plan an account was given, in order."""
+
+    __tablename__ = "subscription_changes"
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"), index=True)
+    plan: Mapped[str] = mapped_column(String(16))
+    previous: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UsageEventRow(Base):
+    """One counted lesson, tutoring action or evaluation. `event_id` is its idempotency key, derived from the account
+    and what is counted, so the same work is counted once however often it is asked for."""
+
+    __tablename__ = "usage_events"
+    __table_args__ = (Index("ix_usage_events_user_period", "user_id", "period"),
+                      Index("ix_usage_events_state", "state", "updated_at"))
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), ForeignKey("users.user_id"))
+    kind: Mapped[str] = mapped_column(String(16))
+    plan: Mapped[str] = mapped_column(String(16))
+    period: Mapped[str] = mapped_column(String(7))
+    state: Mapped[str] = mapped_column(String(16))
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    student_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # assigned work (app/schemas/plans.py)
+    credit_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    round: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    joined: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

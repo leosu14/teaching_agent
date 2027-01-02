@@ -10,6 +10,8 @@ Audio failure policy, applied by the workflow after the node:
 - An optional segment that fails never stops the task: it becomes a warning and its slide plays without it.
 - A required segment that fails follows `AudioFailurePolicy`: `fail` (the default) fails the task with an explicit
   error; `continue` completes it with a warning. Every audio asset already generated is kept either way.
+- Once the account's monthly speech allowance is used up (plans, app/services/plans.py), the segments that do not fit
+  are left out whatever the policy, required or not: the lesson completes, and those slides play without narration.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
+from app.observability.budget import ALLOWANCE_SCOPES, BudgetExceededError
 from app.runtime.workflow.nodes import Node, NodeFatal, NodeResult, NodeRuntime, StateView
 from app.schemas.artifact import Artifact
 from app.schemas.audio import (
@@ -34,6 +37,7 @@ from app.schemas.audio import (
 from app.schemas.events import EventType
 from app.tools.base import ToolCaller, ToolError, ToolNotFound, ToolPermissionError
 
+ALLOWANCE_USED_UP = "this month's speech allowance is used up"
 AudioFailurePolicy = Literal["fail", "continue"]
 
 NARRATION_TOOLS = frozenset({"audio.find_asset", "tts.synthesize", "audio.create_asset"})
@@ -86,9 +90,9 @@ class NarrationNode(Node):
         request = segment.tts_request(data.output_format, data.sample_rate)
         name = asset_name(segment)
 
-        def failure(stage, reason: str, errors=()) -> AudioSegmentFailure:
+        def failure(stage, reason: str, errors=(), required: bool = segment.required) -> AudioSegmentFailure:
             return AudioSegmentFailure(segment_id=segment.segment_id, slide_id=segment.slide_id,
-                                       required=segment.required, stage=stage, reason=reason[:1000],
+                                       required=required, stage=stage, reason=reason[:1000],
                                        errors=list(errors))
 
         found = await rt.tools.call(caller, "audio.find_asset",
@@ -104,6 +108,11 @@ class NarrationNode(Node):
             tts = await rt.tools.call(caller, "tts.synthesize", request, scope)
         except (ToolPermissionError, ToolNotFound):
             raise
+        except BudgetExceededError as exc:
+            if exc.scope not in ALLOWANCE_SCOPES:  # the task's or the operator's own limit: the task stops
+                raise
+            scope.emit(EventType.TTS_COMPLETED, segment_id=segment.segment_id, ok=False, error=ALLOWANCE_USED_UP)
+            return failure("tts", ALLOWANCE_USED_UP, required=False)
         except ToolError as exc:
             scope.emit(EventType.TTS_COMPLETED, segment_id=segment.segment_id, ok=False, error=str(exc)[:1000])
             return failure("tts", str(exc))
