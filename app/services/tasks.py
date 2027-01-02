@@ -235,8 +235,9 @@ class TaskService:
         if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None \
                 or self.plans.holds(task.task_id):
             return nullcontext()
+        made = kind == UsageKind.LESSON and not self.plans.own_lesson(task.task_id)
         return self._counted(kind, task.task_id, self._charge(task.user_id, task.learner_id, task.metadata)
-                             if kind == UsageKind.LESSON else self.plans.charge_on(task))
+                             if made else self.plans.charge_on(task))
 
     def _settled(self, task: Task) -> Task:
         """After anything that can end a task. A failure here never fails the work: the sweeper settles it later."""

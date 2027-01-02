@@ -10,9 +10,13 @@ import pytest
 from sqlalchemy import select
 
 from app.api.auth import TEACHER
+from app.runtime.workflows.lesson_generation import FOCUS_KEY, GOAL_KEY
 from app.schemas.common import utcnow
 from app.schemas.learner import LearnerProfileInput
 from app.schemas.learning_cycle import LearnerPrompt
+from app.schemas.lesson import LessonRequest
+from app.schemas.plans import UsageState
+from app.services.curriculum import LESSON_CAPABILITIES
 from app.services.plans import Charge
 from app.storage.orm import SpendCounterRow
 from tests.auth import TestAuth, client_for, settle
@@ -235,3 +239,31 @@ def test_queued_work_keeps_the_payer_it_was_counted_under(world) -> None:
         settle(ana, queued)
         assert w.pool(ana) == before
         assert all(x["used"] == x["reserved"] == 0 for x in ana.get("/me/plan").json()["allowances"])
+
+
+def test_a_lesson_that_was_the_students_own_stays_theirs_when_it_is_resumed(world) -> None:
+    w = world()
+    with w.student(ANA) as ana:
+        made = ana.post("/classes", json={"name": "c"}, headers=w.teacher()).json()
+        join = lambda: ana.post(f"/learners/{ANA}/classes", json={"join_code": made["join_code"]}).status_code  # noqa: E731
+        assert join() == 201
+        assert ana.post(f"/classes/{made['class_id']}/assignments", headers=w.teacher(),
+                        json=assignment_body(utcnow() + timedelta(days=7))).status_code == 201
+        [goal] = ana.get(f"/learners/{ANA}/goals").json()
+        assert ana.delete(f"/classes/{made['class_id']}/learners/{ANA}").status_code == 204
+        targets = lambda *t: ana.patch(f"/goals/{goal['goal_id']}", json={"target_concepts": list(t)})  # noqa: E731
+        assert targets("es.subjunctive").status_code == 200
+        lesson = w.c.task_service.create_lesson(
+            lesson_request=LessonRequest(raw_request="x", subject="spanish", topic="subjunctive", framework_id="cefr",
+                                         capabilities=LESSON_CAPABILITIES),
+            learner_id=ANA, user_id=ANA,
+            metadata={GOAL_KEY: goal["goal_id"], FOCUS_KEY: {"concept_id": "es.subjunctive"}})
+        plans = w.c.plans
+        plans._repo.finish(UsageState.RELEASED, plans._repo.event_of(lesson.task_id).event_id)  # as when it failed
+        assert targets(*goal["target_concepts"]).status_code == 200
+        assert join() in (200, 201)
+        assert plans.charge(ANA, ANA, goal["goal_id"]) == Charge("tom", ANA)  # new work is the class's again
+        settle(ana, ana.post(f"/tasks/{lesson.task_id}/resume"))
+        assert w.pool(ana) == {k: 0 for k in w.pool(ana)}
+        own = {x["key"]: x["used"] + x["reserved"] for x in ana.get("/me/plan").json()["allowances"]}
+        assert own["lessons"] == 1
