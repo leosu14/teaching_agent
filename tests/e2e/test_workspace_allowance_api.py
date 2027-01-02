@@ -15,7 +15,7 @@ from app.schemas.learner import LearnerProfileInput
 from app.schemas.learning_cycle import LearnerPrompt
 from app.services.plans import Charge
 from app.storage.orm import SpendCounterRow
-from tests.auth import TestAuth, client_for
+from tests.auth import TestAuth, client_for, settle
 from tests.e2e.test_class_assignments_api import assignment_body
 from tests.e2e.test_get_purity import Writes
 from tests.learning_cycle_fixtures import ScriptedLearner
@@ -103,10 +103,10 @@ def test_two_students_share_one_lesson_and_each_action_counts_for_the_teacher(wo
         assert mine["classes"] == [{"class_id": room, "name": "tom's class", "learner_id": ANA, "available": False,
                                     "allowances": [{"key": "tutoring_actions", "used": 2, "reserved": 0, "limit": 2,
                                                     "remaining": 0},
-                                                   {"key": "repeat_lessons", "used": 0, "reserved": 0, "limit": 1,
-                                                    "remaining": 1}]}]
+                                                   {"key": "lessons", "used": 1, "reserved": 0, "limit": 1,
+                                                    "remaining": 0}]}]
         plan = ana.get("/me/plan", headers=w.teacher()).json()
-        assert plan["scope"] == "workspace" and plan["student_limits"] == {"tutoring_actions": 2, "repeat_lessons": 1}
+        assert plan["scope"] == "workspace" and plan["student_limits"] == {"tutoring_actions": 2, "lessons": 1}
         usage = ana.get("/me/workspace/usage", headers=w.teacher()).json()
         assert [(s["display_name"], s["allowances"][0]["used"]) for s in usage["students"]] == [("Ana", 2), ("Ben", 2)]
         assert usage["teacher_tutoring_actions"] == usage["other_students_tutoring_actions"] == 0
@@ -134,11 +134,11 @@ def test_a_used_up_class_refuses_a_student_without_saying_anything_of_the_teache
         assert start(ana, ANA).status_code == 201
         [seen] = ana.get("/me/plan").json()["classes"]
         assert set(seen) == {"class_id", "name", "learner_id", "available", "allowances"}
-        assert {x["key"] for x in seen["allowances"]} == {"tutoring_actions", "repeat_lessons"}
+        assert {x["key"] for x in seen["allowances"]} == {"tutoring_actions", "lessons"}
         # Which plan has which fair-use limit is for teachers: a student could tell the teacher's plan from their own.
         assert all(p["student_limits"] == {} for p in ana.get("/plans").json())
         assert ana.get("/plans", headers=w.teacher()).json()[0]["student_limits"] == {"tutoring_actions": 2,
-                                                                                     "repeat_lessons": 1}
+                                                                                     "lessons": 1}
 
 
 def test_no_request_can_name_another_payer(world) -> None:
@@ -199,3 +199,39 @@ def test_a_student_who_left_goes_on_with_their_own_allowance(world) -> None:
         assert {x["key"]: x["used"] for x in ana.get("/me/plan").json()["allowances"]}["tutoring_actions"] == 1
         usage = ana.get("/me/workspace/usage", headers=w.teacher()).json()
         assert usage["students"] == [] and usage["other_students_tutoring_actions"] == 1
+
+
+def test_a_goal_changed_after_leaving_is_no_longer_the_teachers_on_rejoining(world) -> None:
+    w = world()
+    with w.student(ANA) as ana:
+        made = ana.post("/classes", json={"name": "c"}, headers=w.teacher()).json()
+        join = lambda: ana.post(f"/learners/{ANA}/classes", json={"join_code": made["join_code"]}).status_code  # noqa: E731
+        assert join() == 201
+        for target in ({}, {"topics": [], "target_level": "A2", "framework_id": "cefr"}):  # topics, and a level
+            assert ana.post(f"/classes/{made['class_id']}/assignments", headers=w.teacher(),
+                            json=assignment_body(utcnow() + timedelta(days=7), **target)).status_code == 201
+        goals = ana.get(f"/learners/{ANA}/goals").json()
+        assert len(goals) == 2
+        assert all(w.c.plans.charge(ANA, ANA, g["goal_id"]) == Charge("tom", ANA) for g in goals)
+        assert ana.delete(f"/classes/{made['class_id']}/learners/{ANA}").status_code == 204
+        for g in goals:
+            assert ana.patch(f"/goals/{g['goal_id']}", json={"target_concepts": ["es.subjunctive"]}).status_code == 200
+        assert join() in (200, 201)
+        assert all(w.c.plans.charge(ANA, ANA, g["goal_id"]) == Charge(ANA) for g in goals)
+        assert start(ana, ANA).status_code == 201
+        assert w.pool(ana) == {k: 0 for k in w.pool(ana)}
+
+
+def test_queued_work_keeps_the_payer_it_was_counted_under(world) -> None:
+    w = world(free={"tutoring_actions": 30}, student={})
+    with w.student(ANA) as ana:
+        room = w.a_class(ana, ANA)
+        view = go_on(ana, start(ana, ANA).json(), ScriptedLearner(prefix="d"), until="SESSION_QUESTION")
+        lesson = next(s["child_id"] for s in view["steps"] if s["kind"] == "LESSON")
+        queued = ana.post(f"/tasks/{lesson}/evaluation")
+        assert queued.status_code == 202
+        before = w.pool(ana)
+        assert ana.delete(f"/classes/{room}/learners/{ANA}").status_code == 204
+        settle(ana, queued)
+        assert w.pool(ana) == before
+        assert all(x["used"] == x["reserved"] == 0 for x in ana.get("/me/plan").json()["allowances"])

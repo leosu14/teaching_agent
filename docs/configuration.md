@@ -190,7 +190,7 @@ account may use in a month, and both apply. Neither is a guaranteed maximum bill
 | Speech characters | 10,000 | 100,000 |
 | Web searches | 50 | 400 |
 | One student's share of a teacher's tutoring and evaluation actions | 10 | 60 |
-| Assigned lessons made again for one student | 1 | 5 |
+| One student's share of a teacher's lessons | 4 | 20 |
 
 A limit that is left out is not limited. `max_llm_tokens` and `max_provider_cost_usd` may be set too, for
 an account and for one student, and `max_class_copies_cost_usd` for an account: monthly ceilings that no response shows
@@ -209,9 +209,11 @@ How it counts:
   reach it. The first takes the place; the others join it, also in a later month, and use none of the teacher's speech
   and searches. The operator still pays for every version: what the others cost is in `report` under `class_copies`,
   and `max_class_copies_cost_usd` can bound it. When a student needs the same lesson again, that takes another place,
-  shared the same way.
+  shared the same way. A lesson on something the assigned topic builds on is a lesson too: a student who lacks it gets
+  it first, and it takes a place.
 - **Tutoring and evaluation count per student and action**, also in assigned work.
-- **Fair use**: a student past their share of the teacher's allowance, or in a class whose allowance is used up, stops
+- **Fair use** covers actions and the lesson places that one student's lessons take (those they join are not
+  counted). Speech and searches follow the places. A student past their share of the teacher's allowance, or in a class whose allowance is used up, stops
   there until the next month. Assigned work never moves to the student's own allowance.
 - **Month**: the calendar month in UTC, by the database's clock. Allowances reset on the 1st at 00:00 UTC; nothing
   carries over. Work counts in the month it was started in.

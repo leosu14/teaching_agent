@@ -12,7 +12,8 @@ from app.schemas.assignment import AssignmentLearner, ClassAssignment
 from app.schemas.classroom import Classroom
 from app.schemas.common import new_id
 from app.schemas.identity import NewUser
-from app.schemas.plans import AllowanceFull, PlanId, UsageKind, UsageState, account_month_scope, period_of
+from app.schemas.learner import LearningGoal
+from app.schemas.plans import AllowanceFull, PlanId, UsageKind, UsageState, account_month_scope, period_of, student_ref
 from app.services.identity import IdentityService
 from app.services.plans import PlanService
 from app.storage.identity import SqlIdentityRepository
@@ -20,6 +21,7 @@ from app.storage.plans import SqlPlanRepository
 from app.storage.repositories import (
     SqlAssignmentRepository,
     SqlClassRepository,
+    SqlGoalRepository,
     SqlSpendRepository,
     SqlTaskJobRepository,
     SqlTaskRepository,
@@ -27,7 +29,7 @@ from app.storage.repositories import (
 
 ISSUER = "gateway"
 FREE = {"lessons": 2, "tutoring_actions": 3, "speech_characters": 100000, "searches": 1000}
-STUDENT = {"tutoring_actions": 2, "repeat_lessons": 1}  # one student's fair use of a Free workspace
+STUDENT = {"tutoring_actions": 2, "lessons": 1}  # one student's fair use of a Free workspace
 PRO = {"lessons": 10, "tutoring_actions": 30, "speech_characters": 200000, "searches": 2000}
 
 
@@ -85,7 +87,8 @@ def plan_service(sessions, directory: Path, clock, **limits) -> PlanService:
                        IdentityService(SqlIdentityRepository(sessions), clock), issuer=ISSUER,
                        tasks=SqlTaskRepository(sessions, clock), jobs=SqlTaskJobRepository(sessions, clock),
                        spend=SqlSpendRepository(sessions, clock), classes=SqlClassRepository(sessions),
-                       assignments=SqlAssignmentRepository(sessions, clock))
+                       assignments=SqlAssignmentRepository(sessions, clock),
+                       goal=SqlGoalRepository(sessions, clock).get)
 
 
 def race_for_places(sessions, clock, *, limit: int, workers: int = 8, each: int = 4) -> None:
@@ -133,10 +136,17 @@ def assign(sessions, clock, teacher: str, *students: str, name: str = "a1", tena
         assignment_id=name, class_id=room.class_id, created_by=teacher, title=name, domain="spanish", framework_id="cefr",
         target_concepts=["c1"], due_at=clock() + timedelta(days=30), created_at=clock(), updated_at=clock()))
     for student in students:
-        classes.join(room.class_id, student, clock(), tenant)
-        assignments.record_learner(AssignmentLearner(assignment_id=name, learner_id=student,
-                                                     goal_id=goal_of(name, student), assigned_at=clock()))
+        give(sessions, clock, room.class_id, student, name=name, tenant=tenant)
     return room.class_id
+
+
+def give(sessions, clock, class_id: str, student: str, *, name: str = "a1", tenant: str | None = None) -> None:
+    """The student joins the class and gets its assignment."""
+    SqlClassRepository(sessions).join(class_id, student, clock(), tenant)
+    SqlGoalRepository(sessions, clock).save(LearningGoal(goal_id=goal_of(name, student), learner_id=student,
+                                                         domain="spanish", target_concepts=["c1"]))
+    SqlAssignmentRepository(sessions, clock).record_learner(AssignmentLearner(
+        assignment_id=name, learner_id=student, goal_id=goal_of(name, student), assigned_at=clock()))
 
 
 def goal_of(assignment: str, student: str) -> str:
@@ -175,4 +185,7 @@ def race_for_one_lesson(plans: PlanService, sessions, clock, *, students: int = 
     mine = [e for e in events if e.kind == UsageKind.LESSON]
     assert len(mine) == students and {e.round for e in mine} == {1}
     assert len([e for e in events if e.kind == UsageKind.CLASS_LESSON]) == 1
-    assert sum(not e.joined for e in mine) >= 1
+    # A released one may have been taken back by its second request, and be in progress. One version has the place.
+    assert [e.joined for e in mine if e.state != UsageState.RELEASED].count(False) == 1
+    shares = [plans._student_usage(student_ref(events[0].user_id, s), period_of(clock()))["lessons"] for s in names]
+    assert sorted(map(sum, shares)) == [0] * (students - 1) + [1]  # also after the one that took the place failed

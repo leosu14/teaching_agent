@@ -41,7 +41,7 @@ searches = 50                    # 10 per lesson; the demo lesson makes 5
 
 [plans.free.student_limits]
 tutoring_actions = 10
-repeat_lessons = 1               # an assigned lesson made again for the same student
+lessons = 4                      # new lessons one student starts for the class; joining another's is free
 # max_llm_tokens and max_provider_cost_usd can also be set here.
 
 [plans.pro]
@@ -59,7 +59,7 @@ searches = 400
 
 [plans.pro.student_limits]
 tutoring_actions = 60
-repeat_lessons = 5
+lessons = 20
 
 # Not available: the application refuses to start if this is changed (app/schemas/plans.py), until school-level data
 # isolation is finished and reviewed.

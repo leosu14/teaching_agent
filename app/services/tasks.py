@@ -232,7 +232,8 @@ class TaskService:
         again (PlanAllowanceExhausted). One that still has its place keeps it."""
         workflow = task.plan.workflow_id if task.plan is not None else LESSON_WORKFLOW  # failed before it was planned
         kind = {LESSON_WORKFLOW: UsageKind.LESSON, EVALUATION_WORKFLOW: UsageKind.EVALUATION}.get(workflow)
-        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None:
+        if task.status not in (TaskStatus.FAILED, TaskStatus.CREATED) or kind is None or self.plans is None \
+                or self.plans.holds(task.task_id):
             return nullcontext()
         return self._counted(kind, task.task_id, self._charge(task.user_id, task.learner_id, task.metadata)
                              if kind == UsageKind.LESSON else self.plans.charge_on(task))

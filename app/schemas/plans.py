@@ -50,9 +50,6 @@ COUNTER_OF = {Allowance.LESSONS: "lessons", Allowance.TUTORING: "tutoring_action
               Allowance.SPEECH: "tts_characters", Allowance.SEARCHES: "search_requests"}
 
 
-REPEATS = "repeat_lessons"  # the counter, in a student's monthly scope, of assigned lessons made for them again
-
-
 class UsageState(str, Enum):
     HELD = "held"  # in progress: it takes a place in the allowance
     USED = "used"
@@ -85,7 +82,7 @@ class StudentLimits(Schema):
     The last two are never shown to users."""
 
     tutoring_actions: int | None = Field(default=None, ge=0)
-    repeat_lessons: int | None = Field(default=None, ge=0)  # an assigned lesson made for the same student again
+    lessons: int | None = Field(default=None, ge=0)  # places taken: not their versions of lessons another student has
     max_llm_tokens: int | None = Field(default=None, ge=0)
     max_provider_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
@@ -152,8 +149,8 @@ class UsageEvent(Schema):
     task_id: str | None = None  # the lesson or evaluation task whose outcome settles it
     student_id: str | None = None  # assigned work, paid by the teacher's workspace: whose it was
     credit_id: str | None = None  # a lesson of assigned work: the CLASS_LESSON event whose place it shares
-    round: int | None = None  # ... and the how-manieth lesson on this it is for the student
-    joined: bool = False  # ... and whether that place was taken before, by another student's lesson
+    round: int | None = None  # ... how many lessons on this the student has had with it
+    joined: bool = False  # ... and whether another student's lesson has taken that place
     created_at: datetime
     updated_at: datetime
 
@@ -220,7 +217,7 @@ class AllowanceView(Schema):
 class StudentAllowanceView(Schema):
     """One student's use of a teacher's workspace, against their fair-use limit."""
 
-    key: Literal["tutoring_actions", "repeat_lessons"]
+    key: Literal["tutoring_actions", "lessons"]
     used: int
     reserved: int
     limit: int | None

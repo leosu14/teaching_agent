@@ -276,7 +276,7 @@ class AssessmentService:
             new = self._repo.attempt(attempt_id) is None
             try:
                 with counted(self._plans if new else None, self._charge(m.task), UsageKind.EVALUATION,
-                             f"attempt:{attempt_id}",  # the client's own id: never the name of an evaluation task
+                             f"attempt:{data.learner_id}:{attempt_id}",  # the client's own id: never the name of an evaluation task
                              gone=lambda: self._repo.attempt(attempt_id) is None,
                              stored=lambda: self._repo.attempt(attempt_id) is not None):
                     result = await self.assess(AssessRequest(

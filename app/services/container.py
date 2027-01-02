@@ -691,7 +691,7 @@ def build_container(
         budgets = PlanService.without_generated_media(budgets)
         plans = PlanService(SqlPlanRepository(sessions, clock), load_plans(settings.plans_file), identity,
                             issuer=settings.account_issuer, tasks=task_repo, jobs=jobs, spend=spend,
-                            classes=class_repo, assignments=assignment_repo)
+                            classes=class_repo, assignments=assignment_repo, goal=SqlGoalRepository(sessions, clock).get)
     orchestrator = Orchestrator(tasks=task_repo, engine=WorkflowEngine(agents, tools, router), planner=planner,
                                 agents=agents, tools=tools, router=router, events=events, observers=observers,
                                 spend=spend, budgets=budgets, clock=clock, results=results,

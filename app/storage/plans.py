@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
@@ -23,7 +23,6 @@ from app.schemas.learner import stable_id
 from app.schemas.plans import (
     ALLOWANCE_OF,
     COUNTER_OF,
-    REPEATS,
     Allowance,
     AllowanceFull,
     PlanChange,
@@ -143,19 +142,17 @@ class SqlPlanRepository:
         def apply(s: Session) -> bool:
             now = self._time.now(s)
             period = period_of(now)
-            values = {"plan": plan.value, "period": period, "state": UsageState.HELD.value, "updated_at": now}
+            values = {"plan": plan.value, "period": period, "state": UsageState.HELD.value, "updated_at": now,
+                      "task_id": task_id, "student_id": work.student_id if work else None}
+            if work is not None and work.lesson is not None:
+                return self._join(s, event_id, user_id, work, work.lesson, values, limit, now)
             if not _insert_new(s, UsageEventRow, {"event_id": event_id, "user_id": user_id, "kind": kind.value,
-                                                  "task_id": task_id, "created_at": now,
-                                                  "student_id": work.student_id if work else None, **values},
-                               "event_id"):
+                                                  "created_at": now, **values}, "event_id"):
                 back = s.execute(update(UsageEventRow).where(
                     UsageEventRow.event_id == event_id, UsageEventRow.state == UsageState.RELEASED.value)
                     .values(**values))
                 if back.rowcount != 1:
                     return False
-            if work is not None and work.lesson is not None:
-                self._join(s, event_id, user_id, work, work.lesson, values, limit, now)
-                return True
             _take(s, account_month_scope(user_id, period), COUNTER_OF[ALLOWANCE_OF[kind]], limit, now)
             if work is not None:
                 _take(s, student_month_scope(work.student_id, period), COUNTER_OF[Allowance.TUTORING],
@@ -165,35 +162,45 @@ class SqlPlanRepository:
         return self._write(apply)
 
     def _join(self, s: Session, event_id: str, user_id: str, work: AssignedWork, lesson: str, values: dict,
-              limit: int | None, now: datetime) -> None:
-        """Count a student's own version of an assigned lesson: the first student's takes the place, the others' join
-        it. A lesson made for the same student again joins the next round, which takes a place of its own."""
-        row = s.scalars(select(UsageEventRow).where(UsageEventRow.event_id == event_id)
-                        .execution_options(populate_existing=True)).one()
+              limit: int | None, now: datetime) -> bool:
+        """Count a student's own version of an assigned lesson. Of the versions in progress or used that share a place,
+        one has taken it (`joined` is False): it counts in the student's share too, and its provider use in the
+        account's allowances. A lesson made for the same student again is in the next round, a place of its own.
 
-        def taken(n: int) -> bool:
-            """Whether this call took the place of round `n`. Its row stays locked until the commit either way."""
+        The place's row is locked before the version's, here and in `_finish_version`; round 1's always comes first, so
+        one student's requests for a lesson are decided one at a time."""
+
+        def place(n: int) -> UsageEventRow:
+            """The row of round `n`'s place, locked. Made as RELEASED: nobody has taken it yet."""
             credit = credit_id(user_id, lesson, n)
-            if not _insert_new(s, UsageEventRow, {"event_id": credit, "user_id": user_id, "created_at": now,
-                                                  "kind": UsageKind.CLASS_LESSON.value, **values}, "event_id"):
-                back = s.execute(update(UsageEventRow).where(
-                    UsageEventRow.event_id == credit, UsageEventRow.state == UsageState.RELEASED.value).values(**values))
-                if back.rowcount != 1:
-                    _lock_event(s, credit)
-                    return False
-            _take(s, account_month_scope(user_id, values["period"]), COUNTER_OF[Allowance.LESSONS], limit, now)
-            return True
+            _insert_new(s, UsageEventRow, {**values, "event_id": credit, "user_id": user_id, "created_at": now,
+                                           "kind": UsageKind.CLASS_LESSON.value, "task_id": None, "student_id": None,
+                                           "state": UsageState.RELEASED.value}, "event_id")
+            row = _lock_event(s, credit)
+            assert row is not None
+            return row
 
-        n = row.round or 1  # taken back: in the round it had
-        first = taken(n)
-        if row.round is None and not first:  # with round 1 locked, so one of a student's requests at a time
-            n = self._round(s, user_id, work.student_id, lesson)
-            first = n > 1 and taken(n)
-        s.execute(update(UsageEventRow).where(UsageEventRow.event_id == event_id).values(
-            credit_id=credit_id(user_id, lesson, n), round=n, joined=not first))
-        if n > 1:
-            _take(s, student_month_scope(work.student_id, values["period"]), REPEATS, work.limits.repeat_lessons, now,
+        first = place(1)
+        row = _lock_event(s, event_id)
+        if row is not None and row.state in LIVE:
+            return False
+        n = self._round(s, user_id, work.student_id, lesson)  # also for one taken back: they may have had another since
+        credit = first if n == 1 else place(n)
+        takes = credit.state not in LIVE
+        if row is None:
+            s.execute(insert(UsageEventRow).values(event_id=event_id, user_id=user_id, kind=UsageKind.LESSON.value,
+                                                   created_at=now, credit_id=credit.event_id, round=n,
+                                                   joined=not takes, **values))
+        else:
+            _set_event(s, event_id, **values, credit_id=credit.event_id, round=n, joined=not takes)
+        if takes:
+            _set_event(s, credit.event_id, state=UsageState.HELD.value, plan=values["plan"], period=values["period"],
+                       updated_at=now)
+            metric = COUNTER_OF[Allowance.LESSONS]
+            _take(s, account_month_scope(user_id, values["period"]), metric, limit, now)
+            _take(s, student_month_scope(work.student_id, values["period"]), metric, work.limits.lessons, now,
                   student=True)
+        return True
 
     @staticmethod
     def _round(s: Session, user_id: str, student_id: str, lesson: str) -> int:
@@ -206,7 +213,7 @@ class SqlPlanRepository:
         return n
 
     def next_lesson(self, user_id: str, student_id: str, lesson: str) -> tuple[int, bool]:
-        """(the round of the student's next lesson on this, whether that round has its place already)."""
+        """(the round of the student's next lesson on this, whether that round's place is taken already)."""
         with self._sessions() as s:
             n = self._round(s, user_id, student_id, lesson)
             state = s.scalar(select(UsageEventRow.state).where(
@@ -230,6 +237,10 @@ class SqlPlanRepository:
         """Settle an event as USED or RELEASED, in the month it was held in. Work that was released but delivered after
         all is counted as used, without asking for room. Repeating it changes nothing."""
         named = UsageEventRow.event_id == event_id
+        while (credit := self._credit_of(event_id)) is not None:
+            done = self._write(lambda s, c=credit: self._finish_version(s, state, event_id, c, delivered))
+            if done is not None:  # else it was taken back meanwhile, in another round
+                return done
 
         def work(s: Session) -> bool:
             now = self._time.now(s)
@@ -240,32 +251,61 @@ class SqlPlanRepository:
                 if done.rowcount != 1:
                     continue
                 row = s.scalars(select(UsageEventRow).where(named)).one()
-                if row.credit_id is not None:
-                    self._settle_credit(s, row.credit_id, state, now)
-                else:
-                    _move(s, account_month_scope(row.user_id, row.period), COUNTER_OF[ALLOWANCE_OF[UsageKind(row.kind)]],
-                          source, state, now)
-                if row.student_id is not None and (row.credit_id is None or (row.round or 1) > 1):
-                    _move(s, student_month_scope(row.student_id, row.period),
-                          COUNTER_OF[Allowance.TUTORING] if row.credit_id is None else REPEATS, source, state, now)
+                _move(s, account_month_scope(row.user_id, row.period), COUNTER_OF[ALLOWANCE_OF[UsageKind(row.kind)]],
+                      source, state, now)
+                if row.student_id is not None:
+                    _move(s, student_month_scope(row.student_id, row.period), COUNTER_OF[Allowance.TUTORING], source,
+                          state, now)
                 return True
             return False
 
         return self._write(work)
 
-    def _settle_credit(self, s: Session, credit: str, state: UsageState, now: datetime) -> None:
-        """After a lesson that shares this place ended as `state`: the place is used once any of them is, and given
-        back once none of them is left."""
-        row = _lock_event(s, credit)
-        if row is None or row.state == UsageState.USED.value:
-            return
-        if state == UsageState.RELEASED and (row.state != UsageState.HELD.value or s.scalar(
-                select(UsageEventRow.event_id).where(UsageEventRow.credit_id == credit,
-                                                     UsageEventRow.state.in_(LIVE)).limit(1)) is not None):
-            return
-        source = UsageState(row.state)
-        s.execute(update(UsageEventRow).where(UsageEventRow.event_id == credit).values(state=state.value, updated_at=now))
-        _move(s, account_month_scope(row.user_id, row.period), COUNTER_OF[Allowance.LESSONS], source, state, now)
+    def _credit_of(self, event_id: str) -> str | None:
+        with self._sessions() as s:
+            return s.scalar(select(UsageEventRow.credit_id).where(UsageEventRow.event_id == event_id))
+
+    def _finish_version(self, s: Session, state: UsageState, event_id: str, credit: str,
+                        delivered: bool) -> bool | None:
+        """`finish` for a student's version of an assigned lesson. The place is used once any version is. When the
+        version that took it is given back, another one that is left takes it over; without one, so is the place."""
+        now = self._time.now(s)
+        place, row = _lock_event(s, credit), _lock_event(s, event_id)
+        assert place is not None and row is not None
+        if row.credit_id != credit:
+            return None
+        source, held = UsageState(row.state), UsageState(place.state)
+        if source == state or source == UsageState.USED or (source == UsageState.RELEASED and not delivered):
+            return False
+        metric = COUNTER_OF[Allowance.LESSONS]
+        account, student = account_month_scope(place.user_id, place.period), row.student_id
+        assert student is not None
+        own = student_month_scope(student, row.period)
+        if state == UsageState.USED:
+            took = not row.joined if source == UsageState.HELD else held == UsageState.RELEASED  # late: if it is free
+            _set_event(s, event_id, state=state.value, joined=not took, updated_at=now)
+            if held != UsageState.USED:
+                _set_event(s, credit, state=state.value, updated_at=now)
+                _move(s, account, metric, held, state, now)
+            if took:
+                _move(s, own, metric, source, state, now)
+            return True
+        _set_event(s, event_id, state=state.value, updated_at=now)
+        if row.joined:
+            return True
+        heir = s.scalars(select(UsageEventRow).where(
+            UsageEventRow.credit_id == credit, UsageEventRow.state.in_(LIVE)).order_by(
+            UsageEventRow.created_at, UsageEventRow.event_id).limit(1)).first()
+        if heir is None:
+            _set_event(s, credit, state=state.value, updated_at=now)
+            _move(s, account, metric, held, state, now)
+        else:
+            assert heir.student_id is not None
+            _set_event(s, heir.event_id, joined=False)
+            _move(s, student_month_scope(heir.student_id, heir.period), metric, UsageState.RELEASED,
+                  UsageState(heir.state), now)
+        _move(s, own, metric, source, state, now)
+        return True
 
     def held(self, *, user_id: str | None = None, after: str = "", limit: int = 200) -> list[UsageEvent]:
         """Events still in progress, in id order from `after`. Not the places of assigned lessons: they are settled
@@ -352,7 +392,8 @@ def _move(s: Session, scope: str, metric: str, source: UsageState, state: UsageS
     """What an event that went from `source` to `state` changes on a counter."""
     _ensure_counter(s, scope, metric, now)
     s.execute(update(SpendCounterRow).where(SpendCounterRow.scope_key == scope, SpendCounterRow.metric == metric).values(
-        reserved=SpendCounterRow.reserved - (1 if source == UsageState.HELD else 0),
+        reserved=(SpendCounterRow.reserved + (1 if state == UsageState.HELD else 0)
+                  - (1 if source == UsageState.HELD else 0)),
         settled=SpendCounterRow.settled + (1 if state == UsageState.USED else 0), updated_at=now))
 
 
@@ -361,6 +402,11 @@ def _lock_event(s: Session, event_id: str) -> UsageEventRow | None:
     s.execute(update(UsageEventRow).where(UsageEventRow.event_id == event_id).values(state=UsageEventRow.state))
     return s.scalars(select(UsageEventRow).where(UsageEventRow.event_id == event_id)
                      .execution_options(populate_existing=True)).one_or_none()
+
+
+def _set_event(s: Session, event_id: str, **values) -> None:
+    s.execute(update(UsageEventRow).where(UsageEventRow.event_id == event_id).values(**values)
+              .execution_options(synchronize_session=False))
 
 
 def _insert_new(s: Session, row_type, values: dict, key: str) -> bool:

@@ -2,7 +2,8 @@
 
 Who pays. One rule, in one place (`charge`), from stored records only:
 - Assigned work is paid by the teacher's workspace: the account of the teacher whose class has the assignment. Work is
-  assigned when it is on a goal that an active assignment gave to this learner, who is on that class's roster now. So a
+  assigned when it is on a goal that an active assignment gave to this learner, who is on that class's roster now, and
+  the goal still asks for what was assigned (a learner who left the class could change it, and join again). So a
   student can use no teacher's allowance but that of a class they are in, and only for what was assigned to them.
 - Everything else is paid by the account of the signed-in person who asked for it: a student's independent practice, a
   teacher's own lessons. What is done on a lesson counts against the one who asked for the lesson.
@@ -17,7 +18,7 @@ What is counted, in calendar months of UTC:
 - An assigned lesson is one place for the whole class. Every student gets a version of their own, made when they reach
   it: the first takes the place, and the others join it, in later months too. Their provider use is recorded apart
   (`copies_month_scope`), not against the workspace's speech and searches. A lesson made for the same student again
-  takes another place, shared the same way, and counts towards their `repeat_lessons`.
+  takes another place, shared the same way. A place counts in the fair share of the student whose version took it.
 - Tutoring actions: starting a teaching session, each answer or question in it, and each graded answer to an
   assessment item, for every student. Given back when nothing was stored. Repeating a request counts nothing.
 - Speech, searches, tokens and cost: by the spend ledger, attempt by attempt, in the monthly scopes of `scope_for` and
@@ -43,13 +44,13 @@ from app.runtime.workflows.curriculum_planning import GOAL_INPUT
 from app.runtime.workflows.curriculum_planning import WORKFLOW_ID as CURRICULUM_WORKFLOW
 from app.runtime.workflows.lesson_evaluation import LESSON_TASK
 from app.runtime.workflows.lesson_generation import FOCUS_KEY, GOAL_KEY
+from app.schemas.assignment import ClassAssignment
 from app.schemas.classroom import Classroom
 from app.schemas.identity import NewUser, UserStatus
-from app.schemas.learner import stable_id
+from app.schemas.learner import LearningGoal, stable_id
 from app.schemas.plans import (
     ALLOWANCE_OF,
     COUNTER_OF,
-    REPEATS,
     AccountDisabled,
     Allowance,
     AllowanceFull,
@@ -114,7 +115,8 @@ class Charge:
 class PlanService:
     def __init__(self, repository: SqlPlanRepository, catalog: PlanCatalog, identity: IdentityService, *,
                  issuer: str, tasks: SqlTaskRepository, jobs: SqlTaskJobRepository, spend: SpendStore,
-                 classes: SqlClassRepository, assignments: SqlAssignmentRepository) -> None:
+                 classes: SqlClassRepository, assignments: SqlAssignmentRepository,
+                 goal: Callable[[str], LearningGoal | None]) -> None:
         self._repo = repository
         self.catalog = catalog
         self._identity = identity
@@ -124,6 +126,7 @@ class PlanService:
         self._spend = spend
         self._classes = classes
         self._assignments = assignments
+        self._goal = goal
 
     # --- who pays ---------------------------------------------------------------------------------------------------
 
@@ -136,8 +139,8 @@ class PlanService:
                 continue
             if self._classes.member(assignment.class_id, learner_id) is None:  # left, or not of the class's school
                 continue
-            classroom = self._classes.get(assignment.class_id)
-            if classroom is not None:
+            classroom, goal = self._classes.get(assignment.class_id), self._goal(goal_id)
+            if classroom is not None and goal is not None and _as_assigned(goal, assignment):
                 return Charge(classroom.teacher_id, learner_id,
                               f"{assignment.assignment_id}:{concept_id}" if concept_id is not None else None)
         return Charge(user_id)
@@ -145,15 +148,23 @@ class PlanService:
     def charge_on(self, task: Task, *, user_id: str | None = None) -> Charge:
         """Who pays for a task as it is now, and for what is done on it. `user_id`: who asks, when it is not the one who
         asked for the task."""
-        metadata, goal = task.metadata, None
+        metadata, goal, lesson_id = task.metadata, None, task.task_id
         if task.plan is not None and task.plan.workflow_id == CURRICULUM_WORKFLOW:
             goal = task.plan.inputs.get(GOAL_INPUT)
         elif task.plan is not None and (lesson := task.plan.inputs.get(LESSON_TASK)) is not None:
+            lesson_id = lesson
             try:
                 metadata = self._tasks.get(lesson).metadata
             except NotFound:
                 metadata = {}
+        if goal is None and (made := self._repo.event_of(lesson_id)) is not None and made.student_id is None:
+            return Charge(user_id or task.user_id)  # the lesson was someone's own, whatever its goal is now
         return self.charge(user_id or task.user_id, task.learner_id, goal or metadata.get(GOAL_KEY))
+
+    def holds(self, task_id: str) -> bool:
+        """Whether a task has its place in an allowance: it keeps it while it runs, whoever would pay for it now."""
+        event = self._repo.event_of(task_id)
+        return event is not None and event.state == UsageState.HELD
 
     def lesson_charge(self, user_id: str, learner_id: str, metadata: dict | None) -> Charge:
         """Who pays for a lesson that is to be made, from its task's metadata."""
@@ -353,13 +364,11 @@ class PlanService:
     def _require_lesson_room(self, account: Subscription, who: Charge) -> None:
         work = self._work(account, who)
         if work is not None and work.lesson is not None:
-            n, placed = self._repo.next_lesson(account.user_id, work.student_id, work.lesson)
-            if n > 1:
-                used = self._student_usage(work.student_id, period_of(self._repo.now()))[REPEATS]
-                if work.limits.repeat_lessons is not None and sum(used) >= work.limits.repeat_lessons:
-                    raise self._exhausted(account, Allowance.LESSONS, who, student=True)
-            if placed:
+            if self._joins(account, work):
                 return
+            used = self._student_usage(work.student_id, period_of(self._repo.now()))[Allowance.LESSONS.value]
+            if work.limits.lessons is not None and sum(used) >= work.limits.lessons:
+                raise self._exhausted(account, Allowance.LESSONS, who, student=True)
         self._require_room(account, Allowance.SEARCHES, who)
         self._require_room(account, Allowance.LESSONS, who)
 
@@ -375,7 +384,7 @@ class PlanService:
             d = self.catalog.plans[plan]
             if not student:
                 return d.limits.of(allowance)
-            return d.student_limits.repeat_lessons if allowance == Allowance.LESSONS else d.student_limits.tutoring_actions
+            return d.student_limits.lessons if allowance == Allowance.LESSONS else d.student_limits.tutoring_actions
 
         limit = limit_of(account.plan)
         assert limit is not None
@@ -455,7 +464,7 @@ class PlanService:
         scope = student_month_scope(student, period)
         totals = self._spend.totals([scope]).get(scope, {})
         return {m: (totals[m].settled, totals[m].reserved) if m in totals else (0, 0)
-                for m in (COUNTER_OF[Allowance.TUTORING], REPEATS)}
+                for m in (COUNTER_OF[Allowance.TUTORING], COUNTER_OF[Allowance.LESSONS])}
 
     def _student_views(self, student: str, limits: StudentLimits, period: str) -> list[StudentAllowanceView]:
         usage, out = self._student_usage(student, period), []
@@ -577,9 +586,14 @@ class PlanService:
             "requests_without_a_cost": sum(x[1] for x in lessons), "mock_requests": sum(x[2] for x in lessons)}}
 
 
+def _as_assigned(goal: LearningGoal, assignment: ClassAssignment) -> bool:
+    return (goal.domain, goal.target_level, sorted(goal.target_concepts)) == (
+        assignment.domain, assignment.target_level, sorted(assignment.target_concepts))
+
+
 def _shown(limits: StudentLimits) -> dict[str, int | None]:
     """The fair-use limits people see."""
-    return {COUNTER_OF[Allowance.TUTORING]: limits.tutoring_actions, REPEATS: limits.repeat_lessons}
+    return {COUNTER_OF[Allowance.TUTORING]: limits.tutoring_actions, COUNTER_OF[Allowance.LESSONS]: limits.lessons}
 
 
 def _subject(user_id: str) -> str:

@@ -6,14 +6,14 @@ from __future__ import annotations
 import pytest
 
 from app.observability.budget import BudgetExceededError
-from app.schemas.assignment import AssignmentLearner, AssignmentStatus
+from app.schemas.assignment import AssignmentStatus
 from app.schemas.plans import Allowance, UsageKind, UsageState
 from app.schemas.task import Task
 from app.services.budgets import PlanAllowanceExhausted
 from app.services.plans import Charge
 from app.storage.db import create_db, dispose
-from app.storage.repositories import SqlAssignmentRepository, SqlClassRepository
-from tests.plan_fixtures import Clock, assign, goal_of, plan_service, race_for_one_lesson
+from app.storage.repositories import SqlAssignmentRepository, SqlClassRepository, SqlGoalRepository
+from tests.plan_fixtures import Clock, assign, give, goal_of, plan_service, race_for_one_lesson
 from tests.unit.test_plans import speak, spending
 
 LESSON, TUTORING, EVALUATION = UsageKind.LESSON, UsageKind.TUTORING, UsageKind.EVALUATION
@@ -68,6 +68,12 @@ def test_only_what_a_teacher_assigned_to_a_student_of_their_class_is_the_teacher
     for goal in (None, "goal:own", goal_of("a1", "ben"), goal_of("a2", "cho"), goal_of("a2", "ana")):
         assert plans.charge("ana", "ana", goal, "c1") == Charge("ana")  # independent, or someone else's goal
     assert plans.charge("cho", "cho", goal_of("a2", "cho")).payer == "eva"
+    goals = SqlGoalRepository(sessions, clock)
+    mine = goals.get(goal_of("a1", "ana"))
+    for change in ({"target_concepts": ["c1", "c2"]}, {"target_level": "B2"}, {"domain": "physics"}):
+        goals.save(mine.model_copy(update=change))  # no longer what was assigned
+        assert plans.charge("ana", "ana", goal_of("a1", "ana"), "c1") == Charge("ana")
+    goals.save(mine)
     SqlClassRepository(sessions).remove(room, "ana", clock())
     assert plans.charge("ana", "ana", goal_of("a1", "ana"), "c1") == Charge("ana")  # left the class
     SqlAssignmentRepository(sessions, clock).update(
@@ -98,7 +104,7 @@ def test_assigned_and_independent_work_never_use_each_others_allowance(make, ses
 
 
 def test_one_lesson_assigned_to_twenty_students_is_one_lesson(make, sessions, clock) -> None:
-    plans = make(free={"lessons": 1, "searches": 3})
+    plans = make(free={"lessons": 1, "searches": 3}, student={})
     assign(sessions, clock, "tom", *CLASS)
     events = []
     for s in CLASS:
@@ -116,9 +122,7 @@ def test_one_lesson_assigned_to_twenty_students_is_one_lesson(make, sessions, cl
         assert (full.value.allowance, full.value.source) == (Allowance.LESSONS, "workspace")
     clock.forward(days=30)
     late = "late"  # a student who joins next month still shares it
-    SqlClassRepository(sessions).join(plans._classes.for_teacher("tom", None)[0].class_id, late, clock(), None)
-    SqlAssignmentRepository(sessions, clock).record_learner(AssignmentLearner(
-        assignment_id="a1", learner_id=late, goal_id=goal_of("a1", late), assigned_at=clock()))
+    give(sessions, clock, plans._classes.for_teacher("tom", None)[0].class_id, late)
     plans.hold(lesson(plans, late), LESSON, "task-late")
     assert used(plans, "tom")["lessons"] == (0, 0)
 
@@ -133,29 +137,76 @@ def test_the_place_is_given_back_only_when_no_students_lesson_is_left(make, sess
     plans._repo.finish(UsageState.RELEASED, b)
     assert used(plans, "tom")["lessons"] == (0, 0)
     assert plans.hold(lesson(plans, "ana"), LESSON, "ta") == (a, True)  # resumed
-    assert used(plans, "tom")["lessons"] == (0, 1) and share(plans, "tom", "ana")["repeat_lessons"] == 0
+    assert used(plans, "tom")["lessons"] == (0, 1) and share(plans, "tom", "ana")["lessons"] == 1
     plans._repo.finish(UsageState.USED, b)  # it finished after all
     assert used(plans, "tom")["lessons"] == (1, 0)
     plans._repo.finish(UsageState.RELEASED, a)
     assert used(plans, "tom")["lessons"] == (1, 0)
 
 
-def test_a_lesson_made_again_takes_a_place_the_class_shares_within_fair_use(make, sessions, clock) -> None:
-    plans = make(free={"lessons": 5})
+def test_a_lesson_made_again_takes_a_place_the_class_shares(make, sessions, clock) -> None:
+    plans = make(free={"lessons": 5}, student={"lessons": 2})
     assign(sessions, clock, "tom", "ana", "ben")
-    for s in ("ana", "ben"):
-        plans._repo.finish(UsageState.USED, plans.hold(lesson(plans, s), LESSON, f"{s}1")[0])
-    for s in ("ana", "ben"):
-        plans.require_lesson_room(lesson(plans, s))
-        plans._repo.finish(UsageState.USED, plans.hold(lesson(plans, s), LESSON, f"{s}2")[0])
-    assert used(plans, "tom")["lessons"] == (2, 0) and share(plans, "tom", "ana")["repeat_lessons"] == 1
-    for call in (plans.require_lesson_room, lambda c: plans.hold(c, LESSON, "ana3")):
-        with pytest.raises(PlanAllowanceExhausted) as full:
-            call(lesson(plans, "ana"))
-        assert (full.value.allowance, full.value.source, full.value.limit) == (Allowance.LESSONS, "student_limit", 1)
+    for n in ("1", "2"):
+        for s in ("ana", "ben"):
+            plans.require_lesson_room(lesson(plans, s))
+            plans._repo.finish(UsageState.USED, plans.hold(lesson(plans, s), LESSON, s + n)[0])
     assert used(plans, "tom")["lessons"] == (2, 0)
-    plans.hold(lesson(plans, "ana", concept="c2"), LESSON, "ana-c2")  # a new lesson is not a repeat
-    assert used(plans, "tom")["lessons"] == (2, 1)
+    assert (share(plans, "tom", "ana")["lessons"], share(plans, "tom", "ben")["lessons"]) == (2, 0)
+
+
+def test_failed_lessons_resumed_later_are_not_free_repeats(make, sessions, clock) -> None:
+    plans = make(free={"lessons": 5}, student={"lessons": 5})
+    assign(sessions, clock, "tom", "ana")
+    for state in (UsageState.RELEASED, UsageState.USED):  # three failures, then all three are resumed
+        for n in range(3):
+            plans._repo.finish(state, plans.hold(lesson(plans, "ana"), LESSON, f"t{n}")[0])
+    assert used(plans, "tom")["lessons"] == (3, 0) and share(plans, "tom", "ana")["lessons"] == 3
+
+
+def test_one_student_cannot_take_all_of_the_class_s_lessons(make, sessions, clock) -> None:
+    plans = make(free={"lessons": 3}, student={"lessons": 2})
+    assign(sessions, clock, "tom", "ana", "ben")
+    for c in ("c1", "c2"):
+        plans.hold(lesson(plans, "ana", concept=c), LESSON, f"ana-{c}")
+    for call in (plans.require_lesson_room, lambda c: plans.hold(c, LESSON, "ana-c3")):
+        with pytest.raises(PlanAllowanceExhausted) as full:
+            call(lesson(plans, "ana", concept="c3"))
+        assert (full.value.allowance, full.value.source, full.value.limit) == (Allowance.LESSONS, "student_limit", 2)
+    assert used(plans, "tom")["lessons"] == (0, 2)
+    plans.hold(lesson(plans, "ben", concept="c3"), LESSON, "ben-c3")
+    plans.hold(lesson(plans, "ana", concept="c3"), LESSON, "ana-c3")  # joining what another student started is free
+    assert used(plans, "tom")["lessons"] == (0, 3) and share(plans, "tom", "ana")["lessons"] == 2
+
+
+def test_when_the_version_that_took_the_place_fails_another_one_has_it(make, sessions, clock) -> None:
+    plans = make()
+    assign(sessions, clock, "tom", "ana", "ben")
+    a, _ = plans.hold(lesson(plans, "ana"), LESSON, "ta")
+    b, _ = plans.hold(lesson(plans, "ben"), LESSON, "tb")
+
+    def takers() -> dict[str, bool]:
+        return {e.event_id: not e.joined for e in plans._repo.events(plans.account("tom").user_id)
+                if e.kind == LESSON and e.state != UsageState.RELEASED}
+
+    plans._repo.finish(UsageState.RELEASED, a)
+    plans.hold(lesson(plans, "ana"), LESSON, "ta")
+    assert takers() == {a: False, b: True}  # so its speech and searches are still the workspace's
+    assert (share(plans, "tom", "ana")["lessons"], share(plans, "tom", "ben")["lessons"]) == (0, 1)
+    plans._repo.finish(UsageState.USED, a)
+    plans._repo.finish(UsageState.RELEASED, b)
+    assert takers() == {a: True} and used(plans, "tom")["lessons"] == (1, 0)
+    assert (share(plans, "tom", "ana")["lessons"], share(plans, "tom", "ben")["lessons"]) == (1, 0)
+
+
+def test_a_place_taken_back_belongs_to_the_student_who_takes_it(make, sessions, clock) -> None:
+    plans = make()
+    assign(sessions, clock, "tom", "ana", "ben")
+    event, _ = plans.hold(plans.charge("ana", "ana", goal_of("a1", "ana")), EVALUATION, "same name")
+    plans._repo.finish(UsageState.RELEASED, event)
+    plans.hold(plans.charge("ben", "ben", goal_of("a1", "ben")), EVALUATION, "same name")
+    plans._repo.finish(UsageState.USED, event)
+    assert (share(plans, "tom", "ana")["tutoring_actions"], share(plans, "tom", "ben")["tutoring_actions"]) == (0, 1)
 
 
 def test_a_class_asking_for_one_lesson_at_once_takes_one_place(make, sessions, clock) -> None:
