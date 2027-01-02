@@ -234,6 +234,17 @@ down on 2027-01-14; the named replacement is `gpt-6-luna`. Nothing switches mode
 change it in the routing file. A model the file does not list is not checked, and a `TA_ROUTING_FILE` of your own needs
 these `[models]` and `[pricing]` entries copied into it: without them Luna runs at `medium` effort. Only requests to OpenAI itself are checked, not other compatible endpoints.
 
-**Before moving a deployment to Luna**, compare it with the current model on real lessons. The tests use fakes: they
-show that requests, parsing and accounting work, not that the Spanish is as good. Generate the same lessons, tutoring
-turns and evaluations with both models and compare correctness, level, feedback, validation retries and cost.
+**Before moving a deployment to Luna**, compare it with the current model. The tests use fakes: they show that
+requests, parsing and accounting work, not that the Spanish is as good. `python scripts/run_spanish_benchmark.py`
+prints a comparison of 16 fixed tasks (grammar, B2 reading, writing correction, tutoring, evaluation, structured
+output) and what it would cost; it sends nothing. A live run is paid, and needs an approval phrase and a cap that
+covers every call's worst case (see the script's header). It sends each call once and writes the answers without model
+names, for a person to score from 1 to 5 on a fixed rubric. Luna passes when, against the current model:
+
+- the application accepts at least as many of its answers, and at most one fewer passes the automatic checks;
+- its mean score is at most 0.25 lower;
+- it has no more answers scored 2 or less for correct Spanish or for accurate content, counting refusals.
+
+A run that stopped early, or had calls fail for reasons outside the models, is inconclusive.
+
+With 32 answers per model this finds clear differences, not small ones.
