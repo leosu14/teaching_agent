@@ -127,7 +127,8 @@ function planRefusal(body) {
   const shared = used && sharedOut(body.source);
   return h("div", { class: "notice", role: "alert", "data-testid": "plan-refusal" },
     h("strong", {}, used ? shared || label("allowance_out", body.allowance) : tr("plans.locked", { feature: label("feature", body.feature) })),
-    used ? h("p", {}, shared ? tr("plans.own_apart") : label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) })) : null);
+    used ? h("p", {}, shared ? tr("plans.own_apart") : label("learner_still", body.allowance), " ", tr("plans.again", { date: fmtDate(body.resets_at) }),
+      body.source === "student_limit" && body.allowance === "lessons" ? [" ", label("class_still", "lessons")] : null) : null);
 }
 
 function errorBox(err) {
@@ -1287,8 +1288,11 @@ async function cycleBody(cycle, lessonLink) {
       get("/me/plan").then((plan) => { // the pause outlasts the month (or a move to a larger plan): the plan as it is now decides
         const out = plan.allowances.filter((a) => a.key !== "speech_characters" && a.limit !== null && a.remaining <= 0);
         const shared = sharedOut(cycle.failure.source);
+        // a lesson at the learner's limit can go on sooner: a classmate may start it
+        const lessonsOut = cycle.failure.source === "student_limit" && plan.classes.some((c) => c.learner_id === app.learnerId
+          && c.allowances.some((a) => a.key === "lessons" && a.limit !== null && a.remaining <= 0));
         const again = tr("plans.again", { date: fmtDate(plan.period.end) });
-        const texts = shared ? (new Date(cycle.failure.at) < new Date(plan.period.start) ? [tr("plans.new_month")] : [shared, " ", again])
+        const texts = shared ? (new Date(cycle.failure.at) < new Date(plan.period.start) ? [tr("plans.new_month")] : [shared, " ", again, " ", tr("plans.own_apart"), ...(lessonsOut ? [" ", label("class_still", "lessons")] : [])])
           : out.length ? [...out.flatMap((a) => [label("allowance_out", a.key), " "]), again]
           : [tr("plans.go_on")];
         which.replaceChildren(...texts.map((t) => I18N.textNode(t)));
@@ -1574,12 +1578,12 @@ async function renderProgress() {
 }
 
 // One allowance or limit as a line: what is used of it, and when nothing is left, what still works.
-function allowanceItem(a, outBadge, still) {
+function allowanceItem(a, name, outBadge, still) {
   const taken = a.used + a.reserved;
   const out = a.limit !== null && a.remaining <= 0;
   return h("li", { "data-testid": "usage-allowance", "data-allowance": a.key },
-    h("div", { class: "row spread" }, h("strong", {}, label("allowance", a.key)), out ? h("span", { class: "badge warn" }, outBadge) : null),
-    a.limit ? meter(taken / a.limit, false, label("allowance", a.key)) : null,
+    h("div", { class: "row spread" }, h("strong", {}, name), out ? h("span", { class: "badge warn" }, outBadge) : null),
+    a.limit ? meter(taken / a.limit, false, name) : null,
     h("span", { class: "muted small" }, a.limit === null ? tr("plans.used_only", { used: taken }) : tr("plans.used", { used: taken, limit: a.limit })),
     out ? h("p", { class: "small" }, still) : null);
 }
@@ -1595,9 +1599,10 @@ function usageCard(plan) {
     classes.map((c) => h("section", { class: "usage-part", "aria-label": c.name, "data-testid": "usage-class" },
       h("h3", {}, tr("plans.class_work", { name: c.name })),
       c.available ? null : h("p", { class: "notice small", "data-testid": "class-out" }, tr("plans.class_out")),
-      h("ul", { class: "item-list" }, c.allowances.map((a) => allowanceItem(a, tr("plans.limit_reached"), label("class_still", a.key)))))),
+      h("ul", { class: "item-list" }, c.allowances.map((a) => allowanceItem(a, label("class_allowance", a.key), tr("plans.limit_reached"), label("class_still", a.key)))))),
+    classes.length > 1 ? h("p", { class: "muted small", "data-testid": "same-teacher" }, tr("plans.same_teacher")) : null,
     h("section", { class: "usage-part", "data-testid": "usage-own" }, classes.length ? h("h3", {}, tr("plans.own_practice")) : null,
-      h("ul", { class: "item-list" }, shown.map((a) => allowanceItem(a, tr("plans.out"), label("learner_still", a.key))))),
+      h("ul", { class: "item-list" }, shown.map((a) => allowanceItem(a, label("allowance", a.key), tr("plans.out"), label("learner_still", a.key))))),
     h("p", { class: "muted small" }, tr("plans.again", { date: fmtDate(plan.period.end) })));
 }
 

@@ -37,7 +37,7 @@ def allowance(key: str, used: int, limit: int | None, reserved: int = 0) -> dict
 
 
 # a teacher's account is a workspace: its classes share the allowances, and each student has a limit in it
-WORKSPACE = {"scope": "workspace", "student_limits": {"tutoring_actions": 10, "repeat_lessons": None}, "classes": []}
+WORKSPACE = {"scope": "workspace", "student_limits": {"tutoring_actions": 10, "lessons": None}, "classes": []}
 FREE = {"plan": "free", "period": PERIOD, "features": {}, **WORKSPACE, "allowances": [
     allowance("lessons", 2, 5, 1), allowance("tutoring_actions", 17, 20), allowance("speech_characters", 4200, 10_000),
     allowance("searches", 3, 30)]}
@@ -53,12 +53,14 @@ def feature(key: str, included: bool, status: str = "available") -> dict:
 
 PLANS = [
     {"plan": "free", "status": "available", "limits": {"lessons": 5, "tutoring_actions": 20, "speech_characters": 10_000, "searches": 30},
+     "student_limits": {"tutoring_actions": 10, "lessons": 4},
      "features": [feature("lesson_history", True), feature("licensed_images", True), feature("voice_choice", False),
                   feature("batch_generation", False, "planned")]},
     {"plan": "pro", "status": "available", "limits": {"lessons": 40, "tutoring_actions": 300, "speech_characters": 100_000, "searches": None},
+     "student_limits": {"tutoring_actions": 60, "lessons": None},
      "features": [feature("lesson_history", True), feature("licensed_images", True), feature("voice_choice", True),
                   feature("batch_generation", True, "planned")]},
-    {"plan": "school", "status": "planned", "limits": {}, "features": []},
+    {"plan": "school", "status": "planned", "limits": {}, "student_limits": {}, "features": []},
 ]
 
 
@@ -76,8 +78,8 @@ def student_row(learner: str, name: str, tutoring: dict, repeats: dict) -> dict:
 
 
 STUDENTS = {"period": PERIOD, "teacher_tutoring_actions": 2, "other_students_tutoring_actions": 1, "students": [
-    student_row("l1", "Ana", allowance("tutoring_actions", 9, 10, 1), allowance("repeat_lessons", 1, None)),
-    student_row("l2", "Bo", allowance("tutoring_actions", 4, 10), allowance("repeat_lessons", 0, None))]}
+    student_row("l1", "Ana", allowance("tutoring_actions", 9, 10, 1), allowance("lessons", 1, None)),
+    student_row("l2", "Bo", allowance("tutoring_actions", 4, 10), allowance("lessons", 0, None))]}
 
 
 def stub(target, plan=FREE, plans=PLANS, months=MONTHS, students=STUDENTS) -> None:
@@ -142,7 +144,7 @@ def test_a_teacher_sees_their_plan_and_what_is_left(world, visit) -> None:
 def test_a_teacher_sees_the_limit_and_the_usage_of_each_student(world, visit) -> None:
     page = open_plan(world, visit)
     limits = page.get_by_test_id("student-limits").locator("> div")
-    assert [" ".join(t.split()) for t in limits.all_inner_texts()] == ["Tutoring and checks 10", "Lessons made again No limit"]
+    assert [" ".join(t.split()) for t in limits.all_inner_texts()] == ["Tutoring and checks 10", "Lessons started for the class No limit"]
     rows = page.get_by_test_id("student-usage")
     assert [[" ".join(c.split()) for c in row.locator("td").all_inner_texts()] for row in rows.all()] == [
         ["Ana", "10 of 10 used Limit reached", "1"], ["Bo", "4 of 10 used", "0"], ["You", "2", "–"], ["Students who have left", "1", "–"]]
@@ -188,6 +190,8 @@ def test_the_plans_side_by_side(world, visit) -> None:
     assert page.get_by_test_id("nav-plan").get_attribute("aria-current") == "true"
     assert table.locator("[data-allowance=lessons] td").all_inner_texts() == ["5", "40"]
     assert table.locator("[data-allowance=searches] td").all_inner_texts() == ["30", "No limit"]
+    assert table.locator("[data-share=tutoring_actions] td").all_inner_texts() == ["10", "60"]
+    assert table.locator("[data-share=lessons] td").all_inner_texts() == ["4", "No limit"]
     assert table.locator("[data-feature=voice_choice] td .visually-hidden").all_text_contents() == ["Not included", "Included"]
     assert table.locator("[data-feature=batch_generation] td").nth(1).inner_text() == "Planned"
     assert "not on sale yet" in page.get_by_test_id("pro-status").inner_text()
@@ -283,7 +287,7 @@ def test_a_learner_sees_what_is_left_and_is_never_sold_a_plan(done, visit) -> No
         page.route("**/learners/*/goals", refuse({**REFUSED, "source": source, "plan": None, "limit": limit, "upgrade_available": False}, 429))
         page.get_by_test_id("save-goal").click()
         expect(refusal).to_contain_text(says)
-        expect(refusal).to_contain_text("Practice you start yourself has its own allowance.")
+        expect(refusal).to_contain_text("Practice you start yourself has its own allowance: to go on with it, pause the assigned goal.")
     assert page.problems == []
 
 
@@ -291,13 +295,14 @@ def test_a_learner_sees_what_is_left_and_is_never_sold_a_plan(done, visit) -> No
 def test_a_learner_sees_their_share_of_a_class_and_nothing_of_the_teachers(done, visit, code) -> None:
     url, token, _ = done
     mine = {"class_id": "c1", "learner_id": LEARNER, "available": True, "name": "5B",
-            "allowances": [allowance("tutoring_actions", 10, 10), allowance("repeat_lessons", 1, 2)]}
+            "allowances": [allowance("tutoring_actions", 10, 10), allowance("lessons", 1, 2)]}
     other = {**mine, "class_id": "c2", "name": "6A", "available": False, "allowances": [allowance("tutoring_actions", 3, 10)]}
     plan = {**FREE, "scope": "own", "student_limits": None, "classes": [mine, other, {**mine, "learner_id": "someone-else", "name": "7C"}]}
     page = visit(url, "/app/#/progress", token, width=320, language=code, before=lambda p: stub(p, plan=plan))
     classes = page.get_by_test_id("usage-class")
     classes.first.wait_for()
     assert classes.count() == 2 and no_horizontal_scroll(page)
+    assert page.get_by_test_id("same-teacher").count() == 1
     assert classes.nth(0).get_by_test_id("class-out").count() == 0 and classes.nth(1).get_by_test_id("class-out").is_visible()
     assert page.get_by_test_id("usage-own").get_by_test_id("usage-allowance").count() == 2
     if code == "en":
@@ -357,6 +362,29 @@ def test_a_learner_without_lessons_left_is_told_so_by_the_real_api(cycle_env_at,
     parts.first.wait_for()
     assert parts.evaluate_all("els => els.map((e) => e.dataset.allowance)") == ["lessons", "tutoring_actions"]
     assert page.problems == []
+
+
+def test_a_class_is_shown_to_its_teacher_and_to_its_student_by_the_real_api(cycle_env_at, site, visit) -> None:
+    c = cycle_env_at("base", plans_enabled=True).container
+    made = c.classes.create(teacher_id="teacher-plans", tenant_id=None, name="5B")
+    c.classes.join(LEARNER, made.join_code, tenant_id=None)
+    limits = c.plans.catalog.plans["free"].student_limits
+    url, token = site(c, user_id="teacher-plans", roles=("teacher",))
+    page = visit(url, f"{TEACHER}#/plan", token)
+    row = page.get_by_test_id("student-usage")
+    row.wait_for()
+    assert row.locator("td").all_inner_texts()[1:] == [f"0 of {limits.tutoring_actions} used", f"0 of {limits.lessons} used"]
+    page.goto(f"{url}{TEACHER}#/plans")
+    shares = page.locator("[data-share=tutoring_actions] td")
+    shares.first.wait_for()
+    assert shares.all_inner_texts() == [str(c.plans.catalog.plans[p].student_limits.tutoring_actions) for p in ("free", "pro")]
+    assert page.problems == []
+    url, token = site(c, LEARNER)
+    page = visit(url, "/app/#/progress", token)
+    share = page.get_by_test_id("usage-class")
+    share.wait_for()
+    assert "Assigned work: 5B" in share.inner_text() and f"0 of {limits.lessons} used" in share.inner_text()
+    assert page.get_by_test_id("class-out").count() == 0 and page.problems == []
 
 
 BEFORE = "2030-12-20T00:00:00Z"  # paused in the month before

@@ -1080,7 +1080,7 @@ function studentLimits(limits) {
   if (!limits) return null;
   return [h("h2", {}, tr("plans.each_student")), h("p", { class: "muted intro" }, tr("plans.each_student_text")),
     h("dl", { class: "card student-limits", "data-testid": "student-limits" }, Object.keys(limits).map((k) => h("div", { "data-allowance": k },
-      h("dt", {}, label("allowance", k)), h("dd", {}, limits[k] === null ? tr("plans.unlimited") : I18N.number(limits[k])))))];
+      h("dt", {}, label("class_allowance", k)), h("dd", {}, limits[k] === null ? tr("plans.unlimited") : I18N.number(limits[k])))))];
 }
 
 // What each student used of the workspace this month. The rows add up to the shared allowance's tutoring: the teacher's
@@ -1089,8 +1089,8 @@ function usageByStudent(usage) {
   if (!usage.students.length && !usage.teacher_tutoring_actions && !usage.other_students_tutoring_actions) {
     return emptyState(tr("plans.no_students"), tr("plans.no_students_text"), null, "students-empty");
   }
-  const kinds = ["tutoring_actions", "repeat_lessons"];
-  const head = [tr("plans.student"), ...kinds.map((k) => label("allowance", k))];
+  const kinds = ["tutoring_actions", "lessons"];
+  const head = [tr("plans.student"), ...kinds.map((k) => label("class_allowance", k))];
   const row = (name, cells, id) => h("tr", { "data-testid": "student-usage", "data-row": id },
     h("td", { "data-label": head[0] }, name), cells.map((c, i) => h("td", { class: "num", "data-label": head[i + 1] }, c)));
   const cell = (a) => {
@@ -1168,6 +1168,7 @@ async function renderPlans(opts) {
   const open = plans.filter((p) => p.status === "available"); // a plan that is only planned (School) is not offered
   const keys = (pick) => [...new Set(open.flatMap(pick))];
   const allowances = keys((p) => Object.keys(p.limits));
+  const shares = keys((p) => Object.keys(p.student_limits));
   const features = keys((p) => p.features.filter((f) => f.included).map((f) => f.key)); // the API lists School's too
   const group = (title) => h("tr", { class: "plan-group" }, h("th", { scope: "rowgroup", colspan: open.length + 1 }, title));
   if (show(
@@ -1183,6 +1184,9 @@ async function renderPlans(opts) {
         h("th", { scope: "row" }, label("allowance", k),
           k === UNHEARD ? [" ", h("span", { class: "badge neutral" }, tr("plans.planned")), h("span", { class: "muted small" }, label("allowance_about", k))] : null),
         open.map((p) => h("td", { class: "plan-limit" }, p.limits[k] === null ? tr("plans.unlimited") : I18N.number(p.limits[k] || 0)))))),
+      h("tbody", {}, group(tr("plans.each_student")), shares.map((k) => h("tr", { "data-share": k },
+        h("th", { scope: "row" }, label("class_allowance", k)),
+        open.map((p) => h("td", { class: "plan-limit" }, p.student_limits[k] === null ? tr("plans.unlimited") : I18N.number(p.student_limits[k])))))),
       h("tbody", {}, group(tr("plans.features")), features.map((k) => h("tr", { "data-feature": k },
         h("th", { scope: "row" }, label("feature", k), h("span", { class: "muted small" }, label("feature_note", k))),
         open.map((p) => h("td", {}, featureCell(p.features.find((f) => f.key === k))))))))),
