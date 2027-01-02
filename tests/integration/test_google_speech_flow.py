@@ -17,6 +17,7 @@ from app.schemas.learner import LearnerProfileInput
 from app.schemas.learning_cycle import CycleStep, StepKind
 from app.schemas.task import TaskStatus
 from app.schemas.video import VideoPlan
+from app.schemas.workflow import NodeStatus
 from app.services.container import build_container
 from app.utils.audio import probe_audio
 from tests.conftest import LEARNER, answers_for
@@ -90,7 +91,8 @@ async def test_a_learners_regional_spanish_is_narrated_by_a_spanish_voice(tmp_pa
         c.close()
 
 
-async def test_a_lesson_planned_with_a_voice_that_is_gone_finishes_on_google(tmp_path, online, mock_llm) -> None:
+@pytest.mark.parametrize("left", [TaskStatus.FAILED, TaskStatus.RUNNING])  # RUNNING: its worker was stopped
+async def test_a_lesson_planned_with_a_voice_that_is_gone_finishes_on_google(tmp_path, online, mock_llm, left) -> None:
     """OpenAI speech ends while a lesson is unfinished: after the switch, resuming it plans only the narration again."""
     def gone(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"error": {"message": "the model does not exist"}})
@@ -102,13 +104,19 @@ async def test_a_lesson_planned_with_a_voice_that_is_gone_finishes_on_google(tmp
     c = build_container(settings, llm_providers={"mock": mock_llm}, tts_provider=OpenAITTSProvider(http, languages=["es-ES"]))
     task = await spanish_lesson(c)
     assert task.status == TaskStatus.FAILED and task.errors[-1].node_id == "audio_policy"  # no segment was voiced
+    if left == TaskStatus.RUNNING:
+        task.status = left
+        task.workflow.node_states["audio_policy"].status = NodeStatus.PENDING
+        task.workflow.node_states["synthesize_audio"].status = NodeStatus.RUNNING
+        c.task_service.save(task)
     lesson = task.workflow.node_states["render_presentation"].finished_at
     c.close()
 
     fake = FakeGoogleSpeech()
     c = container(tmp_path, mock_llm, fake)
     try:
-        task = await c.task_service.resume(task.task_id)
+        again = c.task_service.run if left == TaskStatus.RUNNING else c.task_service.resume
+        task = await again(task.task_id)
         assert task.status == TaskStatus.COMPLETED, task.errors
         assert {b["voice"]["name"] for b in fake.bodies()} == {"es-ES-Standard-E"}
         assert task.workflow.node_states["render_presentation"].finished_at == lesson  # kept, not paid for again

@@ -53,7 +53,8 @@ def retired_tts_problem(model: str | None, base_url: str) -> str | None:
     """Why the configured OpenAI speech model may not be selected; None for another model or another server that speaks
     OpenAI's API. Refused before the shutdown day too: a deployment started on one of them would stop speaking on it."""
     name = model or OPENAI_TTS_DEFAULT
-    if urlsplit(base_url).hostname != "api.openai.com" or not name.startswith(OPENAI_TTS_RETIRED):
+    host = urlsplit(base_url).hostname or ""
+    if not f".{host}".endswith(".api.openai.com") or not name.startswith(OPENAI_TTS_RETIRED):
         return None
     return f"OpenAI ends the speech model '{name}' on 2027-01-06: set TTS_PROVIDER=google"
 

@@ -180,8 +180,8 @@ audio. A segment over Google's 5,000-byte limit is refused, never shortened.
 
 **Switching provider.** The start and the preflight refuse a `TA_AUDIO_VOICE` or `TA_AUDIO_SAMPLE_RATE` that Google does
 not have. A learner's regional language (`es-MX`) is spoken by a voice of the same language when none of that region is
-configured. A failed or paused lesson that was planned with a voice the new provider lacks plans its narration again
-when it is resumed; its text and images are kept.
+configured. An unfinished lesson that was planned with a voice the new provider lacks plans its narration again
+when it continues; its text and images are kept.
 
 ### The run-wide cap
 

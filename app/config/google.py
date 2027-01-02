@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from app.config.routing import ConfigError
 
 CREDENTIALS_VAR = "GOOGLE_TTS_CREDENTIALS"
-# The pilot's voices: Standard voices of Spanish as spoken in Spain, the default voice first.
-DEFAULT_VOICES = ("es-ES-Standard-E", "es-ES-Standard-F", "es-ES-Standard-G", "es-ES-Standard-H")
+# The pilot's Standard voices: Spanish as spoken in Spain, the default voice first, and one English voice, since lessons
+# are also taught in English.
+DEFAULT_VOICES = ("es-ES-Standard-E", "es-ES-Standard-F", "es-ES-Standard-G", "es-ES-Standard-H", "en-US-Standard-C")
 # Google prices each voice type differently and GOOGLE_TTS_PRICE_PER_MCHAR is one price, so only Standard voices are
 # accepted: a WaveNet, Neural2, Studio or Chirp voice would be billed above its reservation.
 STANDARD_VOICE = re.compile(r"^([a-z]{2,3}-[A-Z]{2})-Standard-[A-Z]$")
@@ -56,7 +57,13 @@ def credential_secrets(raw: str) -> list[str]:
     return [*found, key, *(line for line in key.splitlines() if line and not line.startswith("-----"))]
 
 
-def voice_language(voice_id: str) -> str | None:
-    """The locale a Standard voice speaks (`es-ES-Standard-E`: `es-ES`); None for any other name."""
+def voice_locale(voice_id: str) -> str | None:
+    """Google's locale of a Standard voice (`es-ES-Standard-E`: `es-ES`); None for any other name."""
     match = STANDARD_VOICE.match(voice_id)
     return match.group(1) if match else None
+
+
+def voice_language(voice_id: str) -> str | None:
+    """The language tag lessons use for what the voice speaks: Google's locale, but `zh` for Mandarin (`cmn-CN`)."""
+    locale = voice_locale(voice_id)
+    return "zh" + locale.removeprefix("cmn") if locale and locale.startswith("cmn-") else locale

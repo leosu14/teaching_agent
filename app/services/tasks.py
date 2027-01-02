@@ -268,6 +268,7 @@ class TaskService:
 
     async def run(self, task_id: str) -> Task:
         """Execute a created task until it completes, waits, pauses or fails."""
+        await self._replan_narration(task_id)  # a stopped worker's run is taken over by running the task again
         return await self._orchestrator.run(task_id)
 
     async def submit_assessment_for(self, learner_id: str, task_id: str, answers: DiagnosticAnswers) -> Task:
@@ -313,10 +314,10 @@ class TaskService:
         return await self._orchestrator.resume(task_id, run_id=run_id)
 
     async def _replan_narration(self, task_id: str) -> None:
-        """A failed or paused lesson whose planned voice the speech provider no longer has (TTS_PROVIDER or its voices were
-        changed since) plans its narration again; everything before that is kept."""
+        """An unfinished lesson whose planned voice the speech provider no longer has (TTS_PROVIDER or its voices were
+        changed since, perhaps while a worker was stopped in the middle of it) plans its narration again; everything before that is kept."""
         task = self._tasks.get(task_id)
-        if self._speech is None or task.status not in (TaskStatus.FAILED, TaskStatus.PAUSED) or task.workflow is None:
+        if self._speech is None or task.status not in RESUMABLE or task.workflow is None:
             return
         planned = task.workflow.node_states.get("audio_plan")
         voice = (planned.output or {}).get("voice") if planned is not None else None

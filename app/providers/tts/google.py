@@ -27,6 +27,7 @@ from app.config.google import (
     GOOGLE_SAMPLE_RATES,
     ServiceAccount,
     voice_language,
+    voice_locale,
 )
 from app.config.routing import ConfigError
 from app.observability.redaction import register_secret
@@ -96,7 +97,7 @@ class GoogleTTSProvider(TTSProvider):
                  voices: Sequence[str] = DEFAULT_VOICES) -> None:
         self._http = http
         self._tokens = tokens
-        self._voices: dict[str, str] = {}  # voice id -> locale, the default voice first
+        self._voices: dict[str, str] = {}  # voice id -> language, the default voice first
         for voice in voices:
             language = voice_language(voice)
             if language is None:
@@ -160,7 +161,7 @@ class GoogleTTSProvider(TTSProvider):
             audio["pitch"] = request.pitch
         response = await self._request("POST", "/text:synthesize", json_body={
             "input": {"text": request.text},
-            "voice": {"languageCode": voice.language, "name": voice.voice_id},
+            "voice": {"languageCode": voice_locale(voice.voice_id), "name": voice.voice_id},
             "audioConfig": audio})
         content = self._audio(response.json(), rate)
         probe = probe_audio(content)
@@ -168,7 +169,7 @@ class GoogleTTSProvider(TTSProvider):
             content=content, format="wav", media_type=AUDIO_MEDIA_TYPES["wav"], model=self.model,
             sample_rate=probe.sample_rate, channels=probe.channels, duration=probe.duration,
             usage=TTSUsage(requests=1, characters=len(request.text), seconds=round(probe.duration, 6)),
-            metadata={"vendor_request_id": response.vendor_request_id, "language_code": voice.language,
+            metadata={"vendor_request_id": response.vendor_request_id, "language_code": voice_locale(voice.voice_id),
                       "voice_type": "Standard"},
         )
 

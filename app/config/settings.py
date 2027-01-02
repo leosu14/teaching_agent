@@ -476,7 +476,6 @@ class Settings(BaseSettings):
         if missing:
             problems.append("TA_VENDOR_CAPS must declare the hard spending cap set in the console of "
                             f"{', '.join(missing)} (vendor=USD per month)")
-        problems += self.narration_problems()
         return problems
 
     def google_voice_for(self, language: str) -> str | None:
@@ -637,6 +636,9 @@ class Settings(BaseSettings):
         missing = [str(p) for p in self.course_paths() if not p.is_file()]
         if missing:
             raise ConfigError(f"TA_COURSES names course files that do not exist: {missing}")
+        silent = self.narration_problems()
+        if silent:
+            raise ConfigError("Google speech cannot narrate every lesson:\n  - " + "\n  - ".join(silent))
         needed = {"knowledge_base.json"} if self.retrieval_provider == "local" and not self.course_paths() else set()
         if self.providers.search_provider == "mock":
             needed.add("web_corpus.json")

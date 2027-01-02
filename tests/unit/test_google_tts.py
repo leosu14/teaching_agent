@@ -130,7 +130,7 @@ async def test_a_lesson_in_es_is_spoken_by_the_first_spanish_voice_with_its_loca
     fake = FakeGoogleSpeech()
     tts = google_tts(fake)
     assert [v.voice_id for v in await tts.voices()] == list(DEFAULT_VOICES) == [
-        f"es-ES-Standard-{letter}" for letter in "EFGH"]
+        *(f"es-ES-Standard-{letter}" for letter in "EFGH"), "en-US-Standard-C"]
     await tts.synthesize(speech(language="es"))  # the lesson's language has no region; the voice has
     assert fake.bodies()[0]["voice"] == {"languageCode": "es-ES", "name": "es-ES-Standard-E"}
 
@@ -146,6 +146,13 @@ async def test_a_request_google_cannot_serve_as_asked_is_refused_before_it_is_se
         await google_tts(fake).synthesize(speech(**bad))
     assert fake.requests == []
     assert len("ñ" * 2500) == (await google_tts(fake).synthesize(speech("ñ" * 2500))).usage.characters
+
+
+async def test_a_mandarin_voice_speaks_chinese_lessons_under_googles_own_locale() -> None:
+    fake = FakeGoogleSpeech(voices=("cmn-CN-Standard-A",))
+    await google_tts(fake, voices=["cmn-CN-Standard-A"]).synthesize(speech("你好", language="zh-CN",
+                                                                          voice_id="cmn-CN-Standard-A"))
+    assert fake.bodies()[0]["voice"] == {"languageCode": "cmn-CN", "name": "cmn-CN-Standard-A"}
 
 
 def answer(content: bytes) -> httpx.Response:
@@ -417,11 +424,13 @@ def test_the_configured_limits_reach_the_budgets() -> None:
 
 
 def test_a_deployment_needs_a_voice_for_each_teaching_language() -> None:
-    [problem] = app_settings().narration_problems()  # the default voices speak Spanish only
-    assert "taught in en" in problem and problem in app_settings().deployment_problems()
-    both = {"google_tts_voices": "es-ES-Standard-E,en-US-Standard-C"}
-    assert app_settings(provider=both).narration_problems() == []
-    assert app_settings(audio_language="es-ES").narration_problems() == []
+    assert app_settings().narration_problems() == []  # the default voices speak both
+    spanish = {"google_tts_voices": "es-ES-Standard-E"}
+    [problem] = app_settings(provider=spanish).narration_problems()
+    assert "taught in en" in problem
+    with pytest.raises(ConfigError, match="taught in en"):  # every start, whatever TA_DEPLOYMENT is
+        app_settings(provider=spanish).validate_runtime()
+    assert app_settings(provider=spanish, audio_language="es-ES").narration_problems() == []
     assert app_settings().narration_problems(["es-MX"]) == []  # a regional tag is served by the language's own voice
     [configured] = app_settings(audio_language="es-MX").narration_problems()  # a configured one is taken literally
     assert "es-MX" in configured
@@ -452,10 +461,11 @@ async def test_a_production_plan_checks_the_lessons_language_and_its_key_names_t
         finally:
             c.close()
 
-    english = await plan(container(1, "es-ES-Standard-E"), "en")
-    assert any("taught in en" in p for p in english.problems) and not english.ready
+    french = await plan(container(1, "es-ES-Standard-E,en-US-Standard-C"), "fr")
+    assert any("taught in fr" in p for p in french.problems) and not french.ready
     first, added, other = [await plan(container(2 + i, v), "es") for i, v in enumerate((
-        "es-ES-Standard-E", "es-ES-Standard-E,en-US-Standard-C", "es-ES-Standard-F,es-ES-Standard-E"))]
+        "es-ES-Standard-E,en-US-Standard-C", "es-ES-Standard-E,es-ES-Standard-G,en-US-Standard-C",
+        "es-ES-Standard-F,es-ES-Standard-E,en-US-Standard-C"))]
     assert not any("GOOGLE_TTS" in p for p in first.problems)
     assert first.run_key == added.run_key != other.run_key  # only the voice that narrates the lesson counts
 
@@ -477,6 +487,8 @@ def test_an_ending_openai_speech_model_cannot_be_selected(tmp_path, model, selec
     assert any(problem in p for p in deployment.check(app).problems)  # the deployment check
     with pytest.raises(ConfigError, match="set TTS_PROVIDER=google"):  # the API and the worker
         build_container(app)
+    regional = settings.model_copy(update={"tts_base_url": "https://eu.api.openai.com/v1"})
+    assert regional.problems() == [problem]
     compatible = settings.model_copy(update={"tts_base_url": "https://speech.example/v1"})
     assert compatible.problems() == []  # another vendor's server
 
